@@ -51,8 +51,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="DelayVarAsymmetry">Where a hold-up of its delays is, from -0.5 (on the way there) to +0.5 (on the way back), or null for half each.</param>
     /// <param name="NTSKEHostname">The key exchange server its keys and cookies come from, where it is another than the server itself, or null.</param>
     /// <param name="SignedResponses">Whether it is asked for a digitally signed response after every measurement, which goes into the metrological log.</param>
-    /// <param name="SSH">How its key exchange goes over SSH instead of TLS, or null for NTS-KE over TLS - see <see cref="NTSServerSSH"/>.</param>
+    /// <param name="SSH">How its key exchange goes over SSH instead of TLS - or, in mode NTPSSH, its NTP -, or null for TLS - see <see cref="NTSServerSSH"/>.</param>
     /// <param name="Versions">The versions of NTP it is asked in, the preferred one first - 5 and 4 - or null for <see cref="DefaultVersions"/>; see <see cref="TryParseVersions"/>.</param>
+    /// <param name="Protection">How its time is protected: NTS, NTP over TLS, NTP over SSH or nothing - with <paramref name="SSH"/> the mode of the white paper "Secure Time Synchronization", see <see cref="TimeServerModes"/>.</param>
     public sealed record NTSServerConfiguration(DomainName       Hostname,
                                                 Byte             Priority           = 0,
                                                 IPPort?          NTSKEPort          = null,
@@ -68,7 +69,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                                 DomainName?      NTSKEHostname      = null,
                                                 Boolean          SignedResponses    = false,
                                                 NTSServerSSH?    SSH                = null,
-                                                IReadOnlyList<Byte>? Versions       = null)
+                                                IReadOnlyList<Byte>? Versions       = null,
+                                                NTPProtection    Protection         = NTPProtection.NTS)
     {
 
         #region Data
@@ -178,11 +180,34 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             => Pins?.OnMismatch ?? PinMismatch.Refuse;
 
         /// <summary>
-        /// Whether its key exchange goes over SSH: NTSSSH in the OCPP Device
-        /// Model, NTS otherwise.
+        /// Whether it is reached over SSH: its key exchange in mode NTSSSH, its
+        /// NTP in mode NTPSSH.
         /// </summary>
         public Boolean      IsOverSSH
             => SSH is not null;
+
+        /// <summary>
+        /// Its mode, as the white paper "Secure Time Synchronization" and the OCPP
+        /// Device Model name it: NTS, NTSSSH, NTPTLS, NTPSSH or NTP.
+        /// </summary>
+        public String       Mode
+            => TimeServerModes.NameOf(Protection, IsOverSSH);
+
+        /// <summary>
+        /// Whether it is asked without NTS: no key exchange, no cookie, and no
+        /// AEAD algorithm, refresh or signed response to set.
+        /// </summary>
+        public Boolean      IsWithoutNTS
+            => Protection != NTPProtection.NTS;
+
+        /// <summary>
+        /// The user name it is signed in under over SSH where its entry names
+        /// none: "ntske" for its key exchange, "ntp" for NTP over SSH.
+        /// </summary>
+        public String       UsualSSHUser
+            => Protection == NTPProtection.NTPOverSSH
+                   ? TimeServerModes.DefaultNTPOverSSHUser
+                   : NTSServerSSH.DefaultUser;
 
         #endregion
 
@@ -211,7 +236,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                     DelayVarAsymmetry:      DelayVarAsymmetry,
                     NTSKEHost:              NTSKEHostname,
                     SignedResponses:        SignedResponses,
-                    NTPVersions:            Versions ?? DefaultVersions);
+                    NTPVersions:            Versions ?? DefaultVersions,
+                    Protection:             Protection) {
+
+                    // NTP over TLS has a port of its own where its entry names none.
+                    NTPPort = NTPPort ?? (Protection == NTPProtection.NTPOverTLS
+                                              ? IPPort.Parse(TimeServerModes.DefaultNTPOverTLSPort)
+                                              : NTSClient.DefaultNTP_Port)
+
+                };
 
         #endregion
 
@@ -649,15 +682,45 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (!ServerPins.TryParse(json, $"{Section}.servers[{Index}]", out var pins, out Error))
                 return false;
 
-            // Its key exchange over SSH instead of TLS, where its entry says so:
-            // then nothing of TLS applies to it - no port of NTS-KE over TLS, no
-            // other key exchange server, no certificate to be held to.
+            // Its mode: how its time is protected. Where its entry names none, NTS -
+            // over SSH where it has "ssh", as before there were modes.
+            if (!ConfigurationReader.TryReadString(json, "mode", $"{Section}.servers[{Index}]", 16, out var modeText, out Error))
+                return false;
+
+            var protection  = NTPProtection.NTS;
+            var modeSSH     = (Boolean?) null;
+
+            if (modeText is not null && modeText.Trim().Length > 0)
+            {
+
+                if (!TimeServerModes.TryParse(modeText, out protection, out var overSSH))
+                {
+                    Error = $"'{Section}.servers[{Index}].mode': '{modeText.Trim()}' is no mode of a time server, which are {String.Join(", ", TimeServerModes.All)}.";
+                    return false;
+                }
+
+                modeSSH = overSSH;
+
+            }
+
+            // Over SSH, where its entry says so: its key exchange in mode NTSSSH,
+            // its NTP in mode NTPSSH. Then nothing of TLS applies to it - no port
+            // of NTS-KE over TLS, no other key exchange server, no certificate to
+            // be held to.
             NTSServerSSH? ssh = null;
 
             if (json.TryGetValue("ssh", out var sshToken) && sshToken.Type != JTokenType.Null)
             {
 
-                if (!NTSServerSSH.TryParse(sshToken, $"{Section}.servers[{Index}].ssh", out ssh, out Error))
+                if (modeSSH == false)
+                {
+                    Error = $"'{Section}.servers[{Index}].ssh': in mode {TimeServerModes.NameOf(protection, false)} nothing goes over SSH.";
+                    return false;
+                }
+
+                if (!NTSServerSSH.TryParse(sshToken, $"{Section}.servers[{Index}].ssh", out ssh, out Error,
+                                           UsualUser:  protection == NTPProtection.NTPOverSSH ? TimeServerModes.DefaultNTPOverSSHUser : NTSServerSSH.DefaultUser,
+                                           What:       protection == NTPProtection.NTPOverSSH ? "NTP"                                 : "the key exchange"))
                     return false;
 
                 var ofTLS = new List<String>();
@@ -666,9 +729,43 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 if (keyExchange is not null)             ofTLS.Add("ntsKEHostname");
                 if (pins?.SaysAnything == true)          ofTLS.Add("what its certificate is held to");
 
-                if (ofTLS.Count > 0)
+                if (ofTLS.Count > 0 && protection == NTPProtection.NTS)
                 {
                     Error = $"'{Section}.servers[{Index}]': its key exchange goes over SSH, so {String.Join(" and ", ofTLS)} of NTS-KE over TLS do not apply to it.";
+                    return false;
+                }
+
+            }
+
+            // A mode over SSH with nothing said about it: the usual port and user,
+            // and held to no host key.
+            else if (modeSSH == true)
+                ssh = new NTSServerSSH();
+
+            // Without NTS there is no key exchange: nothing of it applies - and in
+            // NTP over SSH no port of NTP and no certificate either, in NTP without
+            // authentication no certificate.
+            if (protection != NTPProtection.NTS)
+            {
+
+                var notApplying = new List<String>();
+
+                if (ntsKEPort.HasValue)                      notApplying.Add("ntsKEPort");
+                if (keyExchange is not null)                 notApplying.Add("ntsKEHostname");
+                if (aead.HasValue)                           notApplying.Add("aead");
+                if (minRefresh.HasValue)                     notApplying.Add("minRefreshSeconds");
+                if (maxRefresh.HasValue)                     notApplying.Add("maxRefreshSeconds");
+                if (signedResponses == true)                 notApplying.Add("signedResponses");
+
+                if (protection == NTPProtection.NTPOverSSH && ntpPort.HasValue)
+                    notApplying.Add("ntpPort");
+
+                if (protection != NTPProtection.NTPOverTLS && pins?.SaysAnything == true)
+                    notApplying.Add("what its certificate is held to");
+
+                if (notApplying.Count > 0)
+                {
+                    Error = $"'{Section}.servers[{Index}]': in mode {TimeServerModes.NameOf(protection, ssh is not null)} there is no key exchange, so {String.Join(" and ", notApplying)} do not apply to it.";
                     return false;
                 }
 
@@ -705,7 +802,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                 keyExchange is not null && !keyExchange.Equals(domainName) ? keyExchange : null,
                                 signedResponses ?? false,
                                 ssh,
-                                versions
+                                versions,
+                                protection
                             );
 
             return true;
@@ -726,7 +824,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         public JToken ToJSON()
         {
 
-            if (Id is null && Priority == 0 && NTSKEPort is null && NTPPort is null && Enabled && AEAD is null && !SetsRefresh(this) && !SetsCorrection(this) && NTSKEHostname is null && !SignedResponses && Pins?.SaysAnything != true && SSH is null && Versions is null)
+            if (Id is null && Priority == 0 && NTSKEPort is null && NTPPort is null && Enabled && AEAD is null && !SetsRefresh(this) && !SetsCorrection(this) && NTSKEHostname is null && !SignedResponses && Pins?.SaysAnything != true && SSH is null && Versions is null && Protection == NTPProtection.NTS)
                 return Hostname.ToString();
 
             var json = new JObject();
@@ -747,6 +845,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (NTSKEHostname is not null)  json.Add("ntsKEHostname",     NTSKEHostname.ToString());
             if (SignedResponses)            json.Add("signedResponses",   true);
             if (Versions is not null)       json.Add("versions",          new JArray(Versions.Select(VersionNameOf)));
+
+            // NTS and NTSSSH go without saying: "ssh" is the difference.
+            if (Protection != NTPProtection.NTS)  json.Add("mode",  Mode);
 
             Pins?.WriteInto(json);
 
@@ -790,7 +891,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
         public override String ToString()
 
-            => $"{Hostname}{(Priority != 0 ? $" (priority {Priority})" : "")}{(Enabled ? "" : " - switched off")}{(AEAD is { } aead ? $" - offered {AEADNameOf(aead)} alone" : "")}{(SetsRefresh(this) ? $" - key exchange again after {RefreshText(RefreshOf(this))}" : "")}{(SetsCorrection(this) ? $" - offsets corrected {CorrectionText(DelayAsymmetry, DelayVarAsymmetry)}" : "")}{(NTSKEHostname is not null ? $" - keys from {NTSKEHostname.Trimmed}" : "")}{(SignedResponses ? " - signed responses" : "")}{(Versions is { } versions ? $" - asked in {VersionsText(versions)}" : "")}{(Pins?.SaysAnything == true ? $" - held to {Pins}" : "")}";
+            => $"{Hostname}{(Priority != 0 ? $" (priority {Priority})" : "")}{(Enabled ? "" : " - switched off")}{(AEAD is { } aead ? $" - offered {AEADNameOf(aead)} alone" : "")}{(SetsRefresh(this) ? $" - key exchange again after {RefreshText(RefreshOf(this))}" : "")}{(SetsCorrection(this) ? $" - offsets corrected {CorrectionText(DelayAsymmetry, DelayVarAsymmetry)}" : "")}{(NTSKEHostname is not null ? $" - keys from {NTSKEHostname.Trimmed}" : "")}{(SignedResponses ? " - signed responses" : "")}{(Versions is { } versions ? $" - asked in {VersionsText(versions)}" : "")}{(Pins?.SaysAnything == true ? $" - held to {Pins}" : "")}{(Protection != NTPProtection.NTS ? $" - {Mode}" : "")}";
 
         #endregion
 

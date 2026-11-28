@@ -1037,8 +1037,15 @@ export interface NTSServerEntry extends PinKeys {
      */
     versions?:          string[];
     /**
+     * How its time is protected where it is not by NTS: NTPTLS, NTPSSH or NTP,
+     * as the white paper "Secure Time Synchronization" names the modes. Left
+     * out, NTS - over SSH where it has "ssh".
+     */
+    mode?:              NTSServerMode;
+    /**
      * Its key exchange over SSH instead of TLS - NTSSSH of the OCPP Device
-     * Model - and the host key it is held to. Left out, over TLS.
+     * Model - or in mode NTPSSH its NTP, and the host key it is held to. Left
+     * out, over TLS.
      */
     ssh?:               NTSServerSSH;
     /**
@@ -1054,6 +1061,12 @@ export interface NTSServerEntry extends PinKeys {
  * "ntske/1@open.charging.cloud" on its SSH port, signed in under a user name
  * with the node's own key, the server held to its host key.
  */
+/**
+ * The modes of a time server, as the white paper "Secure Time Synchronization"
+ * names them (section 3.2.4): how its time is protected.
+ */
+export type NTSServerMode = 'NTS' | 'NTSSSH' | 'NTPTLS' | 'NTPSSH' | 'NTP';
+
 export interface NTSServerSSH {
     /** Its SSH port; left out, 22. */
     port?:         number;
@@ -1154,6 +1167,8 @@ export interface NTSTimeSource {
     versions?:          string[] | null;
     /** The version of NTP it is asked in after its last key exchange, "v5" or "v4", or null before one. */
     ntpVersion?:        string | null;
+    /** Its mode, as the first entry naming it says: NTS, NTSSSH, NTPTLS, NTPSSH or NTP - what the page sends back with it. */
+    mode?:              NTSServerMode;
     /** How its own entry has its key exchange go over SSH, or null where it goes over TLS: what the page sends back with it. */
     ssh?:               NTSServerSSH | null;
     /** The SHA-256 fingerprint of the SSH host key it showed last. */

@@ -2471,6 +2471,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                           // over SSH, or null for TLS; and the host key
                                           // the server showed last, and what it came to.
                                           new JProperty("ssh",            Group.Settings?.Servers?.ElementAtOrDefault(index)?.SSH?.ToJSON()),
+                                          // Its mode, as the first entry naming it says:
+                                          // NTS, NTSSSH, NTPTLS, NTPSSH or NTP - see
+                                          // TimeServerModes.
+                                          new JProperty("mode",           TimeServerModes.NameOf(source.Protection, source.ConnectOverSSH is not null || Group.Settings?.Servers?.ElementAtOrDefault(index)?.SSH is not null)),
                                           new JProperty("sshHostKey",     HostKeyJudgementOf(source.Hostname)?.Shown ?? held?.SSHHostKey),
                                           new JProperty("hostKeyJudgement", HostKeyJudgementOf(source.Hostname)?.ToJSON()),
                                           new JProperty("cookies",        held?.RemainingCookies),

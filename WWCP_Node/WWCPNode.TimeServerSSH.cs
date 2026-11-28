@@ -21,11 +21,14 @@ using System.Collections.Concurrent;
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
+using org.GraphDefined.Vanaheimr.Norn.NTP;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.Monitoring;
 
 using cloud.charging.open.protocols.WWCP.Node.Logging;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
@@ -210,42 +213,45 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #endregion
 
 
-        #region TimeServersOverSSH() / SSHOf(Hostname)
+        #region TimeServersOverSSH() / SSHOf(Hostname) / TimeServerEntryOf(Hostname)
 
         /// <summary>
-        /// The time servers whose key exchange goes over SSH, each as the first
-        /// entry naming it across every group says.
+        /// Every time server as the first entry naming it across every group says
+        /// it is asked: its mode - over SSH or not -, and how
+        /// it is reached over SSH, where it is.
         /// </summary>
-        private Dictionary<DomainName, NTSServerSSH> TimeServersOverSSH()
+        /// <remarks>
+        /// The first entry decides, also where it says TLS: a server is one
+        /// server, whichever group asks it, and it is asked one way.
+        /// </remarks>
+        private Dictionary<DomainName, NTSServerConfiguration> TimeServersOverSSH()
         {
 
-            var overSSH = new Dictionary<DomainName, NTSServerSSH>();
-            var named   = new HashSet<DomainName>();
+            var entries = new Dictionary<DomainName, NTSServerConfiguration>();
 
             foreach (var server in ntsGroups.SelectMany(group => group.Settings?.Servers ?? []))
-            {
+                entries.TryAdd(server.Hostname, server);
 
-                // The first entry decides, also where it says TLS.
-                if (!named.Add(server.Hostname))
-                    continue;
-
-                if (server.SSH is NTSServerSSH ssh)
-                    overSSH[server.Hostname] = ssh;
-
-            }
-
-            return overSSH;
+            return entries;
 
         }
 
         /// <summary>
-        /// How the key exchange with the given time server goes over SSH, or null
-        /// where it goes over TLS.
+        /// How the given time server is reached over SSH - its key exchange in
+        /// mode NTSSSH, its NTP in mode NTPSSH -, or null where it is not.
         /// </summary>
         public NTSServerSSH? SSHOf(DomainName Hostname)
 
-            => TimeServersOverSSH().TryGetValue(Hostname, out var ssh)
-                   ? ssh
+            => TimeServerEntryOf(Hostname)?.SSH;
+
+        /// <summary>
+        /// The entry that says how the given time server is asked: the first
+        /// naming it across every group, or null where none does.
+        /// </summary>
+        public NTSServerConfiguration? TimeServerEntryOf(DomainName Hostname)
+
+            => TimeServersOverSSH().TryGetValue(Hostname, out var entry)
+                   ? entry
                    : null;
 
         #endregion
@@ -274,20 +280,34 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private void PutSSH()
         {
 
-            var overSSH = TimeServersOverSSH();
+            var entries = TimeServersOverSSH();
 
             foreach (var source in ntsGroups.SelectMany(group => group.Sources.Sources))
             {
 
-                var hostname = source.Hostname;
+                var hostname  = source.Hostname;
+                var entry     = entries.GetValueOrDefault(hostname);
+                var ssh       = entry?.SSH;
 
-                source.ConnectOverSSH         = overSSH.TryGetValue(hostname, out var ssh)
+                // Its mode as the first entry says, on the servers of every
+                // group: one server, asked one way. Its versions are put by
+                // PutNTPVersions, by the same rule.
+                if (entry is not null)
+                    source.Protection   = entry.Protection;
+
+                // The subsystem of the key exchange, or of NTP over SSH.
+                var subsystem = entry?.Protection == NTPProtection.NTPOverSSH
+                                    ? NTPOverSSH.SubsystemName
+                                    : NTSKE_SSH.SubsystemName;
+
+                source.ConnectOverSSH         = ssh is not null
                                                     ? ssh.IsShared
-                                                          ? cancellationToken => SharedSSHConnectionTo(hostname, NTSKE_SSH.SubsystemName, cancellationToken)
-                                                          : cancellationToken => ConnectToTimeServerOverSSH(hostname, ssh, cancellationToken)
+                                                          ? cancellationToken => SharedSSHConnectionTo(hostname, subsystem, cancellationToken)
+                                                          : cancellationToken => ConnectToTimeServerOverSSH(hostname, ssh, entry!.UsualSSHUser, cancellationToken)
                                                     : null;
 
-                // The shared connection goes on after the key exchange; one of its own does not.
+                // The shared connection goes on after the key exchange and beside
+                // the channel of NTP; one of its own does not.
                 source.SSHConnectionIsShared  = ssh?.IsShared == true;
 
             }
@@ -305,7 +325,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// key came to.
         /// </summary>
         /// <param name="Was">The servers over SSH before, by <see cref="TimeServersOverSSH"/>.</param>
-        private IEnumerable<String> SSHChanges(Dictionary<DomainName, NTSServerSSH> Was)
+        private IEnumerable<String> SSHChanges(Dictionary<DomainName, NTSServerConfiguration> Was)
         {
 
             var now      = TimeServersOverSSH();
@@ -314,22 +334,53 @@ namespace cloud.charging.open.protocols.WWCP.Node
             foreach (var server in Was.Keys.Union(now.Keys).ToArray())
             {
 
-                var before = Was.TryGetValue(server, out var wasSSH) ? wasSSH.ToJSON().ToString(Newtonsoft.Json.Formatting.None) : null;
-                var after  = now.TryGetValue(server, out var nowSSH) ? nowSSH.ToJSON().ToString(Newtonsoft.Json.Formatting.None) : null;
+                var wasEntry  = Was.GetValueOrDefault(server);
+                var nowEntry  = now.GetValueOrDefault(server);
+
+                var before    = WayOf(wasEntry);
+                var after     = WayOf(nowEntry);
 
                 if (before == after)
                     continue;
 
+                // Also where only its mode changed: a key exchange, a channel or
+                // a negotiation of NTPv5 belongs to the way it was made.
                 timeEngine.ForgetKeyExchange(server);
                 hostKeyJudgements.TryRemove(server, out _);
 
-                changes.Add(nowSSH is not null
-                                ? $"{server.Trimmed}'s key exchange over {nowSSH.TextFor(server.Trimmed)}"
-                                : $"{server.Trimmed}'s key exchange over TLS");
+                changes.Add(DescribeWay(server, nowEntry));
 
             }
 
             return changes;
+
+        }
+
+        /// <summary>
+        /// How a server is asked, as a text to compare: null for NTS over TLS,
+        /// what every server was asked by before there were modes. Its versions
+        /// are compared in WWCPNode.TimeServerVersions.cs.
+        /// </summary>
+        private static String? WayOf(NTSServerConfiguration? Entry)
+
+            => Entry is null || (Entry.Protection == NTPProtection.NTS && Entry.SSH is null)
+                   ? null
+                   : $"{Entry.Mode} {Entry.SSH?.ToJSON().ToString(Newtonsoft.Json.Formatting.None)}";
+
+        /// <summary>
+        /// How a server is asked, as the log line says it.
+        /// </summary>
+        private static String DescribeWay(DomainName               Server,
+                                          NTSServerConfiguration?  Entry)
+        {
+
+            return Entry switch {
+                       { Protection: NTPProtection.NTPOverSSH, SSH: NTSServerSSH ssh }  => $"{Server.Trimmed}'s NTP over {ssh.TextFor(Server.Trimmed, Entry.UsualSSHUser)}",
+                       { Protection: NTPProtection.NTPOverTLS }                         => $"{Server.Trimmed}'s NTP over TLS",
+                       { Protection: NTPProtection.None }                               => $"{Server.Trimmed}'s NTP without authentication",
+                       { SSH: NTSServerSSH ssh }                                        => $"{Server.Trimmed}'s key exchange over {ssh.TextFor(Server.Trimmed)}",
+                       _                                                                => $"{Server.Trimmed}'s key exchange over TLS"
+                   };
 
         }
 
@@ -341,8 +392,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// An SSH connection to the given time server for a key exchange: its
         /// host key judged, and this node signed in with its own key.
         /// </summary>
+        /// <param name="UsualUser">The user name where its entry names none: "ntske" for the key exchange, "ntp" for NTP over SSH.</param>
         private async ValueTask<SSHClient> ConnectToTimeServerOverSSH(DomainName         Hostname,
                                                                       NTSServerSSH       SSH,
+                                                                      String             UsualUser,
                                                                       CancellationToken  CancellationToken)
         {
 
@@ -353,7 +406,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                              Hostname.Trimmed,
                              SSH.PortOrDefault,
                              new SSHClientOptions {
-                                 Username        = SSH.UserOrDefault,
+                                 Username        = SSH.User ?? User_Id.Parse(UsualUser),
                                  DNSClient       = NameResolver,
                                  Credentials     = [ key ],
                                  VerifyHostKey   = blob => JudgeTimeServerHostKey(Hostname, SSH, blob),

@@ -50,6 +50,26 @@ describe('a time server turned back into its entry', () => {
 
     });
 
+    it('keeps its mode without NTS, and leaves out NTS and NTSSSH', () => {
+
+        assert.deepEqual(entryOf(shown('lc.lan.', { mode: 'NTPSSH', versions: [ 'v5', 'v4' ], ssh: { port: 2222 } }), usual),
+                         { hostname: 'lc.lan', mode: 'NTPSSH', versions: [ 'v5', 'v4' ], ssh: { port: 2222 } });
+
+        assert.deepEqual(entryOf(shown('smgw.lan.', { mode: 'NTPTLS', ntpPort: 443 }), usual),
+                         { hostname: 'smgw.lan', ntpPort: 443, mode: 'NTPTLS' });
+
+        assert.deepEqual(entryOf(shown('time.lan.', { mode: 'NTSSSH', ssh: { } }), usual),
+                         { hostname: 'time.lan', ssh: { } },
+                         'NTSSSH is said by "ssh"');
+
+        assert.deepEqual(entryOf(shown('time.lan.', { mode: 'NTS', versions: null }), usual),
+                         { hostname: 'time.lan' });
+
+        assert.equal(sshText({ }, 'lc.lan.', 'NTPSSH'), 'ssh://ntp@lc.lan:22');
+        assert.equal(sshText({ }, 'lc.lan.'),           'ssh://ntske@lc.lan:22');
+
+    });
+
     it('keeps the id it was shown with, or the next save gives it another', () => {
 
         assert.deepEqual(entryOf(shown('ptbtime2.ptb.de.', { id: 'legal-2' }), usual),

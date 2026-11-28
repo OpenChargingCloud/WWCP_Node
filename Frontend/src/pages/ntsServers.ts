@@ -1,4 +1,4 @@
-import type { NTSServerEntry, NTSServerSSH, NTSTimeSource } from '../api/client';
+import type { NTSServerEntry, NTSServerMode, NTSServerSSH, NTSTimeSource } from '../api/client';
 import { draftOf, withAsShown, withPins } from './pins';
 
 /**
@@ -98,11 +98,23 @@ export function refreshText(entry: Refresh, defaults: RefreshDefaults): string {
 /**
  * Where a key exchange over SSH goes, as a URL says it:
  * "ssh://ntske@time.lan:22" - or over the connection the node shares with that host.
+ * In mode NTPSSH the usual user is "ntp".
  */
-export function sshText(ssh: NTSServerSSH, hostname: string): string {
+export function sshText(ssh: NTSServerSSH, hostname: string, mode?: NTSServerMode): string {
     return ssh.connection === 'shared'
                ? `the shared SSH connection to ${readable(hostname)}`
-               : `ssh://${ssh.user ?? 'ntske'}@${readable(hostname)}:${ssh.port ?? 22}`;
+               : `ssh://${ssh.user ?? (mode === 'NTPSSH' ? 'ntp' : 'ntske')}@${readable(hostname)}:${ssh.port ?? 22}`;
+}
+
+
+/**
+ * A mode without NTS as a sentence says it, or null for NTS and NTSSSH.
+ */
+export function modeText(mode: NTSServerMode | undefined): string | null {
+    return mode === 'NTPTLS' ? 'NTP over TLS'
+         : mode === 'NTPSSH' ? 'NTP over SSH'
+         : mode === 'NTP'    ? 'NTP without authentication'
+         :                     null;
 }
 
 
@@ -166,7 +178,8 @@ function sameName(one: string, other: string): boolean {
  * and how its offsets are corrected.
  *
  * And the versions of NTP its entry asks it in: left out, the next save of
- * any server would have it asked in NTPv4 alone again.
+ * any server would have it asked in NTPv4 alone again. And its mode, by the
+ * same rule: left out, a server of NTP over SSH would be one of NTS.
  *
  * And its key exchange over SSH, with the host key it is held to: left out,
  * the next save of any server would have it make its key exchange over TLS,
@@ -189,6 +202,8 @@ export function entryOf(source: NTSTimeSource, usual: UsualPorts): NTSServerEntr
     if (source.ntsKEHostname)              entry.ntsKEHostname     = readable(source.ntsKEHostname);
     if (source.signedResponses)            entry.signedResponses   = true;
     if (source.versions?.length)           entry.versions          = [ ...source.versions ];
+    if (source.mode && source.mode !== 'NTS' && source.mode !== 'NTSSSH')
+                                           entry.mode              = source.mode;
     if (source.ssh)                        entry.ssh               = { ...source.ssh };
 
     return withPins(entry, draftOf(source.heldTo));

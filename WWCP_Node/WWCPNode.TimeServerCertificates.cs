@@ -24,6 +24,7 @@ using System.Security.Cryptography.X509Certificates;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.NTPOverTLS;
 using org.GraphDefined.Vanaheimr.Norn.TimeSync;
 
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
@@ -123,6 +124,29 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (private) TimeServerOverTLSValidator(Hostname)
+
+        /// <summary>
+        /// What a query of NTP over TLS to the given time server asks about its
+        /// certificate: the same as its key exchange would - see
+        /// <see cref="JudgeTimeServer"/>. A smart meter gateway is a time server
+        /// like any other, held to its pins and its roots.
+        /// </summary>
+        private RemoteTLSServerCertificateValidationHandler<NTPOverTLS_TLSClient> TimeServerOverTLSValidator(DomainName Hostname)
+
+            => (sender, certificate, chain, client, policyErrors) => {
+
+                   var judgement = JudgeTimeServer(Hostname, certificate, chain, policyErrors);
+
+                   return judgement.Accepted
+                              ? TLSValidationResult.Success()
+                              : TLSValidationResult.Failed(judgement.Steps.LastOrDefault(step => step.Level == "error").Text
+                                                               ?? $"The certificate of {Hostname.Trimmed} was refused.");
+
+               };
+
+        #endregion
+
         #region (private) AttachValidators(Group)
 
         /// <summary>
@@ -141,7 +165,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
         {
 
             foreach (var source in Group.Sources)
-                source.RemoteCertificateValidator ??= TimeServerValidator(source.Hostname);
+            {
+                source.RemoteCertificateValidator      ??= TimeServerValidator(source.Hostname);
+                source.NTPOverTLSCertificateValidator  ??= TimeServerOverTLSValidator(source.Hostname);
+            }
 
         }
 

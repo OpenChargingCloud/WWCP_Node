@@ -9,7 +9,7 @@ import { rememberTab, tabFromURL, tabsView, type Tab } from '../tabs';
 import { typedSinceDrawn, unsaved } from '../unsaved';
 import { html, keyed, live, nothing, render, repeat, type TemplateResult } from '../view';
 import { displayNameOf, firstLanguage, isGroupId, labelOf, NewGroupTab, type DisplayNameRow } from './ntsGroups';
-import { correctionText, nameTaken, readable, refreshSet, refreshText, sentOf, sshHeldToText, sshText, withServer, withoutServer, type UsualPorts } from './ntsServers';
+import { correctionText, modeText, nameTaken, readable, refreshSet, refreshText, sentOf, sshHeldToText, sshText, withServer, withoutServer, type UsualPorts } from './ntsServers';
 import { asShown, draftOf, withPins, type StoreOffers } from './pins';
 import { certificateVerdictView, heldToView, pinsFieldset, readPinsFieldset, storeOffers } from './pinViews';
 
@@ -828,7 +828,7 @@ export const ntsPage: Page = {
                     <div class="who">
                         <span class="name">${readable(source.hostname)}</span>
                         <span class="muted small">
-                            priority ${source.priority}${ports}${source.aead ? `, offered ${source.aead} alone` : ''}${refreshSet(source) ? `, key exchange again after ${refreshText(source, current?.limits ?? {})}` : ''}${correctionText(source) !== null ? `, offsets corrected ${correctionText(source)}` : ''}${source.ntsKEHostname ? `, keys from ${readable(source.ntsKEHostname)}` : ''}${source.signedResponses ? ', signed responses' : ''}${source.versions?.length ? `, asked in ${source.versions.map(version => `NTP${version}`).join(' and ')}` : ''}${source.ntpVersion === 'v5' ? ', now in NTPv5' : ''}${source.ssh ? html`, key exchange over SSH: <code class="ssh-url">${sshText(source.ssh, source.hostname)}</code>` : nothing}${source.enabled ? nothing : html`, <strong>switched off</strong>`}
+                            priority ${source.priority}${ports}${source.aead ? `, offered ${source.aead} alone` : ''}${refreshSet(source) ? `, key exchange again after ${refreshText(source, current?.limits ?? {})}` : ''}${correctionText(source) !== null ? `, offsets corrected ${correctionText(source)}` : ''}${source.ntsKEHostname ? `, keys from ${readable(source.ntsKEHostname)}` : ''}${source.signedResponses ? ', signed responses' : ''}${source.versions?.length ? `, asked in ${source.versions.map(version => `NTP${version}`).join(' and ')}` : ''}${source.ntpVersion === 'v5' ? ', now in NTPv5' : ''}${modeText(source.mode) && !source.ssh ? `, ${modeText(source.mode)}` : ''}${source.ssh ? html`, ${source.mode === 'NTPSSH' ? 'NTP' : 'key exchange'} over SSH: <code class="ssh-url">${sshText(source.ssh, source.hostname, source.mode)}</code>` : nothing}${source.enabled ? nothing : html`, <strong>switched off</strong>`}
                         </span>
                     </div>
 
@@ -1135,7 +1135,7 @@ export const ntsPage: Page = {
 
                 ${shown?.ssh
                       ? html`<p class="notice small" id="server-over-ssh">
-                                 Its key exchange goes over SSH, <code>${sshText(shown.ssh, shown.hostname)}</code>,
+                                 ${shown.mode === 'NTPSSH' ? 'Its NTP goes' : 'Its key exchange goes'} over SSH, <code>${sshText(shown.ssh, shown.hostname, shown.mode)}</code>,
                                  ${sshHeldToText(shown.ssh)}. That is kept as it is: the configuration file and a CSMS
                                  change it. The NTS-KE server and port and what a certificate is held to do not apply.
                              </p>`

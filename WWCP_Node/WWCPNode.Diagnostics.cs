@@ -1238,6 +1238,77 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             #endregion
 
+            #region A server asked without NTS
+
+            // In modes NTPTLS, NTPSSH and NTP there is no key exchange to test: the
+            // server is asked once, the way every round asks it - over its TLS
+            // connection, in its channel of NTP over SSH, or over UDP - and what
+            // came of it is written down. Never another way where that one fails.
+            if (directedAt is null && entry is not null && entry.Protection != NTPProtection.NTS)
+            {
+
+                stage = TimeServerTestStages.Connection;
+
+                var mode      = TimeServerModes.NameOf(entry.Protection, entry.ConnectOverSSH is not null);
+                var versions  = NTSServerConfiguration.VersionsText(entry.EffectiveNTPVersions);
+
+                Step("info", entry.Protection switch {
+                                 NTPProtection.NTPOverSSH  => $"Mode {mode}, without a key exchange: NTP over " +
+                                                              (SSHOf(host)?.TextFor(name, TimeServerEntryOf(host)?.UsualSSHUser) ?? "SSH, with no SSH connection configured") +
+                                                              $", in {versions} ...",
+                                 NTPProtection.NTPOverTLS  => $"Mode {mode}, without a key exchange: NTP over TLS on port {ntpPort}, in {versions} ...",
+                                 _                         => $"Mode {mode}, without a key exchange: NTP on port {ntpPort}, in {versions} ..."
+                             });
+
+                if (entry.Protection == NTPProtection.None)
+                    Step("warning", "Nothing authenticates the answer: anybody on the way could have given it.");
+
+                var measured = await timeEngine.MeasureSingleServer(entry, Guid.NewGuid(), dnsClient, CancellationToken);
+
+                if (!measured.Success || measured.NTP is not { Success: true } answered)
+                {
+
+                    stage = measured.ErrorCategory switch {
+                                MonitoringErrorCategory.DNS             => TimeServerTestStages.NameResolution,
+                                MonitoringErrorCategory.SSH             or
+                                MonitoringErrorCategory.TCPConnect      or
+                                MonitoringErrorCategory.TLSHandshake    => TimeServerTestStages.Connection,
+                                MonitoringErrorCategory.TLSCertificate  => TimeServerTestStages.ServerAuthentication,
+                                _                                       => TimeServerTestStages.TimeRequest
+                            };
+
+                    Step("error", $"{name} did not answer in mode {mode} ({measured.ErrorCategory}): {measured.ErrorMessage}");
+                    Log.Warning($"NTS test: {name} did not answer in mode {mode}: {measured.ErrorMessage}", "nts", "ntp", "test");
+
+                    return Done(where, false);
+
+                }
+
+                stage         = TimeServerTestStages.TimeRequest;
+                roundTrip_ms  = answered.RoundTripDelay.TotalMilliseconds;
+                offset_ms     = answered.Offset.TotalMilliseconds;
+
+                Step("info", String.Format(CultureInfo.InvariantCulture,
+                                           "Answered in NTPv{0}{1}; round trip {2:0.0} ms.",
+                                           answered.NTPVersion,
+                                           answered.RemoteAddress is not null ? $" from {answered.RemoteAddress}" : "",
+                                           answered.RoundTripDelay.TotalMilliseconds));
+
+                Step("notice", String.Format(CultureInfo.InvariantCulture,
+                                             "This {2}'s clock is {0:+0.0;-0.0;0} ms off what {1} says.",
+                                             answered.Offset.TotalMilliseconds, name, Kind.Name));
+
+                Step("info", "The clock was not stepped: that is a different thing, with meter readings and " +
+                             "certificates hanging off it, and not something a test does by surprise.");
+
+                Log.Notice($"NTS test: {name} answered in mode {mode} in {clock.ElapsedMilliseconds} ms.", "nts", "test");
+
+                return Done(where, true);
+
+            }
+
+            #endregion
+
             // The configured client itself when the exchange is with the host it
             // was built for, and a fresh one only when this test was pointed at
             // a different name.
@@ -1321,7 +1392,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                         var ssh = overSSH.IsShared
                                       ? await SharedSSHConnectionTo(host, NTSKE_SSH.SubsystemName, CancellationToken)
-                                      : own = await ConnectToTimeServerOverSSH(host, overSSH, CancellationToken);
+                                      : own = await ConnectToTimeServerOverSSH(host, overSSH, NTSServerSSH.DefaultUser, CancellationToken);
 
                         stage = TimeServerTestStages.ServerAuthentication;
 
@@ -1676,7 +1747,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                       new JProperty("offset_ms",      result.NTP?.Offset.TotalMilliseconds),
                                       new JProperty("roundTrip_ms",   result.NTP?.RoundTripDelay.TotalMilliseconds),
                                       new JProperty("authenticated",  result.NTP?.NTSAuthenticationValid),
-                                      new JProperty("keyExchange",    result.NTSKEFromCache ? "reused" : "new"),
+                                      // "none" for a server asked without NTS, which makes no key exchange.
+                                      new JProperty("keyExchange",    result.NTP?.Protection is NTPProtection.NTPOverTLS or NTPProtection.NTPOverSSH or NTPProtection.None ? "none" : result.NTSKEFromCache ? "reused" : "new"),
                                       new JProperty("preflight",      result.PreflightSent),
                                       new JProperty("signed",         result.SignedResponse is { } signed
                                                                           ? new JObject(

@@ -514,11 +514,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         /// SHA256:...", or "the shared SSH connection to time.lan" - for the
         /// log.
         /// </summary>
-        public String TextFor(String Hostname)
+        /// <param name="UsualUser">The user name where none is named, or null for <see cref="DefaultUser"/>.</param>
+        public String TextFor(String   Hostname,
+                              String?  UsualUser = null)
 
             => IsShared
                    ? $"the shared SSH connection to {Hostname}"
-                   : $"ssh://{UserOrDefault}@{Hostname}:{PortOrDefault}" +
+                   : $"ssh://{User?.ToString() ?? UsualUser ?? DefaultUser}@{Hostname}:{PortOrDefault}" +
                      (IsPinned
                           ? $", held to {String.Join(", ", Pins.Concat(CAs.Select(ca => $"the CA {ca}")))}"
                           : ", held to no host key");

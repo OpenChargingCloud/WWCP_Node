@@ -392,6 +392,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                         return false;
                     }
 
+                    // Legal time is what calibration law rests on: never the
+                    // word of a server nobody authenticated (the white paper
+                    // "Secure Time Synchronization", section 3.2.4).
+                    if (server.Protection == org.GraphDefined.Vanaheimr.Norn.Monitoring.NTPProtection.None &&
+                        Path == NTSSection.PathOf(NTSGroup.LegalId))
+                    {
+                        Error = $"'{Path}.servers[{i}].mode': the group '{NTSGroup.LegalId}' never asks a server in mode {TimeServerModes.NTP}, without any authentication.";
+                        return false;
+                    }
+
                     servers.Add(server);
 
                 }
