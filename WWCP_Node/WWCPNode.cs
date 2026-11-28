@@ -2481,11 +2481,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                           new JProperty("lastExchange",   held?.LastRefreshed.ToString("o")),
                                           new JProperty("nextExchange",   held?.RefreshAt?.ToString("o")),
                                           new JProperty("aeadAlgorithm",  held?.NTSKEResponse?.AEADAlgorithm.ToString()),
-                                          // The version of NTP it is asked in after its
-                                          // last key exchange: the first of its versions
-                                          // the server agreed to, "v5" or "v4" - or null
-                                          // before a key exchange.
-                                          new JProperty("ntpVersion",     held?.NTSKEResponse is not null ? NTSServerConfiguration.VersionNameOf(held.NTPVersion) : null),
+                                          // The version of NTP it is asked in: with NTS
+                                          // after its last key exchange, the first of its
+                                          // versions the server agreed to, "v5" or "v4" -
+                                          // or null before a key exchange; without NTS the
+                                          // version of its last answer, or null before one.
+                                          new JProperty("ntpVersion",     source.Protection != NTPProtection.NTS
+                                                                              ? timeEngine.AnsweredNTPVersionOf(source.Hostname) is Byte answered
+                                                                                    ? NTSServerConfiguration.VersionNameOf(answered)
+                                                                                    : null
+                                                                              : held?.NTSKEResponse is not null ? NTSServerConfiguration.VersionNameOf(held.NTPVersion) : null),
                                           new JProperty("rootCA",         RootCAJSON(held?.NTSKEResponse?.TLSInfo)),
                                           // The certificate the last key exchange
                                           // showed, which is what a pin is written
