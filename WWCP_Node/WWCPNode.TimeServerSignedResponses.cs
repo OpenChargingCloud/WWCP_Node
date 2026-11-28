@@ -141,6 +141,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  new JProperty("keyId",     signed.KeyId),
                                  new JProperty("verified",  signed.Verified),
                                  new JProperty("response",  signed.Packet is Byte[] packet ? Convert.ToBase64String(packet) : null),
+                                 // The version of the response, as its first octet says it: one
+                                 // of NTPv5 is signed over its octets up to the end of its NTS
+                                 // authenticator, one of NTPv4 over those before the signature.
+                                 new JProperty("ntpVersion", signed.Packet is { Length: > 0 } octets ? $"v{(octets[0] >> 3) & 0x07}" : null),
                                  new JProperty("error",     signed.ErrorMessage)
                              );
 

@@ -33,6 +33,7 @@ using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
+using org.GraphDefined.Vanaheimr.Norn.NTPv5;
 
 // Not WWCP's KeyPair, which the enclosing namespace would find first.
 using NTSKeyPair = org.GraphDefined.Vanaheimr.Norn.NTS.KeyPair;
@@ -243,7 +244,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                    SignatureAlgorithm:  "SHA256withECDSA",
                                                    NotBefore:           Timestamp.Now,
                                                    NotAfter:            Timestamp.Now.AddMonths(1)
-                                               )
+                                               ),
+                          // NTPv5 as well, for the servers asked in it: those that do not
+                          // offer it are answered in NTPv4 as before.
+                          NTPv5:               NTPv5Support.Draft
                       );
 
             await server.Start();
@@ -344,8 +348,43 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(written[0].Level,                                           Is.EqualTo(LogLevel.Info));
                 Assert.That(written[0].Message,                                         Is.EqualTo("NTS: ntske.test signed its response with its key 1."));
                 Assert.That(Convert.FromBase64String(written[0].Data?.Value<String>("response") ?? "").Length,  Is.GreaterThan(48),  "the response itself, signature included");
+                Assert.That(written[0].Data?.Value<String>("ntpVersion"),              Is.EqualTo("v4"));
                 Assert.That(unsigned["servers"]?[0]?["signed"]?.Type,                  Is.EqualTo(JTokenType.Null));
                 Assert.That(plain.Log.Recent(200, plainBefore, null).Where(entry => entry.Tags.Contains("signed")),  Is.Empty);
+            });
+
+        }
+
+        #endregion
+
+        #region ASignedResponseInNTPv5GoesIntoTheLogAsOneOfNTPv5()
+
+        /// <summary>
+        /// A server asked in NTPv5 first and for signed responses is checked in
+        /// NTPv5 and signs in NTPv5: the signature verifies against its key 1, and
+        /// the metrological log has the second response of NTPv5 and says so.
+        /// </summary>
+        [Test]
+        public async Task ASignedResponseInNTPv5GoesIntoTheLogAsOneOfNTPv5()
+        {
+
+            await using var asked  = Node(""", "signedResponses": true, "versions": [ "v5", "v4" ]""");
+
+            var before   = asked.Log.LastId;
+            var check    = await asked.SyncTimeAsync();
+            var shown    = asked.NTSConfigurationJSON(asked.LegalTime)["timeSources"]?[0];
+            var written  = asked.Log.Recent(200, before, null).Where(entry => entry.Metrological && entry.Tags.Contains("signed")).ToArray();
+            var response = Convert.FromBase64String(written.FirstOrDefault()?.Data?.Value<String>("response") ?? "");
+
+            Assert.Multiple(() => {
+                Assert.That(check.Value<Boolean>("ok"),                                 Is.True,  check.ToString());
+                Assert.That(shown?.Value<String>("ntpVersion"),                         Is.EqualTo("v5"));
+                Assert.That(check["servers"]?[0]?["signed"]?.Value<Boolean>("verified"), Is.True,  check.ToString());
+                Assert.That(written,                                                    Has.Length.EqualTo(1));
+                Assert.That(written[0].Level,                                           Is.EqualTo(LogLevel.Info));
+                Assert.That(written[0].Data?.Value<String>("ntpVersion"),              Is.EqualTo("v5"));
+                Assert.That(response.Length,                                            Is.GreaterThan(48));
+                Assert.That((response[0] >> 3) & 0x07,                                  Is.EqualTo(5),  "a response of NTPv5");
             });
 
         }

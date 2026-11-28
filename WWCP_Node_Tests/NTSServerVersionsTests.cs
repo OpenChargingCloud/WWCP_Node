@@ -141,9 +141,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         #region WhatIsNoListOfVersionsIsRefused()
 
         /// <summary>
-        /// A version this node does not ask in, a version twice, no version at all,
-        /// and NTPv5 for a server asked for signed responses - an extension of
-        /// NTPv4 - are refused, saying why.
+        /// A version this node does not ask in, a version twice and no version at
+        /// all are refused, saying why; NTPv5 for a server asked for signed
+        /// responses is not, as it signs in NTPv5 as well.
         /// </summary>
         [Test]
         public void WhatIsNoListOfVersionsIsRefused()
@@ -160,8 +160,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(TryParse("""{ "hostname": "a.example", "versions": [ ] }""",             out _, out var none),    Is.False);
                 Assert.That(none,    Does.Contain("names no version"));
 
-                Assert.That(TryParse("""{ "hostname": "a.example", "signedResponses": true, "versions": [ "v5", "v4" ] }""", out _, out var signed), Is.False);
-                Assert.That(signed,  Does.Contain("signed responses is asked in v4 alone"));
+                Assert.That(TryParse("""{ "hostname": "a.example", "signedResponses": true, "versions": [ "v5", "v4" ] }""", out _, out var signed), Is.True,  signed);
 
                 Assert.That(TryParse("""{ "hostname": "a.example", "signedResponses": true, "versions": [ "v4" ] }""",       out _, out var fine),   Is.True,  fine);
 

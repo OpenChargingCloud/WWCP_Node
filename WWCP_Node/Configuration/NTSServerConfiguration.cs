@@ -375,7 +375,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
         #endregion
 
-        #region (static) VersionNameOf(Version) / VersionsText(Versions) / TryParseVersions(JSON, Path, SignedResponses, out Versions, out Error)
+        #region (static) VersionNameOf(Version) / VersionsText(Versions) / TryParseVersions(JSON, Path, out Versions, out Error)
 
         /// <summary>
         /// A version of NTP as the file, the page and OCPP name it: "v5", "v4".
@@ -405,15 +405,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         /// none, so that it is written back as nothing.
         /// </para>
         /// <para>
-        /// Not NTPv5 for a server asked for signed responses: the signed second
-        /// response is an extension of NTPv4, and a server asked in NTPv5 would
-        /// either sign nothing or have to be asked in NTPv4 behind the entry's
-        /// back.
+        /// Signed responses are asked for in whichever version the server is
+        /// asked in, NTPv5 as well (Norn's NTPv5SignedResponse).
         /// </para>
         /// </remarks>
         public static Boolean TryParseVersions(JObject                                JSON,
                                                String                                 Path,
-                                               Boolean                                SignedResponses,
                                                out IReadOnlyList<Byte>?               Versions,
                                                [NotNullWhen(false)] out String?       Error)
         {
@@ -456,12 +453,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (versions.Count == 0)
             {
                 Error = $"'{Path}.versions' names no version: leave it out for v4 alone.";
-                return false;
-            }
-
-            if (SignedResponses && versions.Contains(5))
-            {
-                Error = $"'{Path}': a server asked for signed responses is asked in v4 alone, as a signed response is an extension of NTPv4.";
                 return false;
             }
 
@@ -654,7 +645,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 return false;
 
             // The versions of NTP it is asked in, the preferred one first.
-            if (!TryParseVersions(json, $"{Section}.servers[{Index}]", signedResponses ?? false, out var versions, out Error))
+            if (!TryParseVersions(json, $"{Section}.servers[{Index}]", out var versions, out Error))
                 return false;
 
             // The key exchange server its keys and cookies come from, where it
