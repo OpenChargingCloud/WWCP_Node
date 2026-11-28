@@ -115,8 +115,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
         /// <summary>
         /// How long the body of one request may take to arrive where the file
-        /// says nothing: five minutes - eight MiB, the most one request may
-        /// bring, at a little more than 220 kbit/s. Hermod's own default, its
+        /// says nothing: five minutes - eight MiB, the most a request held in
+        /// memory may bring, at a little more than 220 kbit/s. Hermod's own default, its
         /// ReceiveTimeout of 30 seconds, wants more than 2 Mbit/s for that, and
         /// a part of a file sent from a browser over a slow line was refused
         /// half-way.

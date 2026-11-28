@@ -1036,7 +1036,8 @@ between a second and a day where it is:
 ```
 
 Hermod's own default, its receive timeout of 30 seconds, wants more than
-2 Mbit/s for the 8 MiB one request may bring, and a part of a file sent from
+2 Mbit/s for the 8 MiB a request held in memory may bring - Hermod's
+`MaxBufferedHTTPBodySize` -, and a part of a file sent from
 a browser over a slow line was cut off half-way; five minutes is the same
 8 MiB at a little more than 220 kbit/s. A body past its time is answered with
 408, or the connection is closed. What the Configuration page is told says
