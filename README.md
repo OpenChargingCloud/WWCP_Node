@@ -1373,6 +1373,78 @@ and `"nts": { "enabled", "ntpPort", "ntpHost", "plainNTP" }` - an `ntpHost`
 sent empty takes the host away - and makes them at once.
 
 
+## Running under systemd
+
+Every program that runs its node with `NodeCLI.RunUntilStopped` - the PKI,
+the CSMS, the charging station, the local controller and the others - can
+run as a systemd service on Linux without a line of its own. In Visual
+Studio, in a terminal or in `screen` nothing changes: the console is a
+prompt. Started by systemd it is not, and the command line is served over
+SSH alone.
+
+```
+dotnet publish PKICLI --configuration Release --runtime linux-x64 --output /opt/pkicli
+/opt/pkicli/PKICLI --systemd-unit --any --authorize-ssh-key root=/etc/pkicli/you.pub > /etc/systemd/system/pkicli.service
+mkdir -p /etc/pkicli; cp you.pub /etc/pkicli/
+systemctl daemon-reload
+systemctl enable --now pkicli
+journalctl -u pkicli -f
+ssh -p 22360 root@127.0.0.1
+```
+
+`--systemd-unit` writes the unit instead of starting the node, and starts it
+with the rest of the command line. The node reads what systemd puts into its
+environment, and only where `INVOCATION_ID` says that systemd started it -
+on Linux, and never anywhere else (`SystemdEnvironment`):
+
+- **No prompt.** Not even where the unit gives the process a terminal
+  (`StandardInput=tty`). The journal says that the command line is served
+  over SSH, and where; with SSH switched off it says, as a warning, that
+  there is no command line at all.
+- **Type=notify.** `READY=1` once the node listens - every program comes to
+  `RunUntilStopped` after its start and its banner - with a `STATUS=` line
+  that `systemctl status` shows, and `STOPPING=1` as soon as it is to stop.
+  Where the unit says `WatchdogSec=`, `WATCHDOG=1` at half that interval.
+  It is `sd_notify(3)` without libsystemd (`SystemdNotifier`): one datagram
+  to `NOTIFY_SOCKET`, a path or a name in the abstract namespace.
+- **A log for the journal** (where `JOURNAL_STREAM` is set). Every line
+  begins with its syslog priority, `<4>` for a warning down to `<7>` for
+  debug, so that `journalctl -p warning` finds the warnings. There is no time
+  of its own, which the journal keeps to the microsecond, and never any
+  colour. Everything goes to stdout, so that an error and the warning just
+  before it are not kept out of order from two streams.
+- **Its files where systemd made room for them.** What a node keeps below
+  its repository root - the configuration file and everything beside it,
+  the SSH host key, the certificate store, the accounts and their histories -
+  goes into `StateDirectory=`, `/var/lib/<name>`, kept for the service alone
+  (0700: a PKI's keys are among it) across restarts and updates of the
+  binary. Its log files go into `LogsDirectory=`, `/var/log/<name>`.
+  `--config`, `--accounts` and `--log-file` still win. The current directory
+  of a service is `/`, the binary lies read-only below `/opt`, and a host key
+  made anew at every start is a new identity each time, which every SSH
+  client rightly takes for an impostor.
+- **The password of a first start stays out of the journal.** The journal is
+  readable by the groups adm and systemd-journal and is kept for months. So
+  the box with the password, and with the private key where one was made up,
+  goes into `first-start.txt` in the state directory, 0600, and the journal
+  says to read it once with `sudo cat` and then delete it. Better: bring your
+  own key with `--authorize-ssh-key`, as above, and none is made up.
+
+The unit runs the node as `Type=notify` and restarts a crash. It does not
+restart exit codes 1 and 2 (`RestartPreventExitStatus=1 2`): those are a
+node that could not be set up, a port somebody else holds, or a command line
+the node refused. Starting again changes none of them, so the unit stays
+failed, with the reason in the journal. The node runs as a user made for it
+(`DynamicUser=yes`), behind `ProtectSystem=strict`, `ProtectHome=yes`,
+`PrivateTmp=yes`, `NoNewPrivileges=yes` and the rest, with no capability at
+all - except `CAP_NET_BIND_SERVICE` where one of its ports, the web
+interface's, the SSH server's or the redirect's, is below 1024. Not
+`MemoryDenyWriteExecute=yes`: the .NET JIT writes the code it then runs.
+Paths on its command line are paths on the machine the unit is for, and are
+not looked at when it is written; a word of it with a space, `%` or `$` is
+quoted as systemd reads it back.
+
+
 ## Files over SFTP
 
 Files are moved over SFTP, on the SSH server, where the file says so:

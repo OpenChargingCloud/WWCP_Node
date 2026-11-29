@@ -21,6 +21,7 @@ using System.Net.Sockets;
 
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
 
 #endregion
 
@@ -51,7 +52,32 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// <param name="Marker">The file the repository root holds.</param>
         public static String RepositoryRoot(String Marker)
 
-            => RepositoryRoot(Marker, AppContext.BaseDirectory, Environment.CurrentDirectory);
+            => RepositoryRoot(Marker, SystemdEnvironment.Current);
+
+
+        /// <summary>
+        /// The directory everything a node keeps goes below: the state
+        /// directory systemd made for the service, where it started this as one
+        /// with StateDirectory=; the repository root anywhere else.
+        /// </summary>
+        /// <remarks>
+        /// Under systemd the current directory is "/", the binary lies below
+        /// /opt or /usr, and with ProtectSystem=strict nothing but the
+        /// directories systemd made for the service can be written to. What a
+        /// node keeps - the configuration and what lies beside it, the SSH host
+        /// key, the certificate store, the accounts - would end up in "/", or
+        /// not be written at all, and a new host key at every start is a new
+        /// identity each time, which every SSH client rightly takes for an
+        /// impostor. So all of it goes into /var/lib/&lt;name&gt;, which is kept for
+        /// the service alone, across restarts and updates of the binary.
+        /// </remarks>
+        /// <param name="Marker">The file the repository root holds.</param>
+        /// <param name="Systemd">What systemd told this process.</param>
+        public static String RepositoryRoot(String              Marker,
+                                            SystemdEnvironment  Systemd)
+
+            => Systemd.StateDirectory
+                   ?? RepositoryRoot(Marker, AppContext.BaseDirectory, Environment.CurrentDirectory);
 
 
         /// <summary>

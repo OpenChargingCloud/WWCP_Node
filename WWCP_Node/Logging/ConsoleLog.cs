@@ -15,6 +15,12 @@
  * limitations under the License.
  */
 
+#region Usings
+
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
+
+#endregion
+
 namespace cloud.charging.open.protocols.WWCP.Node.Logging
 {
 
@@ -52,6 +58,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logging
         public Boolean   Colours        { get; }
 
         /// <summary>
+        /// Whether the console goes into systemd's journal: then every line
+        /// begins with its priority, as sd-daemon(3) spells it - "&lt;4&gt;" for a
+        /// warning - and has no time of its own, which the journal stamps on
+        /// it anyway. Never in colour.
+        /// </summary>
+        public Boolean   Journal        { get; }
+
+        /// <summary>
         /// What puts one entry on the console as one piece.
         /// </summary>
         /// <remarks>
@@ -74,14 +88,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logging
         /// <param name="Log">The event log to follow.</param>
         /// <param name="MinimumLevel">Entries below this level stay off the console.</param>
         /// <param name="Colours">Whether to colour the level; off when the output is redirected.</param>
+        /// <param name="Journal">Whether the console goes into systemd's journal; what systemd says by default.</param>
         public ConsoleLog(EventLog   Log,
                           LogLevel   MinimumLevel   = LogLevel.Info,
-                          Boolean?   Colours        = null)
+                          Boolean?   Colours        = null,
+                          Boolean?   Journal        = null)
         {
 
             this.log           = Log;
             this.MinimumLevel  = MinimumLevel;
-            this.Colours       = Colours ?? !Console.IsOutputRedirected;
+            this.Journal       = Journal ?? SystemdEnvironment.Current.LogsToJournal;
+            this.Colours       = !this.Journal && (Colours ?? !Console.IsOutputRedirected);
 
             // The console is one device and the log is written from every thread
             // the node has; without this the colour of one entry would end up
@@ -121,6 +138,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logging
         private void WriteEntry(LogEntry Entry)
         {
 
+            if (Journal)
+            {
+                Console.Out.WriteLine(JournalLines(Entry));
+                return;
+            }
+
             if (!Colours)
             {
                 (Entry.Level >= LogLevel.Error ? Console.Error : Console.Out).WriteLine(Entry.ToString());
@@ -156,6 +179,60 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logging
             }
 
         }
+
+        #endregion
+
+        #region (static) JournalLines(Entry)
+
+        /// <summary>
+        /// An entry as the journal is to keep it: its priority, its level and
+        /// tags, and its message - each line of a message that has several with
+        /// the priority again, as the journal takes every line for an entry of
+        /// its own, and one without a priority for an informational one. No
+        /// time: the journal has the time it was written, to the microsecond.
+        /// </summary>
+        /// <remarks>
+        /// Everything on stdout, errors as well: stdout and stderr are two
+        /// streams into the journal, and an error written to the one could be
+        /// kept before the warning written to the other just ahead of it.
+        /// The priority is what says that it is an error.
+        /// </remarks>
+        /// <param name="Entry">The entry.</param>
+        public static String JournalLines(LogEntry Entry)
+        {
+
+            var priority  = $"<{PriorityOf(Entry.Level)}>";
+            var lines     = Entry.Message.ReplaceLineEndings("\n").Split('\n');
+            var head      = String.Concat(priority,
+                                          "[", Entry.LevelName, Entry.Tags.Count > 0 ? " " + String.Join(" ", Entry.Tags) : "", "] ",
+                                          lines[0]);
+
+            return lines.Length == 1
+                       ? head
+                       : String.Join("\n", [ head, .. lines.Skip(1).Select(line => priority + "  " + line) ]);
+
+        }
+
+        #endregion
+
+        #region (static) PriorityOf(Level)
+
+        /// <summary>
+        /// The syslog priority of a level, which the journal keeps and
+        /// 'journalctl -p' filters by: 7 for debug down to 2 for critical.
+        /// </summary>
+        /// <param name="Level">The level of an entry.</param>
+        public static Int32 PriorityOf(LogLevel Level)
+
+            => Level switch {
+                   LogLevel.Debug     => 7,
+                   LogLevel.Info      => 6,
+                   LogLevel.Notice    => 5,
+                   LogLevel.Warning   => 4,
+                   LogLevel.Error     => 3,
+                   LogLevel.Critical  => 2,
+                   _                  => 6
+               };
 
         #endregion
 

@@ -1,0 +1,225 @@
+/*
+ * Copyright (c) 2014-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of WWCP_Node <https://github.com/OpenChargingCloud/WWCP_Node>
+ *
+ * Licensed under the Affero GPL license, Version 3.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.gnu.org/licenses/agpl.html
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using System.Reflection;
+using System.Text;
+
+using org.GraphDefined.Vanaheimr.Hermod;
+
+using cloud.charging.open.protocols.WWCP.Node.CommandLine;
+using cloud.charging.open.protocols.WWCP.Node.SecureShell;
+
+#endregion
+
+namespace cloud.charging.open.protocols.WWCP.Node.Systemd
+{
+
+    /// <summary>
+    /// The systemd unit of a node: what --systemd-unit writes, to be put into
+    /// /etc/systemd/system/ as it stands.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Type=notify, because the node says READY=1 once it listens - see
+    /// <see cref="NodeCLI.RunUntilStopped"/> - so that 'systemctl start' and
+    /// every unit ordered after it wait for that, not merely for the process.
+    /// </para>
+    /// <para>
+    /// A crash is restarted; exit codes 1 and 2 are not: a node that could not
+    /// be set up, could not have its port, or was given a command line it
+    /// refuses will do the same at every start, and stays failed with the
+    /// reason in the journal instead of starting every five seconds forever.
+    /// </para>
+    /// <para>
+    /// What the node keeps goes into StateDirectory=, which systemd keeps for
+    /// the service alone (0700: a PKI's keys are among it), the log files into
+    /// LogsDirectory= - see <see cref="NodeProgram.RepositoryRoot(String, SystemdEnvironment)"/>.
+    /// Everything else is read-only to it (ProtectSystem=strict), it runs as
+    /// a user of its own made for it (DynamicUser=), and holds no capability
+    /// but the one to bind a port below 1024, where one of its ports is.
+    /// </para>
+    /// </remarks>
+    public static class SystemdUnit
+    {
+
+        #region (static) NameOf(Usage)
+
+        /// <summary>
+        /// What the unit and its directories are called: the program in lower
+        /// case, "pkicli" - so /etc/systemd/system/pkicli.service and
+        /// /var/lib/pkicli.
+        /// </summary>
+        /// <param name="Usage">What -h shows of the node.</param>
+        public static String NameOf(NodeUsage Usage)
+
+            => Usage.Program.ToLowerInvariant();
+
+        #endregion
+
+        #region (static) Of(Usage, Arguments, Program = null)
+
+        /// <summary>
+        /// The unit of the given node, started with the given command line.
+        /// </summary>
+        /// <param name="Usage">What -h shows of the node: its program, its kind and its default port.</param>
+        /// <param name="Arguments">The command line the unit starts it with, which --systemd-unit was given beside.</param>
+        /// <param name="Program">The published program the unit starts; /opt/&lt;name&gt;/&lt;this program's assembly&gt; by default.</param>
+        public static String Of(NodeUsage      Usage,
+                                NodeArguments  Arguments,
+                                String?        Program   = null)
+        {
+
+            var name     = NameOf(Usage);
+            Program    ??= $"/opt/{name}/{Assembly.GetEntryAssembly()?.GetName().Name ?? Usage.Program}";
+
+            var webPort  = Arguments.Port ?? Usage.DefaultPort;
+            var sshPort  = Arguments.NoSSH ? null : Arguments.SSHPort ?? SSHSettings.DefaultPortFor(webPort);
+
+            IPPort?[] ports = [ webPort, sshPort, Arguments.RedirectPort ];
+
+            var privileged = ports.Where (port => port is not null && port.Value.ToUInt16() < 1024).
+                                   Select(port => port!.Value.ToString()).
+                                   ToArray();
+
+            var unit = new StringBuilder();
+
+            void Line(String Text = "")
+                => unit.Append(Text).Append('\n');
+
+            Line($"# {Usage.Program} - the {Usage.Kind.Name} - as a systemd service.");
+            Line( "#");
+            Line($"#   dotnet publish --configuration Release --runtime linux-x64 --output /opt/{name}");
+            Line($"#   {Usage.Program} --systemd-unit ... > /etc/systemd/system/{name}.service");
+            Line( "#   systemctl daemon-reload");
+            Line($"#   systemctl enable --now {name}");
+            Line($"#   journalctl -u {name} -f");
+            Line( "#");
+            Line($"# There is no command line at the console here - systemd gives the {Usage.Kind.Name}");
+            Line(  sshPort is not null
+                       ? $"# no terminal - only the one over SSH, on port {sshPort}. Bring your key at the first"
+                       :  "# no terminal - and none over SSH either: --no-ssh was given.");
+            if (sshPort is not null)
+            {
+                Line( "# start, rather than having one made up whose private key would have to be");
+                Line($"# read from /var/lib/{name}/first-start.txt:");
+                Line($"#   {Usage.Program} --systemd-unit --authorize-ssh-key {WWCPNode.DefaultAdminUser}=/etc/{name}/you.pub ...");
+                Line($"#   mkdir -p /etc/{name}; cp you.pub /etc/{name}/");
+            }
+            Line( "#");
+            Line($"# What the {Usage.Kind.Name} keeps - its configuration, accounts, certificates and SSH host");
+            Line($"# key - lives in /var/lib/{name}, its log files in /var/log/{name}.");
+            Line();
+
+            Line("[Unit]");
+            Line($"Description=OpenChargingCloud {Usage.Program}: the {Usage.Kind.Name}");
+            Line("Wants=network-online.target");
+            Line("After=network-online.target");
+            Line();
+
+            Line("[Service]");
+            Line("Type=notify");
+            Line("NotifyAccess=main");
+            Line($"ExecStart={String.Join(" ", [ Quote(Program), .. Arguments.ServiceArguments.Select(Quote) ])}");
+            Line();
+            Line("# A crash is restarted. Exit codes 1 and 2 are not: a configuration or a");
+            Line("# command line the node refused, or a port somebody else holds - starting");
+            Line("# again changes none of them, and the reason is in the journal.");
+            Line("Restart=on-failure");
+            Line("RestartSec=5s");
+            Line("RestartPreventExitStatus=1 2");
+            Line("TimeoutStopSec=30s");
+            Line();
+            Line("# WatchdogSec=30s");
+            Line();
+            Line($"StateDirectory={name}");
+            Line("StateDirectoryMode=0700");
+            Line($"LogsDirectory={name}");
+            Line("LogsDirectoryMode=0700");
+            Line($"ConfigurationDirectory={name}");
+            Line($"CacheDirectory={name}");
+            Line($"Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=%C/{name}");
+            Line("LimitNOFILE=65536");
+            Line();
+            Line("# Hardening. Not MemoryDenyWriteExecute=yes: the .NET JIT writes the code");
+            Line("# it then runs.");
+            Line("DynamicUser=yes");
+            Line("ProtectSystem=strict");
+            Line("ProtectHome=yes");
+            Line("PrivateTmp=yes");
+            Line("PrivateDevices=yes");
+            Line("NoNewPrivileges=yes");
+            Line("ProtectKernelTunables=yes");
+            Line("ProtectKernelModules=yes");
+            Line("ProtectKernelLogs=yes");
+            Line("ProtectControlGroups=yes");
+            Line("ProtectClock=yes");
+            Line("ProtectHostname=yes");
+            Line("RestrictNamespaces=yes");
+            Line("RestrictRealtime=yes");
+            Line("RestrictSUIDSGID=yes");
+            Line("LockPersonality=yes");
+            Line("# AF_UNIX for the notification socket and the journal, AF_NETLINK for .NET");
+            Line("# asking the kernel about network interfaces.");
+            Line("RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK");
+
+            if (privileged.Length > 0)
+            {
+                Line($"# Port {String.Join(" and ", privileged)} is below 1024.");
+                Line("AmbientCapabilities=CAP_NET_BIND_SERVICE");
+                Line("CapabilityBoundingSet=CAP_NET_BIND_SERVICE");
+            }
+            else
+                Line("CapabilityBoundingSet=");
+
+            Line();
+            Line("[Install]");
+            Line("WantedBy=multi-user.target");
+
+            return unit.ToString();
+
+        }
+
+        #endregion
+
+        #region (static) Quote(Argument)
+
+        /// <summary>
+        /// A word of ExecStart= as systemd reads it back: in double quotes where
+        /// it has a space, a quote or a backslash, and with '%' and '$' doubled,
+        /// which systemd would otherwise take for a specifier and a variable.
+        /// </summary>
+        /// <param name="Argument">A word of the command line.</param>
+        public static String Quote(String Argument)
+        {
+
+            var escaped = Argument.Replace("%", "%%").
+                                   Replace("$", "$$");
+
+            if (escaped.Length > 0 && !escaped.Any(c => Char.IsWhiteSpace(c) || c is '"' or '\'' or '\\' or ';'))
+                return escaped;
+
+            return "\"" + escaped.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+        }
+
+        #endregion
+
+    }
+
+}

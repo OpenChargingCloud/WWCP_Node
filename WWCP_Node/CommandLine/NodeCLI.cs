@@ -25,6 +25,7 @@ using org.GraphDefined.Vanaheimr.CLI;
 using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.protocols.WWCP.Node.Web;
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
 
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
@@ -411,16 +412,80 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// </para>
         /// </remarks>
         /// <param name="AlsoStoppedBy">A task whose end stops the node as well, as the energy meter's Modbus server's does.</param>
-        public async Task RunUntilStopped(Task? AlsoStoppedBy = null)
+        public Task RunUntilStopped(Task? AlsoStoppedBy = null)
+
+            => RunUntilStopped(SystemdEnvironment.Current, null, AlsoStoppedBy);
+
+
+        /// <summary>
+        /// The console, until 'quit', Ctrl+C, SIGTERM or the given task says
+        /// the node is to stop - with what systemd told this process, and what
+        /// tells systemd how the node is.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Started by systemd, there is no prompt, even where the unit gave the
+        /// process a terminal (StandardInput=tty): nobody is looking at it, and
+        /// the command line is served over SSH. systemd is told READY=1 here,
+        /// once the node listens - every program comes here after its start
+        /// and its banner - and STOPPING=1 as soon as it is to stop; where the
+        /// unit asks for a watchdog (WatchdogSec=), WATCHDOG=1 at half its
+        /// interval until then.
+        /// </para>
+        /// <para>
+        /// Without SSH a node under systemd has no command line anywhere, which
+        /// is allowed - somebody may want exactly that - but said as a warning,
+        /// in the journal and in 'systemctl status'.
+        /// </para>
+        /// </remarks>
+        /// <param name="Systemd">What systemd told this process.</param>
+        /// <param name="Notifier">What tells systemd how the node is; the socket systemd named by default.</param>
+        /// <param name="AlsoStoppedBy">A task whose end stops the node as well, as the energy meter's Modbus server's does.</param>
+        public async Task RunUntilStopped(SystemdEnvironment  Systemd,
+                                          ISystemdNotifier?   Notifier,
+                                          Task?               AlsoStoppedBy  = null)
         {
 
-            var canBeTypedAt = !Console.IsInputRedirected &&
-                               !Console.IsOutputRedirected;
+            var ownNotifier  = Notifier is null ? SystemdNotifier.For(Systemd) : null;
+            Notifier       ??= ownNotifier!;
 
-            Console.WriteLine(canBeTypedAt
-                                  ? "Type 'help' for what can be typed here, 'quit' or Ctrl+C to stop."
-                                  : "Press Ctrl+C to stop. (No terminal here, so nothing to type at.)");
-            Console.WriteLine();
+            var canBeTypedAt = !Console.IsInputRedirected  &&
+                               !Console.IsOutputRedirected &&
+                               !Systemd.IsService;
+
+            if (Systemd.IsService)
+            {
+
+                if (Node.SSHURL is String sshURL)
+                    Node.Log.Notice($"Started by systemd: no command line at the console; it is served over SSH alone, on {sshURL}.",
+                                    Node.Kind.Tag, "systemd");
+
+                else
+                    Node.Log.Warning($"Started by systemd with SSH switched off: this {Node.Kind.Noun} has no command line at all, " +
+                                      "only its web interface. Leave --no-ssh out, or say \"ssh\": { \"enabled\": true } in its configuration file, for one.",
+                                     Node.Kind.Tag, "systemd");
+
+            }
+
+            else
+            {
+                Console.WriteLine(canBeTypedAt
+                                      ? "Type 'help' for what can be typed here, 'quit' or Ctrl+C to stop."
+                                      : "Press Ctrl+C to stop. (No terminal here, so nothing to type at.)");
+                Console.WriteLine();
+            }
+
+            Notifier.Notify($"READY=1\nSTATUS={StatusOf(Node)}");
+
+            // A timer let go of may still be running its callback: the gate
+            // keeps a WATCHDOG=1 from following the STOPPING=1.
+            var watchdogGate  = new Lock();
+            var watching      = true;
+
+            var watchdog      = Systemd.WatchdogInterval is TimeSpan interval
+                                    ? new Timer(_ => { lock (watchdogGate) { if (watching) Notifier.Notify("WATCHDOG=1"); } },
+                                                null, TimeSpan.Zero, interval / 2)
+                                    : null;
 
             var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -463,6 +528,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             finally
             {
 
+                // The moment the node is to stop, whoever said so: what comes
+                // after it - closing the listeners and the connections - is the
+                // stop, which systemd gives TimeoutStopSec= before it kills.
+                lock (watchdogGate)
+                    watching = false;
+
+                watchdog?.Dispose();
+                Notifier.Notify("STOPPING=1\nSTATUS=Stopping.");
+                (ownNotifier as IDisposable)?.Dispose();
+
                 // The console back to the log alone. A prompt left standing -
                 // Ctrl+C, SIGTERM or the task stopped the node while somebody
                 // was typing - would otherwise be put back under every entry
@@ -488,6 +563,22 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             }
 
         }
+
+        #endregion
+
+        #region (static) StatusOf(Node)
+
+        /// <summary>
+        /// What 'systemctl status' says the node is doing, in one line: where
+        /// its web interface is, and its command line over SSH.
+        /// </summary>
+        /// <param name="Node">The running node.</param>
+        public static String StatusOf(WWCPNode Node)
+
+            => (Node.SSHURL is String sshURL
+                    ? $"{Node.Kind.CapitalisedName} on {Node.WebInterfaceURL}, command line on {sshURL}."
+                    : $"{Node.Kind.CapitalisedName} on {Node.WebInterfaceURL}, no command line.").
+               ReplaceLineEndings(" ");
 
         #endregion
 

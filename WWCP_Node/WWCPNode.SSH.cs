@@ -387,7 +387,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             GeneratedSSHKey = new GeneratedSSHKey(DefaultAdminUser, added.SSHKey!.Fingerprint, OpenSshPrivateKey.Format(key, comment));
 
             Log.Notice($"No SSH key was given for '{DefaultAdminUser}', so one was made up at the first start and let in: {added.SSHKey.Fingerprint}. " +
-                        "Its private key is shown once, on the console, and kept nowhere.",
+                        "Its private key is shown once, on the console - under systemd written to first-start.txt in the state directory instead, never to the journal - and kept nowhere else.",
                        "ssh", "auth", "security");
 
         }

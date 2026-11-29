@@ -186,7 +186,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                                              "[--verbose | --quiet]", "[--no-trace]",
                                              "[--log-file <dir>]", "[--no-log-file]",
                                              "[--certificates <dir>]", "[--import-certificate <kind>=<file>]",
-                                             "[--certificate-password <pw>]", "[--list-certificates]",
+                                             "[--certificate-password <pw>]", "[--list-certificates]", "[--systemd-unit]",
                                              .. synopsis ],
                                            usage,
                                            new String(' ', usage.Length)))
@@ -404,6 +404,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                                       "under a service manager, in CI, or with the output going into a file - there is no prompt and it " +
                                       "simply runs, until Ctrl+C or the SIGTERM of a service manager stops it. The same prompt is " +
                                      $"served over SSH, where 'quit' leaves the session and the {Kind.Name} keeps running.", "", ""))
+                yield return line;
+
+            #endregion
+
+            #region systemd
+
+            yield return "";
+
+            yield return "systemd:";
+
+            foreach (var line in Switch("--systemd-unit",    $"write a systemd unit that starts this {Kind.Name} with the rest of this command line, " +
+                                                              "and exit: Type=notify, hardened, with what it keeps in /var/lib/<name> and its log " +
+                                                              "files in /var/log/<name>"))
+                yield return line;
+
+            yield return "";
+
+            foreach (var line in Wrap($"Started by systemd, the {Kind.Name} has no prompt at its console, even with a terminal there: " +
+                                       "the command line is served over SSH alone. It tells systemd once it listens (READY=1), " +
+                                       "writes its log for the journal, with a priority for each entry, and keeps what it keeps " +
+                                       "in the directories systemd made for it.", "", ""))
                 yield return line;
 
             #endregion

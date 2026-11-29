@@ -27,6 +27,7 @@ using cloud.charging.open.protocols.WWCP.Node.Web;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
 
 #endregion
 
@@ -254,6 +255,83 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// </remarks>
         /// <param name="Node">The node.</param>
         public static IEnumerable<String> FirstStartBox(this WWCPNode Node)
+
+            => Node.FirstStartBox(SystemdEnvironment.Current);
+
+
+        /// <summary>
+        /// The box of a first start - or, where systemd started the node, where
+        /// to read it: the console goes into the journal, which every member of
+        /// the groups adm and systemd-journal may read, and keeps it for months.
+        /// A password, and above all a private key, do not belong there. So the
+        /// box goes into first-start.txt in the state directory, readable by the
+        /// service alone - and by root, who reads it once and deletes it.
+        /// </summary>
+        /// <remarks>
+        /// Where the file cannot be written, the box is not shown either: the
+        /// account is then one nobody can sign in with, and the journal says how
+        /// to have a new one made, rather than holding its password.
+        /// </remarks>
+        /// <param name="Node">The node.</param>
+        /// <param name="Systemd">What systemd told this process.</param>
+        public static IEnumerable<String> FirstStartBox(this WWCPNode       Node,
+                                                        SystemdEnvironment  Systemd)
+        {
+
+            if (Node.GeneratedPassword is null)
+                return [];
+
+            if (!Systemd.IsService)
+                return FirstStartBoxLines(Node);
+
+            var directory  = Systemd.StateDirectory
+                                 ?? Path.GetDirectoryName(Path.GetFullPath(Node.ConfigFile.Path))
+                                 ?? ".";
+            var file       = Path.Combine(directory, FirstStartFileName);
+
+            try
+            {
+
+                // Made empty and restricted first, so that the secrets are
+                // never in a file somebody else could read.
+                File.WriteAllText(file, "");
+                OwnerOnly.File(file);
+                File.WriteAllLines(file, FirstStartBoxLines(Node));
+
+                return [
+                    "",
+                    "  ┌─ First start: there were no accounts, so one was made up for you ─────────",
+                   $"  │  user      {WWCPNode.DefaultAdminUser}",
+                    Node.GeneratedSSHKey is not null
+                        ? "  │  Its password and the private key of its SSH key are not in the journal."
+                        : "  │  Its password is not in the journal.",
+                    "  │  Read them once, then delete the file:",
+                   $"  │    sudo cat {file}",
+                    "  └───────────────────────────────────────────────────────────────────────────"
+                ];
+
+            }
+            catch (Exception problem)
+            {
+                return [
+                    "",
+                   $"  The account {WWCPNode.DefaultAdminUser} was made up at this first start, and its password could not be",
+                   $"  written to {file}: {problem.Message}",
+                   $"  It is not written to the journal either. Delete {Node.AccountsPath} and start again",
+                    "  for a new one - with --authorize-ssh-key, to bring a key of your own."
+                ];
+            }
+
+        }
+
+        /// <summary>
+        /// What a first start of a node under systemd writes its box to, in its
+        /// state directory.
+        /// </summary>
+        public const String FirstStartFileName = "first-start.txt";
+
+
+        private static IEnumerable<String> FirstStartBoxLines(WWCPNode Node)
         {
 
             if (Node.GeneratedPassword is null)

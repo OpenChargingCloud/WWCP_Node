@@ -26,6 +26,7 @@ using cloud.charging.open.protocols.WWCP.Node.Logging;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
 
 #endregion
 
@@ -62,6 +63,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         private readonly List<(String Account, String File)>        sshKeys         = [];
         private readonly List<System.Net.IPNetwork>                 trustedProxies  = [];
         private readonly List<String>                               rest            = [];
+        private readonly List<String>                               serviceArgs     = [];
 
         /// <summary>
         /// What --import-certificate named that is no kind of certificate at
@@ -140,6 +142,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// Whether the store is printed at the start (--list-certificates).
         /// </summary>
         public Boolean   ListCertificates     { get; private set; }
+
+        /// <summary>
+        /// Whether a systemd unit for this node is asked for (--systemd-unit):
+        /// written instead of starting the node.
+        /// </summary>
+        public Boolean   WantsSystemdUnit     { get; private set; }
+
+        /// <summary>
+        /// The command line as it was typed, without --systemd-unit: what the
+        /// unit starts the node with.
+        /// </summary>
+        public IReadOnlyList<String> ServiceArguments
+            => serviceArgs;
 
         /// <summary>
         /// What goes into the store at the start (--import-certificate kind=file), in the order given.
@@ -292,6 +307,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         {
 
             var parsed = new NodeArguments();
+
+            parsed.serviceArgs.AddRange(Arguments.Where(argument => argument != "--systemd-unit"));
 
             for (var i = 0; i < Arguments.Count; i++)
             {
@@ -450,6 +467,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                         parsed.ListCertificates = true;
                         break;
 
+                    case "--systemd-unit":
+                        parsed.WantsSystemdUnit = true;
+                        break;
+
                     // Whether this kind of node keeps that kind of certificate
                     // is the kind's to say, which the command line does not
                     // know yet - see Refused(Usage). Here only whether it is
@@ -575,9 +596,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// <param name="Root">The repository root - see <see cref="NodeProgram.RepositoryRoot(String)"/>.</param>
         public String? LogPathBelow(String Root)
 
+            => LogPathBelow(Root, SystemdEnvironment.Current);
+
+        /// <summary>
+        /// Where the log files go: what --log-file said, the logs directory
+        /// systemd made for the service (LogsDirectory=, /var/log/&lt;name&gt;),
+        /// or the default below the given root. Null with --no-log-file.
+        /// </summary>
+        /// <param name="Root">The repository root - see <see cref="NodeProgram.RepositoryRoot(String)"/>.</param>
+        /// <param name="Systemd">What systemd told this process.</param>
+        public String? LogPathBelow(String              Root,
+                                    SystemdEnvironment  Systemd)
+
             => NoLogFile
                    ? null
-                   : LogPath ?? Path.Combine(Root, WWCPNode.DefaultLogPath);
+                   : LogPath ?? Systemd.LogsDirectory ?? Path.Combine(Root, WWCPNode.DefaultLogPath);
 
         #endregion
 
@@ -633,6 +666,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                                            ? NotKeptBy(Usage, notAKind)
                                            : Problem);
                 return 2;
+            }
+
+            // Before the files are looked at: those named here are files on
+            // the machine the unit is for, which is rarely the one it is
+            // written on.
+            if (WantsSystemdUnit)
+            {
+                (Out ?? Console.Out).Write(SystemdUnit.Of(Usage, this));
+                return 0;
             }
 
             var password = CertificatePassword ?? Environment.GetEnvironmentVariable(NodeProgram.CertificatePasswordVariable(Usage.Kind));
