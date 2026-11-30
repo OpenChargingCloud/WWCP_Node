@@ -3482,11 +3482,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // time server that is taken is said in the log and on the SSH page, and does
                 // not keep the node from starting.
                 await ApplySSHNamesAndTime(sshFile);
+
+                // The message servers once the web interface listens, and before
+                // the node calls itself started: a port that can not be had ends
+                // the start, as the node's own does.
+                await StartMessageServers();
+
                 await OnListening();
             }
             catch
             {
 
+                await StopMessageServers();
                 await StopSSHNamesAndTime();
                 await StopSSH();
                 await StopRedirectServer();
@@ -3531,6 +3538,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
             SayHowItIsReached();
 
             await OnStarted();
+
+            // What it connects to by itself, where it has a connection store of
+            // its own: connected once it is up, and not waited for.
+            await ConnectByItself();
 
         }
 
@@ -3616,7 +3627,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 JSONAPI?.CloseEventStreams();
 
-                await OnStopping();
+                try
+                {
+                    await HangUpByItself();
+                    await OnStopping();
+                }
+                finally
+                {
+                    await StopMessageServers();
+                }
 
             }
             finally

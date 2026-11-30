@@ -798,6 +798,63 @@ certificate switched on or off, or told what it is for; one deleted, or
 dropped because its file went.
 
 
+## Message servers
+
+A kind of node that speaks a protocol of messages with whoever connects to
+it - OCPI, which a CPO and an EMSP speak with a roaming hub over a WebSocket
+or over SSH rather than over HTTP - gives itself a connection store and a
+message server of that protocol, when it is made, and the node does the rest:
+
+```csharp
+UseConnections(new ConnectionRules { Types = [ ConnectionType.CPO, ConnectionType.EMSP ], OCPP1_6 = false },
+               $"hub@{Environment.MachineName}", "ocpi");
+
+OCPIServer = AddMessageServer(
+                 new MessageServerProtocol("OCPI", ConnectionUse.OCPI, versions,
+                                           OCPIWireNames.SubprotocolsOf, connection => OCPIWireNames.Offer(...),
+                                           OCPIWireNames.SshSubsystem, () => OCPINetworkingNode,
+                                           (version, settings) => OCPINetworkingNode.AttachWebSocketServer(...),
+                                           version => OCPINetworkingNode.AttachSshServer(version)),
+                 new MessageServerSetup(configuration.WebSocketServer, IPPort.Parse(2357), "ocpi",
+                                        "roaming partner", PartnerWords, [ "ocpi", "partner" ]));
+```
+
+The protocol says only what is its own: its versions, their subprotocols,
+its SSH subsystem and the networking node whose servers they are - the wire
+names are the protocol library's, OCPI's are `OCPIWireNames` of WWCP_OCPI.
+Everything else is the same for every protocol and the node's:
+
+* **A section of the file**, `webSocketServer` where a node has one message
+  server (`MessageServerConfiguration`): whether it listens - not unless the
+  section says so -, where, how a client may say who it is, and whether the
+  SSH subsystem is served as well. The port is the kind's, where the section
+  names none.
+* **Who signs in**, as at the station port of a node of OCPP and by the same
+  checks: the WebSocket logins and the accepted chains beside the
+  configuration file (`WebSocketLogins`, `ClientTrustStore`), the door of the
+  WebSocket port (`WebSocketSignIns`), and over SSH `LoginSSHSignIns`.
+  Whoever connects is written down as an inbound connection of the
+  protocol's version; nothing that is not gets in, and a connection is let in
+  at the server of its own version and over no other subprotocol.
+* **One WebSocket server per version**: the first listens, on the port, and
+  hands every WebSocket to the one of the subprotocol it asks for.
+* **When it listens**: once the web interface does, before the node calls
+  itself started, so that a port that can not be had ends the start - and it
+  stops after the kind's `OnStopping()`. The connections the node makes by
+  itself are made once it is started, and hung up on when it stops.
+* **The routes and the commands**: `RegisterConnectionRoutes` and
+  `RegisterMessageServerRoutes` of `NodeHTTPAPI` - GET of the server, its
+  logins, groups and accepted chains below a root of the kind's choosing -,
+  and `MessageServerCommand`, `MessageServerKeysCommand` and
+  `MessageServerPinsCommand`, which a kind derives a command of its own name
+  from. The page of the server is `connecting/pages/messageServer.ts`,
+  beside the pages of the logins and the connections, told which server it is
+  by `setLoginServer()`.
+
+Whether the login of an inbound connection lets it in, and why it can not
+sign in, is its message server's to say, where the kind says nothing else.
+
+
 ## Who may sign in
 
 The accounts are Hermod's HTTPExt API, at `/ext` beside the JSON API rather

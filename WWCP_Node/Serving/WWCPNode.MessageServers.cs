@@ -1,0 +1,333 @@
+/*
+ * Copyright (c) 2014-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of WWCP_Node <https://github.com/OpenChargingCloud/WWCP_Node>
+ *
+ * Licensed under the Affero GPL license, Version 3.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.gnu.org/licenses/agpl.html
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using org.GraphDefined.Vanaheimr.Hermod.Messaging;
+
+using cloud.charging.open.protocols.WWCP.SSH;
+using cloud.charging.open.protocols.WWCP.WebSockets;
+using cloud.charging.open.protocols.WWCP.Node.Serving;
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
+using cloud.charging.open.protocols.WWCP.Node.Connections;
+
+#endregion
+
+namespace cloud.charging.open.protocols.WWCP.Node
+{
+
+    /// <summary>
+    /// The message servers of a node - see <see cref="MessageServer"/> - and the
+    /// connection store of a node that has one, beside the connections it
+    /// makes itself.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A kind of node that speaks a protocol of messages with whoever connects
+    /// to it gives itself a connection store with <see cref="UseConnections"/>
+    /// and a message server per protocol with <see cref="AddMessageServer"/>,
+    /// when it is made. From then on the node does the rest: the servers
+    /// listen once the web interface does - before the node calls itself
+    /// started, so that a port that can not be had ends the start -, the
+    /// connections it makes by itself are made once it is started, and both
+    /// are let go of when it stops.
+    /// </para>
+    /// <para>
+    /// Whether the login of an inbound connection lets it in, and why it can
+    /// not sign in, is its message server's to say, where the kind says
+    /// nothing else (<see cref="InboundLoginLetsIn"/>, <see cref="WhyInboundCanNotSignIn"/>).
+    /// </para>
+    /// </remarks>
+    public partial class WWCPNode
+    {
+
+        #region Data
+
+        private readonly List<MessageServer>  messageServers  = [];
+
+        private volatile Boolean              connectsByItself;
+        private volatile Boolean              usesConnections;
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// The message servers of this node, in the order they were added.
+        /// </summary>
+        public IReadOnlyList<MessageServer> MessageServers
+        {
+            get
+            {
+                lock (messageServers)
+                    return [.. messageServers];
+            }
+        }
+
+        #endregion
+
+
+        #region (protected) UseConnections(Rules, SshKeyComment, params LogTags)
+
+        /// <summary>
+        /// Give this node its connection store - beside the configuration file -,
+        /// the key pinning of the servers it connects to, and the SSH key it
+        /// signs in with where it connects over ssh://.
+        /// </summary>
+        /// <remarks>
+        /// A connection changed while the node connects by itself is let go of
+        /// and connected again as it is written now.
+        /// </remarks>
+        /// <param name="Rules">What may be written down as a connection of this node.</param>
+        /// <param name="SshKeyComment">The comment of its SSH key: "hub@host".</param>
+        /// <param name="LogTags">What the log says of each line about a connection, beside "connections".</param>
+        protected ConnectionStore UseConnections(ConnectionRules  Rules,
+                                                 String           SshKeyComment,
+                                                 params String[]  LogTags)
+        {
+
+            var directory = Path.GetDirectoryName(Path.GetFullPath(ConfigFile.Path)) ?? ".";
+
+            Connections = new ConnectionStore(
+                              Path.Combine(directory, ConnectionStore.DefaultDirectoryName),
+                              TimeProvider,
+                              NodeNoun
+                          ) {
+                              Rules = Rules
+                          };
+
+            Connections.OnConnectionsChanged += () => {
+                                                    if (connectsByItself)
+                                                        _ = ApplyConnectionChanges();
+                                                };
+
+            Connections.KnownCertificateIds  = () => Certificates.ByKind(CertificateKind.TLSIdentity).Select(entry => entry.Id);
+            Connections.OnNotice            += (level, message) => Log.Log(level, message, [.. LogTags, "connections"]);
+
+            // How the servers this node connects to over wss:// are believed by
+            // their key pins, where they are.
+            keyPinning = NewKeyPinning();
+
+            SshKey = new SshClientKey(
+                         Path.Combine(Connections.Path, SshClientKey.DirectoryName),
+                         SshKeyComment,
+                         NodeNoun: NodeNoun
+                     );
+
+            SshKey.OnNotice += (level, message) => Log.Log(level, message, [.. LogTags, "connections", "ssh", "security"]);
+
+            usesConnections = true;
+
+            return Connections;
+
+        }
+
+        #endregion
+
+        #region (protected) AddMessageServer(Protocol, Setup)
+
+        /// <summary>
+        /// Give this node a message server of the given protocol: its logins and
+        /// accepted chains read, one WebSocket server per version, nothing
+        /// listening until the node starts.
+        /// </summary>
+        /// <remarks>
+        /// After <see cref="UseConnections"/>: whoever connects is written down
+        /// in the connection store.
+        /// </remarks>
+        /// <param name="Protocol">The protocol it speaks.</param>
+        /// <param name="Setup">What it is made with beside its protocol.</param>
+        protected MessageServer AddMessageServer(MessageServerProtocol  Protocol,
+                                                 MessageServerSetup     Setup)
+        {
+
+            if (!usesConnections)
+                throw new InvalidOperationException($"A message server of this {NodeNoun} writes down who connects in its connection store: call UseConnections first.");
+
+            lock (messageServers)
+            {
+                if (messageServers.Any(server => server.Protocol.Use == Protocol.Use))
+                    throw new InvalidOperationException($"This {NodeNoun} has a message server of {Protocol.Name} already.");
+            }
+
+            var messageServer = new MessageServer(this, Protocol, Setup);
+
+            lock (messageServers)
+                messageServers.Add(messageServer);
+
+            return messageServer;
+
+        }
+
+        #endregion
+
+        #region MessageServerOf(Connection)
+
+        /// <summary>
+        /// The message server of the protocol of the given connection, or none.
+        /// </summary>
+        /// <param name="Connection">A connection of this node.</param>
+        public MessageServer? MessageServerOf(ConnectionEntry Connection)
+        {
+            lock (messageServers)
+                return messageServers.FirstOrDefault(server => server.Serves(Connection));
+        }
+
+        #endregion
+
+
+        #region (private) StartMessageServers() / StopMessageServers()
+
+        /// <summary>
+        /// Let every message server listen - the ones the file switches on.
+        /// </summary>
+        private async Task StartMessageServers()
+        {
+            foreach (var server in MessageServers)
+                await server.Start();
+        }
+
+        /// <summary>
+        /// Stop every message server: whoever is in is let go of. A server that
+        /// fails to stop does not keep the others listening.
+        /// </summary>
+        private async Task StopMessageServers()
+        {
+            foreach (var server in MessageServers)
+            {
+                try
+                {
+                    await server.Stop();
+                }
+                catch (Exception e)
+                {
+                    Log.Warning($"The WebSocket server of {server.Protocol.Name} could not be stopped: {e.Message}", [.. server.Setup.LogTags]);
+                }
+            }
+        }
+
+        #endregion
+
+        #region (private) ConnectByItself() / HangUpByItself()
+
+        /// <summary>
+        /// Make every connection of the store that connects by itself, once the
+        /// node is started - where it has a store of its own (<see cref="UseConnections"/>).
+        /// </summary>
+        /// <remarks>
+        /// Nothing here throws: a connection that can not be made is a line in
+        /// the log and a state the page shows.
+        /// </remarks>
+        private async Task ConnectByItself()
+        {
+
+            if (!usesConnections)
+                return;
+
+            connectsByItself = true;
+
+            var ownConnections = Connections.Connections.Count(connection => connection.AutoConnect && !connection.Inbound);
+
+            if (ownConnections > 0)
+                Log.Notice($"This {NodeNoun} makes {ownConnections} connection{(ownConnections == 1 ? "" : "s")} by itself.",
+                           "connections");
+
+            try
+            {
+                await ConnectConfiguredConnections();
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"The connections of this {NodeNoun} could not be made: {e.Message}", "connections");
+            }
+
+        }
+
+        /// <summary>
+        /// Hang up on everything this node connected to by itself.
+        /// </summary>
+        private async Task HangUpByItself()
+        {
+
+            if (!connectsByItself)
+                return;
+
+            connectsByItself = false;
+
+            try
+            {
+                await HangUp();
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"Hanging up on what this {NodeNoun} connected to failed: {e.Message}", "connections");
+            }
+
+        }
+
+        #endregion
+
+
+        #region (internal) What a message server asks of the node
+
+        // A message server is the node's, not the kind's: what it asks of the
+        // node is what a kind of node asks, and the same for every kind.
+
+        internal void SetConnectingOfMessageServer(ConnectionUse       Use,
+                                                   ConnectingProtocol  Protocol)
+
+            => SetConnectingOf(Use, Protocol);
+
+        internal ConnectionEntry? InboundConnectionOfMessageServer(ProtocolVersion  Version,
+                                                                   String           Name)
+
+            => InboundConnectionOf(Version, Name);
+
+        internal static void LetInAsInboundOfMessageServer(IMessageConnection  Connection,
+                                                           ConnectionEntry     Entry)
+
+            => LetInAsInbound(Connection, Entry);
+
+        internal void FollowInboundConnectionsOfMessageServers()
+
+            => FollowInboundConnections();
+
+        internal void ServeInboundOfMessageServer(ProtocolVersion      Version,
+                                                  WWCPWebSocketServer  Server)
+
+            => ServeInbound(Version, Server);
+
+        internal void ServeInboundOfMessageServer(ProtocolVersion  Version,
+                                                  WWCPSshServer    Server)
+
+            => ServeInbound(Version, Server);
+
+        internal void StopServingInboundOfMessageServer(ProtocolVersion  Version,
+                                                        String           Why)
+
+            => StopServingInbound(Version, Why);
+
+        internal void StopServingInboundOverSSHOfMessageServer(ProtocolVersion  Version,
+                                                               String           Why)
+
+            => StopServingInboundOverSSH(Version, Why);
+
+        #endregion
+
+    }
+
+}
