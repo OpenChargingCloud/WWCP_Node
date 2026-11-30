@@ -51,6 +51,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// not sign in, is its message server's to say, where the kind says
     /// nothing else (<see cref="InboundLoginLetsIn"/>, <see cref="WhyInboundCanNotSignIn"/>).
     /// </para>
+    /// <para>
+    /// A protocol that goes as a stream of bytes - Modbus, beside Modbus/TCP
+    /// and Modbus/TLS - has a stream server instead (<see cref="AddStreamServer"/>,
+    /// <see cref="StreamServer"/>): the same port, logins and door, and each
+    /// connection handed to the kind of node as the stream it is.
+    /// </para>
     /// </remarks>
     public partial class WWCPNode
     {
@@ -58,6 +64,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #region Data
 
         private readonly List<MessageServer>  messageServers  = [];
+        private readonly List<StreamServer>   streamServers   = [];
 
         private volatile Boolean              connectsByItself;
         private volatile Boolean              usesConnections;
@@ -77,6 +84,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     return [.. messageServers];
             }
         }
+
+        /// <summary>
+        /// The stream servers of this node, in the order they were added.
+        /// </summary>
+        public IReadOnlyList<StreamServer> StreamServers
+        {
+            get
+            {
+                lock (streamServers)
+                    return [.. streamServers];
+            }
+        }
+
+        /// <summary>
+        /// Every server others connect to: the message servers, then the stream servers.
+        /// </summary>
+        private IReadOnlyList<InboundServer> InboundServers
+            => [.. MessageServers, .. StreamServers];
 
         #endregion
 
@@ -158,11 +183,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!usesConnections)
                 throw new InvalidOperationException($"A message server of this {NodeNoun} writes down who connects in its connection store: call UseConnections first.");
 
-            lock (messageServers)
-            {
-                if (messageServers.Any(server => server.Protocol.Use == Protocol.Use))
-                    throw new InvalidOperationException($"This {NodeNoun} has a message server of {Protocol.Name} already.");
-            }
+            if (InboundServers.Any(server => server.Use == Protocol.Use))
+                throw new InvalidOperationException($"This {NodeNoun} has a server of {Protocol.Name} already.");
 
             var messageServer = new MessageServer(this, Protocol, Setup);
 
@@ -170,6 +192,40 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 messageServers.Add(messageServer);
 
             return messageServer;
+
+        }
+
+        #endregion
+
+        #region (protected) AddStreamServer(Protocol, Setup)
+
+        /// <summary>
+        /// Give this node a stream server of the given protocol: its logins and
+        /// accepted chains read, its WebSocket server made, nothing listening
+        /// until the node starts.
+        /// </summary>
+        /// <remarks>
+        /// After <see cref="UseConnections"/>: whoever connects is written down
+        /// in the connection store.
+        /// </remarks>
+        /// <param name="Protocol">The protocol it speaks.</param>
+        /// <param name="Setup">What it is made with beside its protocol.</param>
+        protected StreamServer AddStreamServer(StreamServerProtocol  Protocol,
+                                               MessageServerSetup    Setup)
+        {
+
+            if (!usesConnections)
+                throw new InvalidOperationException($"A stream server of this {NodeNoun} writes down who connects in its connection store: call UseConnections first.");
+
+            if (InboundServers.Any(server => server.Use == Protocol.Version.Use))
+                throw new InvalidOperationException($"This {NodeNoun} has a server of {Protocol.Name} already.");
+
+            var streamServer = new StreamServer(this, Protocol, Setup);
+
+            lock (streamServers)
+                streamServers.Add(streamServer);
+
+            return streamServer;
 
         }
 
@@ -187,27 +243,37 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return messageServers.FirstOrDefault(server => server.Serves(Connection));
         }
 
+        /// <summary>
+        /// The stream server of the protocol of the given connection, or none.
+        /// </summary>
+        /// <param name="Connection">A connection of this node.</param>
+        public StreamServer? StreamServerOf(ConnectionEntry Connection)
+        {
+            lock (streamServers)
+                return streamServers.FirstOrDefault(server => server.Serves(Connection));
+        }
+
         #endregion
 
 
         #region (private) StartMessageServers() / StopMessageServers()
 
         /// <summary>
-        /// Let every message server listen - the ones the file switches on.
+        /// Let every message server and stream server listen - the ones the file switches on.
         /// </summary>
         private async Task StartMessageServers()
         {
-            foreach (var server in MessageServers)
+            foreach (var server in InboundServers)
                 await server.Start();
         }
 
         /// <summary>
-        /// Stop every message server: whoever is in is let go of. A server that
-        /// fails to stop does not keep the others listening.
+        /// Stop every message server and stream server: whoever is in is let go
+        /// of. A server that fails to stop does not keep the others listening.
         /// </summary>
         private async Task StopMessageServers()
         {
-            foreach (var server in MessageServers)
+            foreach (var server in InboundServers)
             {
                 try
                 {
@@ -215,7 +281,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 }
                 catch (Exception e)
                 {
-                    Log.Warning($"The WebSocket server of {server.Protocol.Name} could not be stopped: {e.Message}", [.. server.Setup.LogTags]);
+                    Log.Warning($"The WebSocket server of {server.Name} could not be stopped: {e.Message}", [.. server.Setup.LogTags]);
                 }
             }
         }
@@ -305,6 +371,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         internal void FollowInboundConnectionsOfMessageServers()
 
             => FollowInboundConnections();
+
+        internal void RecordOfInboundServer(ConnectionEntry   Connection,
+                                            ConnectionStatus  Status,
+                                            String            What)
+
+            => Record(Connection, Status, What);
 
         internal void ServeInboundOfMessageServer(ProtocolVersion      Version,
                                                   WWCPWebSocketServer  Server)

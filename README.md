@@ -854,6 +854,37 @@ Everything else is the same for every protocol and the node's:
 Whether the login of an inbound connection lets it in, and why it can not
 sign in, is its message server's to say, where the kind says nothing else.
 
+### Stream servers
+
+A protocol that goes as a stream of bytes rather than as messages - Modbus,
+whose frames go over a WebSocket or an SSH channel as they go over
+Modbus/TCP, beside Modbus/TLS - has a stream server instead. What every
+server others connect to has is the same, and shared (`InboundServer`): the
+section of the file, the logins, the accepted chains and the door, the
+certificate of its listener, the SSH sign-ins, when it listens and stops.
+What is its own is the transport: one WebSocket server whose binary messages
+are the stream (`StreamWebSocketServer`), the SSH channel as a stream, and
+each connection handed to the kind as it is:
+
+```csharp
+UseConnections(new ConnectionRules { Types = [ ConnectionType.MeterReader ], Outbound = false, OCPP1_6 = false },
+               $"meter@{Environment.MachineName}", "modbus");
+
+Readers = AddStreamServer(
+              new StreamServerProtocol("Modbus", ProtocolVersion.Modbus, [ ModbusWireNames.Subprotocol ],
+                                       ModbusWireNames.SshSubsystem,
+                                       (connection, token) => ServeModbus(connection.Stream, connection.Login, token)),
+              new MessageServerSetup(configuration.WebSocketServer, IPPort.Parse(2357), "websocket",
+                                     "meter reader", ReaderWords, [ "modbus", "reader" ]));
+```
+
+The kind is handed the connection it came in as, its login, the stream, the
+peer and the transport, and does not care which transport it was. A
+WebSocket that asks for none of the protocol's subprotocols is refused; the
+node makes no connections of the protocol by itself; and what the
+connections page says of an inbound connection - waited for, connected while
+it is in, or why nothing can come - is the stream server's.
+
 
 ## Who may sign in
 

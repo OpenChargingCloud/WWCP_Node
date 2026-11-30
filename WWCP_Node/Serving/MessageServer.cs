@@ -71,18 +71,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Whoever connects is written down as a connection</b> - one the other
-    /// end makes, of the protocol and the version it speaks - in the
-    /// connection store of the node, as a node of OCPP writes down the CSMS
-    /// that connects to it. Nothing that is not written down gets in.
-    /// </para>
-    /// <para>
-    /// <b>Who signs in is decided as at the station port of a node of OCPP</b>,
-    /// by the very same checks (<see cref="WebSocketSignIns"/>) and the same
-    /// kind of logins (<see cref="WebSocketLogins"/>): a password, a one-time
-    /// password, a TLS client certificate of a chain the node accepts or the
-    /// key pin of one - and over SSH a password, a one-time password bound to
-    /// the session or an SSH key (<see cref="LoginSSHSignIns"/>).
+    /// What every server others connect to has - who is written down, who
+    /// signs in, the port and the SSH subsystem - is its <see cref="InboundServer"/>.
+    /// What is its own are the messages: they go through the protocol's
+    /// networking node, which makes the node's own connections of the
+    /// protocol as well.
     /// </para>
     /// <para>
     /// <b>One server per version</b>, as a node of OCPP has one per version: the
@@ -92,25 +85,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// other.
     /// </para>
     /// <para>
-    /// Made by <see cref="WWCPNode.AddMessageServer"/>, and started and stopped
-    /// with the node: it listens once the web interface does, before the node
-    /// calls itself started, and stops after the kind stopped what it holds
-    /// open.
+    /// Made by <see cref="WWCPNode.AddMessageServer"/>.
     /// </para>
     /// </remarks>
-    public sealed class MessageServer
+    public sealed class MessageServer : InboundServer
     {
 
         #region Data
 
-        private readonly WWCPNode                                              node;
         private readonly List<(String Version, WWCPWebSocketServer Server)>    servers     = [];
         private readonly List<(String Version, WWCPSshServer Server)>          sshServers  = [];
-        private readonly LoginSSHSignIns                                       sshSignIns;
-
-        private volatile Boolean                                               started;
-        private volatile Boolean                                               tls;
-        private volatile Boolean                                               overSSHServed;
 
         #endregion
 
@@ -119,66 +103,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <summary>
         /// The protocol it speaks.
         /// </summary>
-        public MessageServerProtocol       Protocol             { get; }
-
-        /// <summary>
-        /// What it is made with beside its protocol.
-        /// </summary>
-        public MessageServerSetup          Setup                { get; }
-
-        /// <summary>
-        /// Its section of the configuration file, with every field filled in.
-        /// </summary>
-        public MessageServerConfiguration  Settings             { get; }
-
-        /// <summary>
-        /// The port, as a port that can not be had is said.
-        /// </summary>
-        public NodePort                    Port                 { get; }
-
-        /// <summary>
-        /// Who may sign in, and with what.
-        /// </summary>
-        public WebSocketLogins             Logins               { get; }
-
-        /// <summary>
-        /// The chains a TLS client certificate may lead to.
-        /// </summary>
-        public ClientTrustStore            ClientTrust          { get; }
-
-        /// <summary>
-        /// The door of the WebSocket port.
-        /// </summary>
-        public WebSocketSignIns            SignIns              { get; }
-
-        /// <summary>
-        /// What the port presents, out of the node's certificate store.
-        /// </summary>
-        public ListenerCertificate         ServerCertificate    { get; }
-
-        /// <summary>
-        /// Whether it listens now.
-        /// </summary>
-        public Boolean                     Running
-            => started;
-
-        /// <summary>
-        /// Whether the port is encrypted.
-        /// </summary>
-        public Boolean                     TLS
-            => tls;
-
-        /// <summary>
-        /// Whether the protocol is served over the SSH subsystem now.
-        /// </summary>
-        public Boolean                     OverSSHServed
-            => overSSHServed;
-
-        /// <summary>
-        /// The port of the node's SSH server, where the protocol goes over SSH as well.
-        /// </summary>
-        public IPPort?                     SSHPort
-            => node.SSHPort;
+        public MessageServerProtocol  Protocol    { get; }
 
         /// <summary>
         /// The WebSocket servers, one per version.
@@ -204,27 +129,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             }
         }
 
-        /// <summary>
-        /// The names of those connected over the protocol right now, over a
-        /// WebSocket or over SSH, in order.
-        /// </summary>
-        public IReadOnlyList<String> ConnectedIn
+        /// <inheritdoc/>
+        protected override IReadOnlyList<WebSocketServer> WebSocketServers
         {
             get
             {
-
-                var states = node.ConnectionStates;
-
-                return [.. node.Connections.Connections.
-                               Where  (entry => entry.Inbound &&
-                                                entry.Use == Protocol.Use &&
-                                                entry.InboundName is not null &&
-                                                states.TryGetValue(entry.Id, out var state) &&
-                                                state.Status == ConnectionStatus.Connected).
-                               Select (entry => entry.InboundName!).
-                               Distinct(StringComparer.Ordinal).
-                               Order  (StringComparer.Ordinal)];
-
+                lock (servers)
+                    return [.. servers.Select(served => (WebSocketServer) served.Server)];
             }
         }
 
@@ -243,58 +154,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         internal MessageServer(WWCPNode               Node,
                                MessageServerProtocol  Protocol,
                                MessageServerSetup     Setup)
+
+            : base(Node,
+                   Protocol.Name,
+                   Protocol.Use,
+                   Protocol.SshSubsystem,
+                   Setup)
+
         {
 
-            this.node      = Node;
-            this.Protocol  = Protocol;
-            this.Setup     = Setup;
-            this.Settings  = (Setup.Configuration ?? new MessageServerConfiguration()).Effective(Setup.DefaultTCPPort);
-            this.Port      = new NodePort($"The WebSocket server of {Protocol.Name}");
-
-            var directory  = Path.GetDirectoryName(Path.GetFullPath(Node.ConfigFile.Path)) ?? ".";
-
-            if (Setup.SubDirectory is String subDirectory)
-                directory = Path.Combine(directory, subDirectory);
-
-            #region What it presents, out of the node's store
-
-            Node.ListenerCertificates.KeepServingLast(Setup.Listener);
-            ServerCertificate = Node.ListenerCertificates.For(Setup.Listener, $"the WebSocket port of {Protocol.Name}");
-
-            #endregion
-
-            #region The two stores of who signs in
-
-            ClientTrust  = new ClientTrustStore(
-                               Path.Combine(directory, ClientTrustStore.DefaultDirectoryName),
-                               Node.TimeProvider,
-                               Node.NodeNoun,
-                               Setup.LoginNoun
-                           );
-
-            ClientTrust.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "tls", "trust"]);
-            ClientTrust.KeepToItsOwner();
-
-            Logins       = new WebSocketLogins(
-                               Path.Combine(directory, WebSocketLogins.DefaultFileName),
-                               Node.TimeProvider,
-                               Node.NodeNoun,
-                               Setup.LoginNoun
-                           );
-
-            Logins.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "auth"]);
-
-            if (!Logins.TryLoad(out var loginsError))
-                throw new InvalidOperationException($"{loginsError} Repair or remove it and start again.");
-
-            Logins.OnChanged += () => {
-                foreach (var server in Servers)
-                    SignIns!.ApplyLogins(server);
-                Node.RecheckSSHSessions();
-                Node.FollowInboundConnectionsOfMessageServers();
-            };
-
-            #endregion
+            this.Protocol = Protocol;
 
             #region What connects is connected by the protocol's networking node
 
@@ -305,28 +174,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                                   Protocol.Offer,
                                                   Protocol.SshSubsystem
                                               ));
-
-            #endregion
-
-            #region The door of the WebSocket port
-
-            SignIns      = new WebSocketSignIns(
-                               Logins:               Logins,
-                               ClientTrust:          ClientTrust,
-                               SignInBrake:          Node.SignInBrake,
-                               Log:                  Node.Log,
-                               Authentications:      () => Settings.ClientAuthentication ?? MessageServerConfiguration.DefaultClientAuthentication,
-                               OverTLS:              () => tls,
-                               ChecksRevocation:     () => Settings.CheckCertificateRevocation == true,
-                               SaysSignIns:          () => true,
-                               InboundConnectionOf:  (server, name) => VersionOf(server) is String version
-                                                                           ? Node.InboundConnectionOfMessageServer(Protocol.ProtocolVersionOf(version), name)
-                                                                           : null,
-                               LetInAsInbound:       WWCPNode.LetInAsInboundOfMessageServer,
-                               LetInOthers:          (connection, login, how, detail, byCertificate) =>
-                                                         $"'{login}' is no {Setup.LoginNoun} that connects to this {Node.NodeNoun}: no connection is written down that comes under that name",
-                               Words:                Setup.Words
-                           );
 
             #endregion
 
@@ -374,327 +221,74 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             #endregion
 
-            #region The protocol over SSH, on the node's SSH server
-
-            sshSignIns = new LoginSSHSignIns(
-                             Logins,
-                             Protocol.SshSubsystem,
-                             () => overSSHServed,
-                             Node.TimeProvider,
-                             () => Node.SSHSubsystems.Select(subsystem => subsystem.Name)
-                         );
-
-            sshSignIns.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "auth", "ssh"]);
-
-            Node.AddSSHSignIns(sshSignIns);
-
-            #endregion
-
-            Node.Log.Info(
-                Settings.IsEnabled
-                    ? $"The WebSocket server of {Protocol.Name} will listen on {Settings.Address}:{Settings.TCPPort}, " +
-                      $"speaking {String.Join(", ", Protocol.Versions.SelectMany(Protocol.SubprotocolsOf))}" +
-                      (Settings.TakesSSH ? $", and over the SSH subsystem {Protocol.SshSubsystem} as well." : ".")
-                    : $"The WebSocket server of {Protocol.Name} is switched off; no {Setup.LoginNoun} can connect over a WebSocket or over SSH.",
-                [.. Setup.LogTags]
-            );
+            SayWhatItWillDo(Protocol.Versions.SelectMany(Protocol.SubprotocolsOf));
 
         }
 
         #endregion
 
 
-        #region Serves(Connection)
+        #region (protected) What the messages do
 
-        /// <summary>
-        /// Whether the given connection is one of this server: of its protocol.
-        /// </summary>
-        /// <param name="Connection">A connection of the node.</param>
-        public Boolean Serves(ConnectionEntry Connection)
-            => Connection.Use == Protocol.Use;
+        /// <inheritdoc/>
+        protected override ConnectionEntry? InboundConnectionOf(AWebSocketEndpoint  Server,
+                                                                String              Name)
 
-        #endregion
+            => VersionOf(Server) is String version
+                   ? node.InboundConnectionOfMessageServer(Protocol.ProtocolVersionOf(version), Name)
+                   : null;
 
-        #region TryAddSSHKey(Login, Line, Label, GroupId, Description, CreatedBy, out Key, out Error, out NotSaved)
-
-        /// <summary>
-        /// Give whoever signs in under the given login an SSH key for the
-        /// protocol over SSH - adding its login where it is not listed yet.
-        /// </summary>
-        /// <remarks>
-        /// Refused where an account of the node has the name: both would sign
-        /// in to the same SSH server under it, and a name that is both is let in
-        /// as neither.
-        /// </remarks>
-        /// <param name="Login">The login it signs in to SSH as.</param>
-        /// <param name="Line">Its public key, as one line of an authorized_keys file.</param>
-        /// <param name="Label">What the key is called, if anything.</param>
-        /// <param name="GroupId">The group it should belong to, or null for the one it is in already.</param>
-        /// <param name="Description">What it is - in as many languages as it is said in.</param>
-        /// <param name="CreatedBy">Who added the key, if anybody said.</param>
-        /// <param name="Key">The key, as it was added.</param>
-        /// <param name="Error">Why it was refused.</param>
-        /// <param name="NotSaved">True where the file could not be written.</param>
-        public Boolean TryAddSSHKey(User_Id                               Login,
-                                    String?                               Line,
-                                    String?                               Label,
-                                    String?                               GroupId,
-                                    I18NString?                           Description,
-                                    String?                               CreatedBy,
-                                    [NotNullWhen(true)]  out UserSSHKey?  Key,
-                                    [NotNullWhen(false)] out String?      Error,
-                                    out Boolean                           NotSaved)
+        /// <inheritdoc/>
+        protected override SSHSubsystem? SubsystemOverSSH()
         {
-
-            Key       = null;
-            NotSaved  = false;
-
-            if (node.ExtAPI.TryGetUser(Login, out _))
-            {
-                Error = $"'{Login}' is an account of this {node.NodeNoun}. A {Setup.LoginNoun} of the same name could not sign in over SSH: " +
-                         "both would sign in under one name, and a name that is both is let in as neither.";
-                return false;
-            }
-
-            return Logins.TryAddSSHKey(
-                       Login,
-                       Line,
-                       Label,
-                       GroupId,
-                       Description,
-                       CreatedBy,
-                       out Key,
-                       out Error,
-                       out NotSaved
-                   );
-
-        }
-
-        #endregion
-
-        #region LoginLetsIn(Connection) / WhyCanNotSignIn(Connection, Server)
-
-        /// <summary>
-        /// Whether the WebSocket login of the name an inbound connection comes
-        /// under is switched on - or there is none: then a certificate issued to
-        /// that name, of a chain the node accepts, is what lets it in.
-        /// </summary>
-        /// <param name="Connection">An inbound connection of this server's protocol.</param>
-        public Boolean LoginLetsIn(ConnectionEntry Connection)
-            => Connection.InboundName is String name &&
-               SignIns.LoginLetsIn(name);
-
-        /// <summary>
-        /// Why the other end of an inbound connection can not sign in, as its
-        /// WebSocket login and the server are now - or null.
-        /// </summary>
-        /// <param name="Connection">An inbound connection of this server's protocol.</param>
-        /// <param name="Server">The server of its version and transport.</param>
-        public String? WhyCanNotSignIn(ConnectionEntry  Connection,
-                                       IWWCPServer      Server)
-        {
-
-            var name = Connection.InboundName ?? "";
-
-            if (Connection.IsSSH)
-            {
-
-                if (!node.SSHEnabled)
-                    return $"the SSH server of this {node.NodeNoun} is off.";
-
-                if (!Logins.TryGet(WebSocketLogins.LoginOf(name), out var sshLogin))
-                    return $"there is no WebSocket login '{name}' it could sign in to the SSH server with: add one, with its password, " +
-                            "its one-time password or its SSH key.";
-
-                if (!sshLogin.Enabled)
-                    return $"its WebSocket login '{name}' is switched off.";
-
-                return null;
-
-            }
-
-            return SignIns.WhyCanNotSignIn(name, started, Server);
-
-        }
-
-        #endregion
-
-
-        #region (internal) Start()
-
-        /// <summary>
-        /// Listen for whoever connects - where the section switches the server
-        /// on: one port, every version on it, and the SSH subsystem where the
-        /// section says so.
-        /// </summary>
-        internal async Task Start()
-        {
-
-            if (started || !Settings.IsEnabled)
-                return;
-
-            WWCPWebSocketServer listening;
-
-            lock (servers)
-            {
-
-                if (servers.Count == 0)
-                {
-                    node.Log.Warning($"The WebSocket server of {Protocol.Name} is switched on, and this {node.NodeNoun} speaks no version of {Protocol.Name} that goes over it.",
-                                     [.. Setup.LogTags]);
-                    return;
-                }
-
-                listening = servers[0].Server;
-
-            }
-
-            var wantsTLS = (Settings.ClientAuthentication ?? MessageServerConfiguration.DefaultClientAuthentication).Any(authentication => authentication.IsOverTLS());
-
-            tls = wantsTLS && ServerCertificate.Choose() is not null;
-
-            listening.ServerCertificateChainSelector = tls
-                                                           ? (server, client) => ServerCertificate.Current
-                                                           : null;
-
-            if (wantsTLS && !tls)
-                node.Log.Warning(
-                    "HTTP authentication over TLS or a TLS client certificate is configured, but there is no server certificate - so the " +
-                    $"WebSocket port of {Protocol.Name} is unencrypted and only HTTP authentication without TLS can be used on it. Make a TLS server " +
-                    $"identity for the listener '{Setup.Listener}'; the port encrypts from the next start.",
-                    [.. Setup.LogTags, "tls"]
-                );
-
-            try
-            {
-                await listening.Start();
-            }
-            catch (SocketException problem)
-            {
-                throw new PortUnavailableException(
-                          Settings.TCPPort ?? Setup.DefaultTCPPort,
-                          problem,
-                          Port
-                      );
-            }
-
-            started = true;
-
-            foreach (var (version, server) in servers.ToArray())
-                node.ServeInboundOfMessageServer(Protocol.ProtocolVersionOf(version), server);
-
-            node.Log.Notice(
-                $"The {Setup.LoginNoun}s connect to {(tls ? "wss" : "ws")}://{Settings.Address}:{Settings.TCPPort}/<their name> " +
-                $"({(tls ? "TLS" : "unencrypted")}, {Logins.EnabledCount} login(s), {ClientTrust.EnabledCount} accepted chain(s)).",
-                [.. Setup.LogTags]
-            );
-
-            if (Settings.TakesSSH)
-                ServeOverSSH();
-
-        }
-
-        #endregion
-
-        #region (internal) Stop()
-
-        /// <summary>
-        /// Stop listening: whoever is in is let go of.
-        /// </summary>
-        internal async Task Stop()
-        {
-
-            if (!started)
-                return;
-
-            started = false;
-
-            StopServingOverSSH($"The WebSocket server of {Protocol.Name} of this {node.NodeNoun} stopped.");
-
-            var all = servers.ToArray();
-
-            foreach (var (version, _) in all)
-                node.StopServingInboundOfMessageServer(Protocol.ProtocolVersionOf(version), $"The WebSocket server of {Protocol.Name} of this {node.NodeNoun} stopped.");
-
-            foreach (var (_, server) in all)
-                await server.Shutdown($"The {node.NodeNoun} is shutting down.");
-
-            node.Log.Info($"The WebSocket server of {Protocol.Name} has stopped listening.", [.. Setup.LogTags]);
-
-        }
-
-        #endregion
-
-
-        #region (private) ServeOverSSH() / StopServingOverSSH(Why)
-
-        /// <summary>
-        /// Serve the protocol over SSH from now on: the subsystem on the node's
-        /// SSH server, each HELLO handed to the server of the version it asks for.
-        /// </summary>
-        private void ServeOverSSH()
-        {
-
-            if (overSSHServed)
-                return;
 
             var all = SshServers.ToArray();
 
             if (all.Length == 0)
-                return;
+                return null;
 
-            // Before the subsystem is there, so that whoever asks for it the
-            // moment it is finds itself let in.
-            overSSHServed = true;
+            // Each HELLO handed to the server of the version it asks for.
+            return new SSHSubsystem(
+                       Protocol.SshSubsystem,
+                       Protocol.Name,
+                       all.Length == 1
+                           ? all[0].Handler
+                           : SshMessageServer.RoutedBySubprotocol([.. all.Select(server => server.MessageServer)])
+                   );
 
-            try
-            {
-                node.AddSSHSubsystem(new SSHSubsystem(
-                                         Protocol.SshSubsystem,
-                                         Protocol.Name,
-                                         all.Length == 1
-                                             ? all[0].Handler
-                                             : SshMessageServer.RoutedBySubprotocol([.. all.Select(server => server.MessageServer)])
-                                     ));
-            }
-            catch (Exception e)
-            {
-                overSSHServed = false;
-                node.Log.Critical($"{Protocol.Name} over SSH could not be served: {e.Message}", [.. Setup.LogTags, "ssh"]);
-                return;
-            }
+        }
 
+        /// <inheritdoc/>
+        protected override void Listening()
+        {
+            foreach (var (version, server) in servers.ToArray())
+                node.ServeInboundOfMessageServer(Protocol.ProtocolVersionOf(version), server);
+        }
+
+        /// <inheritdoc/>
+        protected override void ServedOverSSH()
+        {
             foreach (var (version, server) in sshServers.ToArray())
                 node.ServeInboundOfMessageServer(Protocol.ProtocolVersionOf(version), server);
-
-            if (!node.SSHEnabled)
-                node.Log.Warning($"{Protocol.Name} over SSH is switched on, but the SSH server of this {node.NodeNoun} is off - so no {Setup.LoginNoun} can reach it over SSH.",
-                                 [.. Setup.LogTags, "ssh"]);
-
-            else
-                node.Log.Notice($"The {Setup.LoginNoun}s may connect over SSH as well: {node.SSHURL}, subsystem {Protocol.SshSubsystem}, host key {node.SSHHostKey ?? "not known yet"}.",
-                                [.. Setup.LogTags, "ssh"]);
-
         }
 
-        /// <summary>
-        /// Serve the protocol over SSH no longer: whoever is connected over it is let go of.
-        /// </summary>
-        /// <param name="Why">Why, as the other end is told.</param>
-        private void StopServingOverSSH(String Why)
+        /// <inheritdoc/>
+        protected override void StoppingOverSSH(String Why)
         {
-
-            if (!overSSHServed)
-                return;
-
-            overSSHServed = false;
-
             foreach (var (version, _) in sshServers.ToArray())
                 node.StopServingInboundOverSSHOfMessageServer(Protocol.ProtocolVersionOf(version), Why);
-
-            node.RemoveSSHSubsystem(Protocol.SshSubsystem);
-
         }
+
+        /// <inheritdoc/>
+        protected override void Stopping(String Why)
+        {
+            foreach (var (version, _) in servers.ToArray())
+                node.StopServingInboundOfMessageServer(Protocol.ProtocolVersionOf(version), Why);
+        }
+
+        /// <inheritdoc/>
+        protected override void LoginsChanged()
+            => node.FollowInboundConnectionsOfMessageServers();
 
         #endregion
 

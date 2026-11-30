@@ -673,6 +673,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (IsUp(Connection))
                 return;
 
+            // A connection of a stream server is that server's to say: what is
+            // in over it is no message connection of the node.
+            if (StreamServerOf(Connection) is Serving.StreamServer streamServer)
+            {
+                streamServer.WaitFor(Connection);
+                return;
+            }
+
             var server = ServerOf(Connection);
 
             var what = !Connection.AutoConnect
