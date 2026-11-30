@@ -65,6 +65,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         private readonly List<MessageServer>  messageServers  = [];
         private readonly List<StreamServer>   streamServers   = [];
+        private readonly List<InboundServer>  otherServers    = [];
+        private readonly HashSet<InboundServer> startedByTheKind = [];
 
         private volatile Boolean              connectsByItself;
         private volatile Boolean              usesConnections;
@@ -101,7 +103,26 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// Every server others connect to: the message servers, then the stream servers.
         /// </summary>
         private IReadOnlyList<InboundServer> InboundServers
-            => [.. MessageServers, .. StreamServers];
+        {
+            get
+            {
+                lock (otherServers)
+                    return [.. MessageServers, .. StreamServers, .. otherServers];
+            }
+        }
+
+        /// <summary>
+        /// The servers this node starts and stops itself: all but those the
+        /// kind starts at a moment of its own.
+        /// </summary>
+        private IReadOnlyList<InboundServer> ServersOfTheNode
+        {
+            get
+            {
+                lock (otherServers)
+                    return [.. InboundServers.Where(server => !startedByTheKind.Contains(server))];
+            }
+        }
 
         #endregion
 
@@ -191,6 +212,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
             lock (messageServers)
                 messageServers.Add(messageServer);
 
+            messageServer.Register();
+
             return messageServer;
 
         }
@@ -225,7 +248,70 @@ namespace cloud.charging.open.protocols.WWCP.Node
             lock (streamServers)
                 streamServers.Add(streamServer);
 
+            streamServer.Register();
+
             return streamServer;
+
+        }
+
+        #endregion
+
+        #region (protected) AddInboundServer(Server, StartsWithTheNode = true)
+
+        /// <summary>
+        /// A server others connect to that the kind made itself - a message
+        /// server of its own kind, say, that lets in more than who is written
+        /// down -, kept by this node as the servers it makes are: one per use,
+        /// whatever its transport.
+        /// </summary>
+        /// <param name="Server">The server; nothing listens yet.</param>
+        /// <param name="StartsWithTheNode">Whether this node starts and stops it with itself; the kind does, at a moment of its own, where not.</param>
+        protected TServer AddInboundServer<TServer>(TServer  Server,
+                                                    Boolean  StartsWithTheNode   = true)
+
+            where TServer : InboundServer
+
+        {
+
+            if (!usesConnections)
+                throw new InvalidOperationException($"A server of this {NodeNoun} others connect to writes down who connects in its connection store: call UseConnections first.");
+
+            if (!ReferenceEquals(Server.Node, this))
+                throw new InvalidOperationException($"The server of {Server.Name} is another node's.");
+
+            lock (otherServers)
+            {
+
+                if (InboundServers.Any(server => server.Use == Server.Use))
+                    throw new InvalidOperationException($"This {NodeNoun} has a server of {Server.Name} already.");
+
+                switch (Server)
+                {
+
+                    case MessageServer messageServer:
+                        lock (messageServers)
+                            messageServers.Add(messageServer);
+                        break;
+
+                    case StreamServer streamServer:
+                        lock (streamServers)
+                            streamServers.Add(streamServer);
+                        break;
+
+                    default:
+                        otherServers.Add(Server);
+                        break;
+
+                }
+
+                if (!StartsWithTheNode)
+                    startedByTheKind.Add(Server);
+
+            }
+
+            Server.Register();
+
+            return Server;
 
         }
 
@@ -263,7 +349,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         private async Task StartMessageServers()
         {
-            foreach (var server in InboundServers)
+            foreach (var server in ServersOfTheNode)
                 await server.Start();
         }
 
@@ -273,7 +359,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         private async Task StopMessageServers()
         {
-            foreach (var server in InboundServers)
+            foreach (var server in ServersOfTheNode)
             {
                 try
                 {

@@ -44,6 +44,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// <param name="ClientCertificateValidator">Whether a client certificate is believed - on the server that listens, and on no other.</param>
     /// <param name="ClientCertificateRequired">Whether a client is asked for its certificate - on the server that listens, and on no other.</param>
     /// <param name="CheckCertificateRevocation">Whether a client certificate is checked for revocation.</param>
+    /// <param name="MaxConnections">How many clients may be connected at once; the transport's own limit where null.</param>
+    /// <param name="PingEvery">How often a silent connection is pinged; the transport's own where null.</param>
+    /// <param name="MinimumTLSVersion">The oldest TLS accepted; the transport's own where null.</param>
     public sealed record MessageWebSocketServerSettings(String                                                    HTTPServiceName,
                                                         IPAddress                                                 Address,
                                                         IPPort                                                    TCPPort,
@@ -51,7 +54,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                                         IReadOnlyList<String>                                     SecWebSocketProtocols,
                                                         RemoteTLSClientCertificateValidationHandler<ITCPServer>?  ClientCertificateValidator,
                                                         Boolean?                                                  ClientCertificateRequired,
-                                                        Boolean?                                                  CheckCertificateRevocation);
+                                                        Boolean?                                                  CheckCertificateRevocation,
+                                                        UInt32?                                                   MaxConnections      = null,
+                                                        TimeSpan?                                                 PingEvery           = null,
+                                                        System.Security.Authentication.SslProtocols?             MinimumTLSVersion   = null);
 
 
     /// <summary>
@@ -76,6 +82,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// <param name="NetworkingNode">The networking node that makes the connections and whose servers they are - asked for whenever it is needed.</param>
     /// <param name="AttachWebSocketServer">A WebSocket server of the given version, attached to the networking node; nothing listens yet.</param>
     /// <param name="AttachSshServer">A message server of the given version over the SSH subsystem, attached to the networking node.</param>
+    /// <param name="NetworkingNodeOf">The networking node of the given version, where each version has one of its own - OCPP's 1.6 and 2.1 -; <paramref name="NetworkingNode"/> for every version where null.</param>
+    /// <param name="Connecting">How the node connects to the other end of the protocol, where the protocol says so itself - OCPP does -; a MessageConnecting by the networking node where null.</param>
+    /// <param name="OnNetworkingNodeReplaced">Told of every version whose networking node was replaced (see MessageServer.ReplaceNetworkingNodes), for whoever wired the one before.</param>
     public sealed record MessageServerProtocol(String                                                              Name,
                                                ConnectionUse                                                       Use,
                                                IReadOnlyList<String>                                               Versions,
@@ -84,8 +93,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                                String                                                              SshSubsystem,
                                                Func<AWWCPNetworkingNode>                                           NetworkingNode,
                                                Func<String, MessageWebSocketServerSettings, WWCPWebSocketServer>   AttachWebSocketServer,
-                                               Func<String, WWCPSshServer>                                         AttachSshServer)
+                                               Func<String, WWCPSshServer>                                         AttachSshServer,
+                                               Func<String, AWWCPNetworkingNode>?                                  NetworkingNodeOf           = null,
+                                               Func<ConnectingProtocol>?                                           Connecting                 = null,
+                                               Action<String, AWWCPNetworkingNode, AWWCPNetworkingNode>?           OnNetworkingNodeReplaced   = null)
     {
+
+        /// <summary>
+        /// The networking node of the given version, now.
+        /// </summary>
+        /// <param name="Version">The version, as the protocol labels it.</param>
+        public AWWCPNetworkingNode NodeOf(String Version)
+            => NetworkingNodeOf?.Invoke(Version) ?? NetworkingNode();
 
         /// <summary>
         /// The protocol and version of the given version of this protocol.

@@ -19,6 +19,7 @@
 
 using System.Net.Sockets;
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Cryptography.X509Certificates;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
@@ -85,10 +86,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         private   volatile Boolean      started;
         private   volatile Boolean      tls;
         private   volatile Boolean      overSSHServed;
+        private            ITimer?      certificateCheckTimer;
+
+        /// <summary>
+        /// How often the accepted chains are looked at for what is about to run
+        /// out, beside once at every start.
+        /// </summary>
+        public static readonly TimeSpan CertificateCheckEvery = TimeSpan.FromHours(24);
 
         #endregion
 
         #region Properties
+
+        /// <summary>
+        /// The node it is a server of.
+        /// </summary>
+        public WWCPNode                    Node
+            => node;
 
         /// <summary>
         /// What the protocol is called where something is said of it: "OCPI", "Modbus".
@@ -113,7 +127,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <summary>
         /// Its section of the configuration file, with every field filled in.
         /// </summary>
-        public MessageServerConfiguration  Settings             { get; }
+        public MessageServerConfiguration  Settings             { get; private set; }
+
+        /// <summary>
+        /// The section as the file says it - without what the kind and the
+        /// node fill in -, which is what is written back.
+        /// </summary>
+        public MessageServerConfiguration  Configured           { get; private set; }
 
         /// <summary>
         /// The port, as a port that can not be had is said.
@@ -208,19 +228,30 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <param name="Use">What a connection of it carries.</param>
         /// <param name="SshSubsystem">The SSH subsystem the protocol goes over.</param>
         /// <param name="Setup">What it is made with beside its protocol.</param>
+        /// <param name="Logins">The logins of a door this server shares - another server's, on whose port it is hosted; its own where null.</param>
+        /// <param name="ClientTrust">The accepted chains of that door; its own where null.</param>
+        /// <param name="SignIns">The sign-ins of that door; its own where null.</param>
         protected InboundServer(WWCPNode            Node,
                                 String              Name,
                                 ConnectionUse       Use,
                                 String              SshSubsystem,
-                                MessageServerSetup  Setup)
+                                MessageServerSetup  Setup,
+                                WebSocketLogins?    Logins        = null,
+                                ClientTrustStore?   ClientTrust   = null,
+                                WebSocketSignIns?   SignIns       = null)
         {
+
+            if ((Logins is null) != (ClientTrust is null) ||
+                (Logins is null) != (SignIns     is null))
+                throw new ArgumentException("A door is shared whole - its logins, its accepted chains and its sign-ins - or not at all.");
 
             this.node          = Node;
             this.Name          = Name;
             this.Use           = Use;
             this.SshSubsystem  = SshSubsystem;
             this.Setup         = Setup;
-            this.Settings      = (Setup.Configuration ?? new MessageServerConfiguration()).Effective(Setup.DefaultTCPPort);
+            this.Configured    = Setup.Configuration ?? new MessageServerConfiguration();
+            this.Settings      = EffectiveOf(Configured, Setup);
             this.Port          = new NodePort($"The WebSocket server of {Name}");
 
             var directory      = Path.GetDirectoryName(Path.GetFullPath(Node.ConfigFile.Path)) ?? ".";
@@ -237,31 +268,42 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             #region The two stores of who signs in
 
-            ClientTrust  = new ClientTrustStore(
+            var sharesADoor = Logins is not null;
+
+            this.ClientTrust  = ClientTrust ?? new ClientTrustStore(
                                Path.Combine(directory, ClientTrustStore.DefaultDirectoryName),
                                Node.TimeProvider,
                                Node.NodeNoun,
                                Setup.LoginNoun
                            );
 
-            ClientTrust.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "tls", "trust"]);
-            ClientTrust.KeepToItsOwner();
+            // A door shared is its owner's to look after: said and kept once.
+            if (!sharesADoor)
+            {
+                this.ClientTrust.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "tls", "trust"]);
+                this.ClientTrust.KeepToItsOwner();
+            }
 
-            Logins       = new WebSocketLogins(
+            this.Logins       = Logins ?? new WebSocketLogins(
                                Path.Combine(directory, WebSocketLogins.DefaultFileName),
                                Node.TimeProvider,
                                Node.NodeNoun,
                                Setup.LoginNoun
                            );
 
-            Logins.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "auth"]);
+            if (!sharesADoor)
+            {
 
-            if (!Logins.TryLoad(out var loginsError))
-                throw new InvalidOperationException($"{loginsError} Repair or remove it and start again.");
+                this.Logins.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "auth"]);
 
-            Logins.OnChanged += () => {
+                if (!this.Logins.TryLoad(out var loginsError))
+                    throw new InvalidOperationException($"{loginsError} Repair or remove it and start again.");
+
+            }
+
+            this.Logins.OnChanged += () => {
                 foreach (var server in WebSocketServers)
-                    SignIns!.ApplyLogins(server);
+                    this.SignIns!.ApplyLogins(server);
                 Node.RecheckSSHSessions();
                 LoginsChanged();
             };
@@ -270,19 +312,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             #region The door of the WebSocket port
 
-            SignIns      = new WebSocketSignIns(
-                               Logins:               Logins,
-                               ClientTrust:          ClientTrust,
+            this.SignIns      = SignIns ?? new WebSocketSignIns(
+                               Logins:               this.Logins,
+                               ClientTrust:          this.ClientTrust,
                                SignInBrake:          Node.SignInBrake,
                                Log:                  Node.Log,
                                Authentications:      () => Settings.ClientAuthentication ?? MessageServerConfiguration.DefaultClientAuthentication,
                                OverTLS:              () => tls,
                                ChecksRevocation:     () => Settings.CheckCertificateRevocation == true,
-                               SaysSignIns:          () => true,
+                               SaysSignIns:          () => Settings.Logging?.Authentication != false,
                                InboundConnectionOf:  InboundConnectionOf,
                                LetInAsInbound:       WWCPNode.LetInAsInboundOfMessageServer,
-                               LetInOthers:          (connection, login, how, detail, byCertificate) =>
-                                                         $"'{login}' is no {Setup.LoginNoun} that connects to this {Node.NodeNoun}: no connection is written down that comes under that name",
+                               LetInOthers:          LetInOthers,
                                Words:                Setup.Words
                            );
 
@@ -291,16 +332,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             #region The protocol over SSH, on the node's SSH server
 
             sshSignIns = new LoginSSHSignIns(
-                             Logins,
+                             this.Logins,
                              SshSubsystem,
                              () => overSSHServed,
                              Node.TimeProvider,
-                             () => Node.SSHSubsystems.Select(subsystem => subsystem.Name)
+                             () => Node.SSHSubsystems.Select(subsystem => subsystem.Name),
+                             SSHSubsystemOfLogin
                          );
 
             sshSignIns.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "auth", "ssh"]);
 
-            Node.AddSSHSignIns(sshSignIns);
+            // Told to the node once the node keeps this server - see Register():
+            // a server that is made and refused leaves nothing behind.
 
             #endregion
 
@@ -414,6 +457,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 if (!sshLogin.Enabled)
                     return $"its WebSocket login '{name}' is switched off.";
 
+                if (Logins.GroupOf(sshLogin) is not { } sshGroup)
+                    return $"its WebSocket login '{name}' belongs to the login group '{sshLogin.GroupId}', which this {node.NodeNoun} does not have.";
+
+                if (!sshGroup.Enabled)
+                    return $"its WebSocket login '{name}' is in the login group '{sshGroup.Id}', which is switched off.";
+
                 return null;
 
             }
@@ -431,7 +480,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// Listen for whoever connects - where the section switches the server
         /// on: one port, and the SSH subsystem where the section says so.
         /// </summary>
-        internal async Task Start()
+        protected internal async Task Start()
         {
 
             if (started)
@@ -470,6 +519,46 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                     [.. Setup.LogTags, "tls"]
                 );
 
+            #region Can the chain that would be presented actually be presented?
+
+            // Asked now rather than found out per connection. .NET builds the
+            // chain of the server's own certificate before it can present it,
+            // and refuses when it cannot reach a root this machine has - a
+            // private authority whose root was never installed, most often.
+            // What a client then sees is a TLS handshake reset with nothing
+            // said, and this port would turn every one of them away while
+            // reporting itself as running and encrypted.
+            if (tls)
+            {
+                try
+                {
+
+                    if (ServerCertificate.Current is not ServerCertificateChain chain)
+                        node.Log.Critical($"The WebSocket port of {Name} is meant to be encrypted, but no certificate could be chosen for it. No {Setup.LoginNoun} will be able to connect.",
+                                          [.. Setup.LogTags, "tls"]);
+
+                    else if (!chain.TryCreateContext(out _, out var why))
+                        node.Log.Critical($"The WebSocket port of {Name} is encrypted, but the certificate it would present cannot be served: {why} " +
+                                          $"Until this is put right every {Setup.LoginNoun} is turned away during the TLS handshake, " +
+                                           "which looks to them like the port simply dropping the connection.",
+                                          [.. Setup.LogTags, "tls"]);
+
+                }
+                catch (Exception e)
+                {
+                    node.Log.Critical($"The certificate for the WebSocket port of {Name} could not be examined: {e.Message} " +
+                                      $"The {Setup.LoginNoun}s may be turned away during the TLS handshake.",
+                                      [.. Setup.LogTags, "tls"]);
+                }
+            }
+
+            #endregion
+
+            // A TCP port and nothing else, unless the file asks for HTTP/3: it
+            // opens a UDP port of the same number, which nobody is given who did
+            // not ask. And never without TLS.
+            TakeHTTP3OrNot();
+
             try
             {
                 await listening.Start();
@@ -496,6 +585,45 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             if (Settings.TakesSSH)
                 ServeOverSSH();
 
+            #region The two ways to have a port nobody can come through
+
+            if (!tls && Logins.EnabledCount == 0)
+                node.Log.Warning($"No {Setup.LoginNoun} has a login here, so none can sign in.",
+                                 [.. Setup.LogTags, "auth"]);
+
+            if ((Settings.ClientAuthentication ?? MessageServerConfiguration.DefaultClientAuthentication).Contains(WebSocketClientAuthentication.TLSClientCertificate) &&
+                ClientTrust.EnabledCount == 0 &&
+                !Logins.Logins.Any(login => login.HasKeyPin))
+                node.Log.Warning($"A TLS client certificate is allowed, but no certificate authority has been named to accept {Setup.LoginNoun}s from, " +
+                                 $"and no {Setup.LoginNoun} has a key pin - so none can connect with a certificate. An empty list is 'nobody', not 'everybody'.",
+                                 [.. Setup.LogTags, "tls"]);
+
+            #endregion
+
+            // Announced by DNS-SD where the node answers for its name by
+            // Multicast DNS, and the kind says under which service type.
+            if (Setup.ServiceType is String serviceType)
+                node.AnnounceService(new MulticastDNSService(
+                                         serviceType,
+                                         ServiceInstance,
+                                         Settings.TCPPort ?? Setup.DefaultTCPPort,
+                                         [ $"tls={(tls ? 1 : 0)}", "path=/", .. ServiceText() ]
+                                     ));
+
+            #region What is about to run out, now and every day after this
+
+            CheckCertificates();
+
+            certificateCheckTimer?.Dispose();
+            certificateCheckTimer = node.TimeProvider.CreateTimer(
+                                        _ => CheckCertificates(),
+                                        null,
+                                        CertificateCheckEvery,
+                                        CertificateCheckEvery
+                                    );
+
+            #endregion
+
             Started();
 
         }
@@ -507,7 +635,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <summary>
         /// Stop listening: whoever is in is let go of.
         /// </summary>
-        internal async Task Stop()
+        protected internal async Task Stop()
         {
 
             if (!started)
@@ -516,6 +644,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             started = false;
 
             var why = $"The WebSocket server of {Name} of this {node.NodeNoun} stopped.";
+
+            certificateCheckTimer?.Dispose();
+            certificateCheckTimer = null;
+
+            if (Setup.ServiceType is String serviceType)
+                node.WithdrawService(serviceType, ServiceInstance);
 
             StopServingOverSSH(why);
 
@@ -606,6 +740,224 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         #endregion
 
+        #region (internal) Register() / (protected virtual) Registered()
+
+        private volatile Boolean registered;
+
+        /// <summary>
+        /// What the node is told once it keeps this server: its sign-ins over
+        /// SSH, and what the transport tells it (<see cref="Registered"/>).
+        /// Never twice.
+        /// </summary>
+        internal void Register()
+        {
+
+            if (registered)
+                return;
+
+            registered = true;
+
+            node.AddSSHSignIns(sshSignIns);
+
+            Registered();
+
+        }
+
+        /// <summary>
+        /// What the transport tells the node once it keeps this server: nothing
+        /// here; see <see cref="MessageServer"/>.
+        /// </summary>
+        protected virtual void Registered()
+        { }
+
+        #endregion
+
+        #region (protected virtual) What a kind may say otherwise
+
+        /// <summary>
+        /// Let in what signed in under a login that is no connection written
+        /// down - or say why not, which is what is said here: nothing that is
+        /// not written down gets in. A kind that lets others in - a CSMS its
+        /// charging stations - says so here.
+        /// </summary>
+        /// <param name="Connection">The WebSocket connection.</param>
+        /// <param name="Login">The login it signed in under.</param>
+        /// <param name="How">How it signed in.</param>
+        /// <param name="Detail">What more there is to say of that.</param>
+        /// <param name="ByCertificate">The certificate it signed in with, if it did.</param>
+        /// <returns>Null where it is let in; why not otherwise.</returns>
+        protected virtual String? LetInOthers(WebSocketServerConnection  Connection,
+                                              String                     Login,
+                                              String                     How,
+                                              String                     Detail,
+                                              X509Certificate2?          ByCertificate)
+
+            => $"'{Login}' is no {Setup.LoginNoun} that connects to this {node.NodeNoun}: no connection is written down that comes under that name";
+
+        /// <summary>
+        /// The SSH subsystem the given login is let in to: this server's, where
+        /// the kind says nothing else.
+        /// </summary>
+        /// <param name="Login">The login.</param>
+        protected virtual String SSHSubsystemOfLogin(User_Id Login)
+            => SshSubsystem;
+
+        /// <summary>
+        /// Take WebSockets over HTTP/3 on the listening server, or not: only
+        /// where the transport has been shown to work over it. Nothing here;
+        /// see <see cref="MessageServer"/>.
+        /// </summary>
+        /// <param name="Accept">Whether HTTP/3 is taken.</param>
+        protected virtual void TakeHTTP3(Boolean Accept)
+        { }
+
+        /// <summary>
+        /// What the kind does once the accepted chains were looked at - at the
+        /// start and every day after: nothing here.
+        /// </summary>
+        protected virtual void CertificatesChecked()
+        { }
+
+        /// <summary>
+        /// The instance name it is announced under by DNS-SD: the name the node
+        /// answers for by Multicast DNS. OCPP names its networking node instead.
+        /// </summary>
+        protected virtual String ServiceInstance
+            => WWCPNode.InstanceLabel(node.MulticastDNSHostName);
+
+        /// <summary>
+        /// What more its DNS-SD announcement says, beside whether it speaks TLS
+        /// and its path: nothing here.
+        /// </summary>
+        protected virtual IEnumerable<String> ServiceText()
+            => [];
+
+        #endregion
+
+        #region UpdateSettings(Update) / ApplySettings()
+
+        /// <summary>
+        /// Write the given changes over the section: what it mentions, and
+        /// nothing else. Nothing takes effect yet - see <see cref="ApplySettings"/>.
+        /// </summary>
+        /// <param name="Update">What is changed.</param>
+        /// <returns>The fields that wait for the port to be opened anew at the next start.</returns>
+        public IReadOnlyList<String> UpdateSettings(MessageServerConfiguration Update)
+        {
+
+            var waits   = Configured.NeedsARestartFor(Update);
+
+            Configured  = Configured.Merge(Update);
+            Settings    = EffectiveOf(Configured, Setup) with {
+                              // What waits for the next start stays as the port was opened.
+                              Address         = Settings.Address,
+                              TCPPort         = Settings.TCPPort,
+                              Subprotocols    = Settings.Subprotocols,
+                              MinimumTLSVersion  = Settings.MinimumTLSVersion,
+                              MaxConnections  = Settings.MaxConnections,
+                              PingEvery       = Settings.PingEvery,
+                              CheckCertificateRevocation = Settings.CheckCertificateRevocation
+                          };
+
+            return waits;
+
+        }
+
+        /// <summary>
+        /// Let what the section now says take effect while the node runs: the
+        /// server switched on or off, the port opened anew where it is to be
+        /// encrypted otherwise, SSH served or no longer, HTTP/3 taken or not.
+        /// </summary>
+        public async Task ApplySettings()
+        {
+
+            if (!Settings.IsEnabled)
+            {
+                await Stop();
+                return;
+            }
+
+            if (!started)
+            {
+                await Start();
+                return;
+            }
+
+            if (tls != (WantsTLS && ServerCertificate.Choose() is not null))
+            {
+
+                node.Log.Notice($"The WebSocket port of {Name} is opened anew, {(tls ? "unencrypted" : "encrypted")}, as the ways in now ask: " +
+                                $"whoever was connected connects again, over {(tls ? "ws" : "wss")}://.",
+                                [.. Setup.LogTags, "config"]);
+
+                await Stop();
+                await Start();
+                return;
+
+            }
+
+            if (Settings.TakesSSH)
+                ServeOverSSH();
+            else
+                StopServingOverSSH($"{Name} over SSH was switched off");
+
+            TakeHTTP3OrNot();
+
+        }
+
+        #endregion
+
+        #region (private) EffectiveOf(Configured, Setup) / WantsTLS / TakeHTTP3OrNot() / CheckCertificates()
+
+        private static MessageServerConfiguration EffectiveOf(MessageServerConfiguration  Configured,
+                                                              MessageServerSetup          Setup)
+
+            => Configured.Effective(Setup.DefaultTCPPort,
+                                    Setup.DefaultSubprotocols,
+                                    Setup.DefaultMaxConnections,
+                                    Setup.DefaultPingEvery);
+
+        private Boolean WantsTLS
+
+            => (Settings.ClientAuthentication ?? MessageServerConfiguration.DefaultClientAuthentication).Any(authentication => authentication.IsOverTLS());
+
+        private void TakeHTTP3OrNot()
+        {
+
+            TakeHTTP3(Settings.TakesHTTP3 && tls);
+
+            if (Settings.TakesHTTP3 && !tls)
+                node.Log.Warning($"The WebSocket port of {Name} takes no WebSockets over HTTP/3, although the configuration says it shall: " +
+                                  "HTTP/3 is QUIC, which is TLS always, and the port is unencrypted.",
+                                 [.. Setup.LogTags, "tls"]);
+
+        }
+
+        private void CheckCertificates()
+        {
+
+            try
+            {
+                ClientTrust.CheckExpiry();
+            }
+            catch (Exception e)
+            {
+                node.Log.Exception(e, $"The accepted chains of the WebSocket port of {Name} could not be checked.", [.. Setup.LogTags, "tls"]);
+            }
+
+            try
+            {
+                CertificatesChecked();
+            }
+            catch (Exception e)
+            {
+                node.Log.Exception(e, $"What this {node.NodeNoun} does once the certificates of the WebSocket port of {Name} are checked failed.", [.. Setup.LogTags, "tls"]);
+            }
+
+        }
+
+        #endregion
+
         #region (private) ServeOverSSH() / StopServingOverSSH(Why)
 
         /// <summary>
@@ -637,6 +989,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             ServedOverSSH();
 
+            if (Setup.ServiceTypeOverSSH is String sshServiceType && node.SSHPort is IPPort sshPort)
+                node.AnnounceService(new MulticastDNSService(
+                                         sshServiceType,
+                                         ServiceInstance,
+                                         sshPort,
+                                         [ $"subsystem={SshSubsystem}", .. ServiceText() ]
+                                     ));
+
             if (!node.SSHEnabled)
                 node.Log.Warning($"{Name} over SSH is switched on, but the SSH server of this {node.NodeNoun} is off - so no {Setup.LoginNoun} can reach it over SSH.",
                                  [.. Setup.LogTags, "ssh"]);
@@ -658,6 +1018,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 return;
 
             overSSHServed = false;
+
+            if (Setup.ServiceTypeOverSSH is String sshServiceType)
+                node.WithdrawService(sshServiceType, ServiceInstance);
 
             StoppingOverSSH(Why);
 

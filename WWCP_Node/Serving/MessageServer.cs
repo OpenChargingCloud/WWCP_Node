@@ -59,8 +59,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                             String                       LoginNoun,
                                             WebSocketSignInWords         Words,
                                             IReadOnlyList<String>        LogTags,
-                                            String                       SectionName    = MessageServerConfiguration.DefaultSectionName,
-                                            String?                      SubDirectory   = null);
+                                            String                       SectionName              = MessageServerConfiguration.DefaultSectionName,
+                                            String?                      SubDirectory             = null,
+                                            IReadOnlyList<String>?       DefaultSubprotocols      = null,
+                                            UInt32?                      DefaultMaxConnections    = null,
+                                            TimeSpan?                    DefaultPingEvery         = null,
+                                            String?                      ServiceType              = null,
+                                            String?                      ServiceTypeOverSSH       = null);
 
 
     /// <summary>
@@ -88,13 +93,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// Made by <see cref="WWCPNode.AddMessageServer"/>.
     /// </para>
     /// </remarks>
-    public sealed class MessageServer : InboundServer
+    public class MessageServer : InboundServer
     {
 
         #region Data
 
-        private readonly List<(String Version, WWCPWebSocketServer Server)>    servers     = [];
-        private readonly List<(String Version, WWCPSshServer Server)>          sshServers  = [];
+        private readonly List<(String Version, WWCPWebSocketServer Server, AWWCPNetworkingNode Node)>  servers     = [];
+        private readonly List<(String Version, WWCPSshServer Server, AWWCPNetworkingNode Node)>        sshServers  = [];
 
         #endregion
 
@@ -151,36 +156,52 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <param name="Node">The node it is a server of; it has its connection store already.</param>
         /// <param name="Protocol">The protocol it speaks.</param>
         /// <param name="Setup">What it is made with beside its protocol.</param>
-        internal MessageServer(WWCPNode               Node,
-                               MessageServerProtocol  Protocol,
-                               MessageServerSetup     Setup)
+        /// <param name="Logins">The logins of a door this server shares; its own where null.</param>
+        /// <param name="ClientTrust">The accepted chains of that door; its own where null.</param>
+        /// <param name="SignIns">The sign-ins of that door; its own where null.</param>
+        protected internal MessageServer(WWCPNode               Node,
+                                         MessageServerProtocol  Protocol,
+                                         MessageServerSetup     Setup,
+                                         WebSocketLogins?       Logins        = null,
+                                         ClientTrustStore?      ClientTrust   = null,
+                                         WebSocketSignIns?      SignIns       = null)
 
             : base(Node,
                    Protocol.Name,
                    Protocol.Use,
                    Protocol.SshSubsystem,
-                   Setup)
+                   Setup,
+                   Logins,
+                   ClientTrust,
+                   SignIns)
 
         {
 
             this.Protocol = Protocol;
 
-            #region What connects is connected by the protocol's networking node
+            BuildServers();
 
-            Node.SetConnectingOfMessageServer(Protocol.Use,
-                                              new MessageConnecting(
-                                                  Node,
-                                                  Protocol.NetworkingNode,
-                                                  Protocol.Offer,
-                                                  Protocol.SshSubsystem
-                                              ));
+            SayWhatItWillDo(Protocol.Versions.SelectMany(Protocol.SubprotocolsOf));
 
-            #endregion
+        }
 
-            #region The servers, one per version
+        #endregion
+
+
+        #region (private) BuildServers()
+
+        /// <summary>
+        /// The servers, one per version, each attached to the networking node of
+        /// its version: the first listens and hands every WebSocket to the one
+        /// of the subprotocol it asks for. Nothing listens yet.
+        /// </summary>
+        private void BuildServers()
+        {
 
             foreach (var version in Protocol.Versions)
             {
+
+                var networkingNode = Protocol.NodeOf(version);
 
                 var listens = servers.Count == 0;
 
@@ -191,18 +212,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                       Address:                     Settings.Address ?? IPv4Address.Any,
                                       TCPPort:                     Settings.TCPPort ?? Setup.DefaultTCPPort,
                                       Description:                 I18NString.Create($"The {Setup.LoginNoun}s of {Protocol.Name} {version} of this {Node.NodeNoun}"),
-                                      SecWebSocketProtocols:       [.. Protocol.SubprotocolsOf(version)],
+                                      SecWebSocketProtocols:       [.. OfferedOf(version)],
                                       // The TLS of the port is the listening server's.
-                                      ClientCertificateValidator:  listens ? SignIns.ValidateCertificate : null,
+                                      ClientCertificateValidator:  listens ? this.SignIns.ValidateCertificate : null,
                                       ClientCertificateRequired:   listens ? true                       : null,
-                                      CheckCertificateRevocation:  Settings.CheckCertificateRevocation
+                                      CheckCertificateRevocation:  Settings.CheckCertificateRevocation,
+                                      MaxConnections:              Settings.MaxConnections,
+                                      PingEvery:                   Settings.PingEvery,
+                                      MinimumTLSVersion:           Settings.MinimumTLSVersion
                                   )
                               );
 
                 // A UDP port is opened by nobody who did not ask for it.
                 server.AcceptHTTP3 = false;
 
-                SignIns.Guard(server);
+                this.SignIns.Guard(server);
 
                 lock (servers)
                 {
@@ -210,23 +234,121 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                     if (!listens)
                         servers[0].Server.RouteBySubprotocol(server);
 
-                    servers.Add((version, server));
+                    servers.Add((version, server, networkingNode));
 
                 }
 
                 lock (sshServers)
-                    sshServers.Add((version, Protocol.AttachSshServer(version)));
+                    sshServers.Add((version, Protocol.AttachSshServer(version), networkingNode));
 
             }
-
-            #endregion
-
-            SayWhatItWillDo(Protocol.Versions.SelectMany(Protocol.SubprotocolsOf));
 
         }
 
         #endregion
 
+        #region ReplaceNetworkingNodes(Why)
+
+        /// <summary>
+        /// Serve by the networking nodes the protocol names now - a kind that
+        /// made new ones, as a charging station does when its EVSEs change:
+        /// the servers of the nodes before are detached from them (and unwired
+        /// by them), new ones are attached to the new nodes, and a port that
+        /// listened listens again. Whoever was connected connects again.
+        /// </summary>
+        /// <param name="Why">Why, as it is said to whoever was connected.</param>
+        public async Task ReplaceNetworkingNodes(String Why)
+        {
+
+            var wasRunning = Running;
+
+            if (wasRunning)
+                await Stop();
+
+            (String Version, WWCPWebSocketServer Server, AWWCPNetworkingNode Node)[]  oldServers;
+            (String Version, WWCPSshServer       Server, AWWCPNetworkingNode Node)[]  oldSshServers;
+
+            lock (servers)
+            {
+                oldServers = [.. servers];
+                servers.Clear();
+            }
+
+            lock (sshServers)
+            {
+                oldSshServers = [.. sshServers];
+                sshServers.Clear();
+            }
+
+            foreach (var (_, server, networkingNode) in oldServers)
+                networkingNode.DetachWebSocketServer(server);
+
+            foreach (var (_, server, networkingNode) in oldSshServers)
+                networkingNode.DetachSshServer(server);
+
+            BuildServers();
+
+            foreach (var (version, _, before) in oldServers)
+            {
+                var now = Protocol.NodeOf(version);
+                if (!ReferenceEquals(before, now))
+                    Protocol.OnNetworkingNodeReplaced?.Invoke(version, before, now);
+            }
+
+            node.Log.Info($"The WebSocket server of {Name} serves by new networking nodes: {Why}.", [.. Setup.LogTags]);
+
+            if (wasRunning)
+                await Start();
+
+        }
+
+        #endregion
+
+
+        #region (protected override) Registered()
+
+        /// <summary>
+        /// What connects is connected by the protocol's networking node - from
+        /// the moment the node keeps this server.
+        /// </summary>
+        protected override void Registered()
+
+            => node.SetConnectingOfMessageServer(Protocol.Use,
+                                                 Protocol.Connecting?.Invoke() ??
+                                                 new MessageConnecting(
+                                                     node,
+                                                     Protocol.NetworkingNode,
+                                                     Protocol.Offer,
+                                                     Protocol.SshSubsystem
+                                                 ));
+
+        #endregion
+
+        #region (protected override) TakeHTTP3(Accept)
+
+        /// <inheritdoc/>
+        protected override void TakeHTTP3(Boolean Accept)
+        {
+            lock (servers)
+                if (servers.Count > 0)
+                    servers[0].Server.AcceptHTTP3 = Accept;
+        }
+
+        #endregion
+
+        #region (private) OfferedOf(Version)
+
+        /// <summary>
+        /// The subprotocols of the given version that are offered: those the
+        /// section names, where it names any, and all of them otherwise.
+        /// </summary>
+        private IEnumerable<String> OfferedOf(String Version)
+
+            => Protocol.SubprotocolsOf(Version).
+                        Where(subprotocol => Settings.Subprotocols is null ||
+                                             Settings.Subprotocols.Contains(subprotocol));
+
+        #endregion
 
         #region (protected) What the messages do
 
@@ -261,28 +383,28 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <inheritdoc/>
         protected override void Listening()
         {
-            foreach (var (version, server) in servers.ToArray())
+            foreach (var (version, server, _) in servers.ToArray())
                 node.ServeInboundOfMessageServer(Protocol.ProtocolVersionOf(version), server);
         }
 
         /// <inheritdoc/>
         protected override void ServedOverSSH()
         {
-            foreach (var (version, server) in sshServers.ToArray())
+            foreach (var (version, server, _) in sshServers.ToArray())
                 node.ServeInboundOfMessageServer(Protocol.ProtocolVersionOf(version), server);
         }
 
         /// <inheritdoc/>
         protected override void StoppingOverSSH(String Why)
         {
-            foreach (var (version, _) in sshServers.ToArray())
+            foreach (var (version, _, _) in sshServers.ToArray())
                 node.StopServingInboundOverSSHOfMessageServer(Protocol.ProtocolVersionOf(version), Why);
         }
 
         /// <inheritdoc/>
         protected override void Stopping(String Why)
         {
-            foreach (var (version, _) in servers.ToArray())
+            foreach (var (version, _, _) in servers.ToArray())
                 node.StopServingInboundOfMessageServer(Protocol.ProtocolVersionOf(version), Why);
         }
 
