@@ -40,7 +40,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// </summary>
     /// <param name="Connection">The connection of the node's store it came in as.</param>
     /// <param name="Login">The login it signed in with.</param>
-    /// <param name="Stream">What it speaks over: the binary messages of its WebSocket, or its SSH channel.</param>
+    /// <param name="Stream">What it speaks over: the binary messages of its WebSocket - or its text messages, a line each -, or its SSH channel.</param>
     /// <param name="Peer">Where it came from.</param>
     /// <param name="Transport">How it came: "WebSocket", "WebSocket TLS" or "SSH".</param>
     public sealed record StreamConnection(ConnectionEntry  Connection,
@@ -61,11 +61,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// <param name="Subprotocols">The subprotocols of its WebSockets.</param>
     /// <param name="SshSubsystem">The SSH subsystem it goes over.</param>
     /// <param name="Serve">Serve one connection until it ends - or the token says the server stops.</param>
+    /// <param name="TextLines">Whether the stream of a WebSocket is one of lines, each a text message - the messages of a PKI - rather than of bytes in binary messages.</param>
     public sealed record StreamServerProtocol(String                                         Name,
                                               ProtocolVersion                                Version,
                                               IReadOnlyList<String>                          Subprotocols,
                                               String                                         SshSubsystem,
-                                              Func<StreamConnection, CancellationToken, Task>  Serve);
+                                              Func<StreamConnection, CancellationToken, Task>  Serve,
+                                              Boolean                                        TextLines  = false);
 
 
     /// <summary>
@@ -163,7 +165,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                          null,
                          SignIns.ValidateCertificate,
                          true,
-                         Settings.CheckCertificateRevocation
+                         Settings.CheckCertificateRevocation,
+                         TextLines: Protocol.TextLines
                      );
 
             // A UDP port is opened by nobody who did not ask for it.
