@@ -252,7 +252,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             this.Setup         = Setup;
             this.Configured    = Setup.Configuration ?? new MessageServerConfiguration();
             this.Settings      = EffectiveOf(Configured, Setup);
-            this.Port          = new NodePort($"The WebSocket server of {Name}");
+            this.Port          = Setup.Port ?? new NodePort($"The WebSocket server of {Name}");
 
             var directory      = Path.GetDirectoryName(Path.GetFullPath(Node.ConfigFile.Path)) ?? ".";
 
@@ -262,7 +262,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             #region What it presents, out of the node's store
 
             Node.ListenerCertificates.KeepServingLast(Setup.Listener);
-            ServerCertificate = Node.ListenerCertificates.For(Setup.Listener, $"the WebSocket port of {Name}");
+            ServerCertificate = Node.ListenerCertificates.For(Setup.Listener, PortText);
 
             #endregion
 
@@ -486,6 +486,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             if (started)
                 return;
 
+            // Who connects is written down in the node's connection store:
+            // there is one by now, however the kind came to it.
+            if (node.Connections is null)
+                throw new InvalidOperationException($"A server of this {node.NodeNoun} others connect to writes down who connects in its connection store: call UseConnections first.");
+
             if (!Settings.IsEnabled)
             {
                 Started();
@@ -513,8 +518,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             if (wantsTLS && !tls)
                 node.Log.Warning(
-                    "HTTP authentication over TLS or a TLS client certificate is configured, but there is no server certificate - so the " +
-                    $"WebSocket port of {Name} is unencrypted and only HTTP authentication without TLS can be used on it. Make a TLS server " +
+                    "HTTP authentication over TLS or a TLS client certificate is configured, but there is no server certificate - so " +
+                    $"{PortText} is unencrypted and only HTTP authentication without TLS can be used on it. Make a TLS server " +
                     $"identity for the listener '{Setup.Listener}'; the port encrypts from the next start.",
                     [.. Setup.LogTags, "tls"]
                 );
@@ -534,11 +539,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 {
 
                     if (ServerCertificate.Current is not ServerCertificateChain chain)
-                        node.Log.Critical($"The WebSocket port of {Name} is meant to be encrypted, but no certificate could be chosen for it. No {Setup.LoginNoun} will be able to connect.",
+                        node.Log.Critical($"{ThePort} is meant to be encrypted, but no certificate could be chosen for it. No {Setup.LoginNoun} will be able to connect.",
                                           [.. Setup.LogTags, "tls"]);
 
                     else if (!chain.TryCreateContext(out _, out var why))
-                        node.Log.Critical($"The WebSocket port of {Name} is encrypted, but the certificate it would present cannot be served: {why} " +
+                        node.Log.Critical($"{ThePort} is encrypted, but the certificate it would present cannot be served: {why} " +
                                           $"Until this is put right every {Setup.LoginNoun} is turned away during the TLS handshake, " +
                                            "which looks to them like the port simply dropping the connection.",
                                           [.. Setup.LogTags, "tls"]);
@@ -546,7 +551,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 }
                 catch (Exception e)
                 {
-                    node.Log.Critical($"The certificate for the WebSocket port of {Name} could not be examined: {e.Message} " +
+                    node.Log.Critical($"The certificate for {PortText} could not be examined: {e.Message} " +
                                       $"The {Setup.LoginNoun}s may be turned away during the TLS handshake.",
                                       [.. Setup.LogTags, "tls"]);
                 }
@@ -576,11 +581,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             Listening();
 
-            node.Log.Notice(
-                $"The {Setup.LoginNoun}s connect to {(tls ? "wss" : "ws")}://{Settings.Address}:{Settings.TCPPort}/<their name> " +
-                $"({(tls ? "TLS" : "unencrypted")}, {Logins.EnabledCount} login(s), {ClientTrust.EnabledCount} accepted chain(s)).",
-                [.. Setup.LogTags]
-            );
+            SayListening();
 
             if (Settings.TakesSSH)
                 ServeOverSSH();
@@ -658,7 +659,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             foreach (var server in WebSocketServers)
                 await server.Shutdown($"The {node.NodeNoun} is shutting down.");
 
-            node.Log.Info($"The WebSocket server of {Name} has stopped listening.", [.. Setup.LogTags]);
+            SayStopped();
 
         }
 
@@ -726,7 +727,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// by the transport at the end of its constructor.
         /// </summary>
         /// <param name="Speaking">The subprotocols it speaks.</param>
-        protected void SayWhatItWillDo(IEnumerable<String> Speaking)
+        protected virtual void SayWhatItWillDo(IEnumerable<String> Speaking)
         {
             node.Log.Info(
                 Settings.IsEnabled
@@ -832,6 +833,83 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         protected virtual IEnumerable<String> ServiceText()
             => [];
 
+        /// <summary>
+        /// What the port is called where something is said of it, in the middle
+        /// of a sentence: "the WebSocket port of OCPI" here; "the charging
+        /// station port" of OCPP.
+        /// </summary>
+        protected virtual String PortText
+            => $"the WebSocket port of {Name}";
+
+        /// <summary>
+        /// Say where whoever connects connects, now that the port listens.
+        /// </summary>
+        protected virtual void SayListening()
+
+            => node.Log.Notice(
+                   $"The {Setup.LoginNoun}s connect to {(tls ? "wss" : "ws")}://{Settings.Address}:{Settings.TCPPort}/<their name> " +
+                   $"({(tls ? "TLS" : "unencrypted")}, {Logins.EnabledCount} login(s), {ClientTrust.EnabledCount} accepted chain(s)).",
+                   [.. Setup.LogTags]
+               );
+
+        /// <summary>
+        /// Say that the port has stopped listening.
+        /// </summary>
+        protected virtual void SayStopped()
+            => node.Log.Info($"The WebSocket server of {Name} has stopped listening.", [.. Setup.LogTags]);
+
+        /// <summary>
+        /// Say where whoever connects connects over SSH, now that the protocol is
+        /// served over it - or that nobody can, the node's SSH server being off.
+        /// </summary>
+        protected virtual void SayServedOverSSH()
+        {
+
+            if (!node.SSHEnabled)
+                node.Log.Warning($"{Name} over SSH is switched on, but the SSH server of this {node.NodeNoun} is off - so no {Setup.LoginNoun} can reach it over SSH.",
+                                 [.. Setup.LogTags, "ssh"]);
+
+            else
+                node.Log.Notice($"The {Setup.LoginNoun}s may connect over SSH as well: {node.SSHURL}, subsystem {SshSubsystem}, host key {node.SSHHostKey ?? "not known yet"}.",
+                                [.. Setup.LogTags, "ssh"]);
+
+        }
+
+        /// <summary>
+        /// Put the subsystem on the node's SSH server - or what the kind does
+        /// instead, where the subsystem is one it shares: OCPP's, with
+        /// commissioning.
+        /// </summary>
+        /// <param name="Subsystem">The subsystem, as <see cref="SubsystemOverSSH"/> said it.</param>
+        /// <returns>Why it could not be put on, or null.</returns>
+        protected virtual String? PutOnSSH(SSHSubsystem Subsystem)
+        {
+            try
+            {
+                node.AddSSHSubsystem(Subsystem);
+                return null;
+            }
+            catch (Exception e)
+            {
+                return e.Message;
+            }
+        }
+
+        /// <summary>
+        /// Take the subsystem off the node's SSH server - or what the kind does
+        /// instead, where it shares it.
+        /// </summary>
+        protected virtual void TakeOffSSH()
+            => node.RemoveSSHSubsystem(SshSubsystem);
+
+        /// <summary>
+        /// <see cref="PortText"/> at the start of a sentence.
+        /// </summary>
+        private String ThePort
+            => PortText.Length > 0
+                   ? Char.ToUpperInvariant(PortText[0]) + PortText[1..]
+                   : PortText;
+
         #endregion
 
         #region UpdateSettings(Update) / ApplySettings()
@@ -886,7 +964,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             if (tls != (WantsTLS && ServerCertificate.Choose() is not null))
             {
 
-                node.Log.Notice($"The WebSocket port of {Name} is opened anew, {(tls ? "unencrypted" : "encrypted")}, as the ways in now ask: " +
+                node.Log.Notice($"{ThePort} is opened anew, {(tls ? "unencrypted" : "encrypted")}, as the ways in now ask: " +
                                 $"whoever was connected connects again, over {(tls ? "ws" : "wss")}://.",
                                 [.. Setup.LogTags, "config"]);
 
@@ -927,7 +1005,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             TakeHTTP3(Settings.TakesHTTP3 && tls);
 
             if (Settings.TakesHTTP3 && !tls)
-                node.Log.Warning($"The WebSocket port of {Name} takes no WebSockets over HTTP/3, although the configuration says it shall: " +
+                node.Log.Warning($"{ThePort} takes no WebSockets over HTTP/3, although the configuration says it shall: " +
                                   "HTTP/3 is QUIC, which is TLS always, and the port is unencrypted.",
                                  [.. Setup.LogTags, "tls"]);
 
@@ -942,7 +1020,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             }
             catch (Exception e)
             {
-                node.Log.Exception(e, $"The accepted chains of the WebSocket port of {Name} could not be checked.", [.. Setup.LogTags, "tls"]);
+                node.Log.Exception(e, $"The accepted chains of {PortText} could not be checked.", [.. Setup.LogTags, "tls"]);
             }
 
             try
@@ -951,7 +1029,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             }
             catch (Exception e)
             {
-                node.Log.Exception(e, $"What this {node.NodeNoun} does once the certificates of the WebSocket port of {Name} are checked failed.", [.. Setup.LogTags, "tls"]);
+                node.Log.Exception(e, $"What this {node.NodeNoun} does once the certificates of {PortText} are checked failed.", [.. Setup.LogTags, "tls"]);
             }
 
         }
@@ -976,14 +1054,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             // moment it is finds itself let in.
             overSSHServed = true;
 
-            try
-            {
-                node.AddSSHSubsystem(subsystem);
-            }
-            catch (Exception e)
+            if (PutOnSSH(subsystem) is String problem)
             {
                 overSSHServed = false;
-                node.Log.Critical($"{Name} over SSH could not be served: {e.Message}", [.. Setup.LogTags, "ssh"]);
+                node.Log.Critical($"{Name} over SSH could not be served: {problem}", [.. Setup.LogTags, "ssh"]);
                 return;
             }
 
@@ -997,13 +1071,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                          [ $"subsystem={SshSubsystem}", .. ServiceText() ]
                                      ));
 
-            if (!node.SSHEnabled)
-                node.Log.Warning($"{Name} over SSH is switched on, but the SSH server of this {node.NodeNoun} is off - so no {Setup.LoginNoun} can reach it over SSH.",
-                                 [.. Setup.LogTags, "ssh"]);
-
-            else
-                node.Log.Notice($"The {Setup.LoginNoun}s may connect over SSH as well: {node.SSHURL}, subsystem {SshSubsystem}, host key {node.SSHHostKey ?? "not known yet"}.",
-                                [.. Setup.LogTags, "ssh"]);
+            SayServedOverSSH();
 
         }
 
@@ -1024,7 +1092,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             StoppingOverSSH(Why);
 
-            node.RemoveSSHSubsystem(SshSubsystem);
+            TakeOffSSH();
 
         }
 

@@ -273,8 +273,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         {
 
-            if (!usesConnections)
-                throw new InvalidOperationException($"A server of this {NodeNoun} others connect to writes down who connects in its connection store: call UseConnections first.");
+            // Whether there is a connection store is asked when the server
+            // starts (InboundServer.Start): a kind of OCPP builds its store
+            // itself, and may do so after its station port (round 3 of
+            // Node-Connections-Concept.md makes it UseConnections).
 
             if (!ReferenceEquals(Server.Node, this))
                 throw new InvalidOperationException($"The server of {Server.Name} is another node's.");

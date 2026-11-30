@@ -53,6 +53,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// <param name="LogTags">What the log says of each line about the server, beside "auth", "ssh" and "tls".</param>
     /// <param name="SectionName">What the section is called in the file.</param>
     /// <param name="SubDirectory">Where the logins and the accepted chains are kept, below the directory of the configuration file: none for right there, as where a node has one message server.</param>
+    /// <param name="Port">What the port is called where it cannot be opened; "The WebSocket server of" the protocol where null.</param>
     public sealed record MessageServerSetup(MessageServerConfiguration?  Configuration,
                                             IPPort                       DefaultTCPPort,
                                             String                       Listener,
@@ -65,7 +66,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                             UInt32?                      DefaultMaxConnections    = null,
                                             TimeSpan?                    DefaultPingEvery         = null,
                                             String?                      ServiceType              = null,
-                                            String?                      ServiceTypeOverSSH       = null);
+                                            String?                      ServiceTypeOverSSH       = null,
+                                            NodePort?                    Port                     = null);
 
 
     /// <summary>
@@ -187,6 +189,32 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         #endregion
 
+
+        #region ServerOf(Version) / SshServerOf(Version)
+
+        /// <summary>
+        /// The WebSocket server of the given version, or null where it serves
+        /// none: while its networking nodes are replaced, say.
+        /// </summary>
+        /// <param name="Version">The version, as the protocol labels it.</param>
+        public WWCPWebSocketServer? ServerOf(String Version)
+        {
+            lock (servers)
+                return servers.FirstOrDefault(served => served.Version == Version).Server;
+        }
+
+        /// <summary>
+        /// The message server of the given version over the SSH subsystem, or
+        /// null where it serves none.
+        /// </summary>
+        /// <param name="Version">The version, as the protocol labels it.</param>
+        public WWCPSshServer? SshServerOf(String Version)
+        {
+            lock (sshServers)
+                return sshServers.FirstOrDefault(served => served.Version == Version).Server;
+        }
+
+        #endregion
 
         #region (private) BuildServers()
 
