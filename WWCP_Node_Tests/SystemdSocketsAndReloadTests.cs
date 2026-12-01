@@ -217,17 +217,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public void EverySocketOfAPortAndATypeIsTakenTogether()
         {
 
-            using var udp4  = new Socket(AddressFamily.InterNetwork,   SocketType.Dgram,  ProtocolType.Udp);
-            udp4.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            var (udp4, udp6, tcp4, port) = ThreeSocketsOfOnePort();
 
-            var port        = (UInt16) ((IPEndPoint) udp4.LocalEndPoint!).Port;
-
-            using var udp6  = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram,  ProtocolType.Udp);
-            using var tcp4  = new Socket(AddressFamily.InterNetwork,   SocketType.Stream, ProtocolType.Tcp);
-
-            udp6.Bind(new IPEndPoint(System.Net.IPAddress.IPv6Loopback, port));
-            tcp4.Bind(new IPEndPoint(System.Net.IPAddress.Loopback,     port));
-            tcp4.Listen(1);
+            using var _udp4 = udp4;
+            using var _udp6 = udp6;
+            using var _tcp4 = tcp4;
 
             var sockets     = new SystemdSockets([ new HandedOverSocket("dns", udp4),
                                                    new HandedOverSocket("dns", udp6),
@@ -243,6 +237,52 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(sockets.All[0].ToString(),                                                             Does.StartWith("UDP "));
 
             });
+
+        }
+
+        /// <summary>
+        /// A UDP socket on IPv4 and on IPv6 and a listening TCP socket on IPv4, all on one port.
+        /// The port the system gives the TCP socket is free for TCP on IPv4 only: for UDP somebody
+        /// else may hold it, or Windows may keep it for itself and refuse it with AccessDenied -
+        /// then on to another port. Not the next one the system gives: Windows hands out the
+        /// ports of a protocol one after the other and keeps blocks of hundreds of them from the
+        /// other protocol, so that attempt after attempt would run through one such block. A port
+        /// picked at random instead, below the range the system hands out.
+        /// </summary>
+        private static (Socket UDP4, Socket UDP6, Socket TCP4, UInt16 Port) ThreeSocketsOfOnePort()
+        {
+
+            for (var attempt = 1; ; attempt++)
+            {
+
+                var udp4 = new Socket(AddressFamily.InterNetwork,   SocketType.Dgram,  ProtocolType.Udp);
+                var udp6 = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram,  ProtocolType.Udp);
+                var tcp4 = new Socket(AddressFamily.InterNetwork,   SocketType.Stream, ProtocolType.Tcp);
+
+                try
+                {
+
+                    tcp4.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, attempt == 1 ? 0 : Random.Shared.Next(20000, 32768)));
+                    tcp4.Listen(1);
+
+                    var port = (UInt16) ((IPEndPoint) tcp4.LocalEndPoint!).Port;
+
+                    udp4.Bind(new IPEndPoint(System.Net.IPAddress.Loopback,     port));
+                    udp6.Bind(new IPEndPoint(System.Net.IPAddress.IPv6Loopback, port));
+
+                    return (udp4, udp6, tcp4, port);
+
+                }
+                catch (SocketException e) when (attempt < 200 &&
+                                                 e.SocketErrorCode is SocketError.AddressAlreadyInUse
+                                                                   or SocketError.AccessDenied)
+                {
+                    udp4.Dispose();
+                    udp6.Dispose();
+                    tcp4.Dispose();
+                }
+
+            }
 
         }
 
