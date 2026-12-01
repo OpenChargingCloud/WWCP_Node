@@ -64,6 +64,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
     /// <param name="Gateway">Whether it is a gateway's login: one that, like a local controller's, may send in the overlay network in the name of the charging stations behind it. A login is a local controller's or a gateway's, not both.</param>
     /// <param name="Target">The forwarding target what it sends up goes to - see <see cref="ForwardingTarget"/> -, or null for the back end in charge of this node.</param>
     /// <param name="Protocols">The protocols it may come in over, where its port hosts more than one - see <see cref="LoginProtocols"/>; null for every one.</param>
+    /// <param name="Rights">The rights profile it has over each protocol - see <see cref="LoginRights"/>; "full" over every protocol not named, null for all of them.</param>
     public sealed record WebSocketLogin(User_Id                        Login,
                                               String                         GroupId,
                                               SecurePassword?                Password,
@@ -76,7 +77,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                                               Boolean                        LocalController  = false,
                                               Boolean                        Gateway          = false,
                                               String?                        Target           = null,
-                                              IReadOnlySet<ConnectionUse>?   Protocols        = null)
+                                              IReadOnlySet<ConnectionUse>?   Protocols        = null,
+                                              IReadOnlyDictionary<ConnectionUse, String>?  Rights  = null)
     {
 
         #region Data
@@ -420,6 +422,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 return false;
             }
 
+            if (!LoginRights.TryParse(JSON, $"'{login}'", out var rights, out var rightsError))
+            {
+                Error = rightsError;
+                return false;
+            }
+
             var addedAt = DateTimeOffset.MinValue;
 
             DateTimeOffset.TryParse(JSON.Value<String>("addedAt"),
@@ -452,7 +460,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                         JSON.Value<String>("target")?.Trim().ToLowerInvariant() is { Length: > 0 } target
                             ? target
                             : null,
-                        protocols
+                        protocols,
+                        rights
                     );
 
             return true;
@@ -493,6 +502,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             // every protocol of its port, as before there was such a thing.
             if (Protocols is not null)
                 json.Add("protocols", LoginProtocols.ToJSON(Protocols));
+
+            // The same: none said is "full" over every protocol.
+            if (Rights is { Count: > 0 })
+                json.Add("rights", LoginRights.ToJSON(Rights));
 
             // Public keys, so the same with and without the secrets.
             if (HasSSHKey)

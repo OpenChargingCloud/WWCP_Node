@@ -29,6 +29,7 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 using cloud.charging.open.protocols.WWCP.Node;
 using cloud.charging.open.protocols.WWCP.Node.Logging;
+using cloud.charging.open.protocols.WWCP.Node.Serving;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 
 #endregion
@@ -128,6 +129,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         private readonly Dictionary<User_Id, WebSocketLogin>      logins      = [];
         private readonly Dictionary<String, WebSocketLoginGroup>  groups      = [];
         private readonly Dictionary<String, ForwardingTarget>     targets     = [];
+        private readonly Dictionary<(ConnectionUse Protocol, String Id), RightsProfile>  rightsProfiles  = [];
+        private readonly HashSet<String>                          presetsWritten  = new (StringComparer.Ordinal);
+        private          IReadOnlyList<ConnectionUse>             portProtocols   = [];
 
         /// <summary>
         /// Every key pin that was listed for a station at any time since this
@@ -322,6 +326,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 logins.Clear();
                 groups.Clear();
                 targets.Clear();
+                rightsProfiles.Clear();
+                presetsWritten.Clear();
                 groups[WebSocketLoginGroup.DefaultId] = WebSocketLoginGroup.Default(TimeProvider.GetUtcNow());
 
                 // The file of before, where it is all there is, is not read: its
@@ -396,6 +402,53 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                     }
 
                 }
+
+                #endregion
+
+                #region The rights profiles, when the file knows about any
+
+                if (document["rightsProfiles"] is JToken profilesToken && profilesToken.Type != JTokenType.Null)
+                {
+
+                    if (profilesToken is not JArray profileArray)
+                    {
+                        Error = $"'{Path}': 'rightsProfiles' must be a JSON array.";
+                        return false;
+                    }
+
+                    foreach (var token in profileArray)
+                    {
+
+                        if (token is not JObject json)
+                        {
+                            Error = $"'{Path}': every entry of 'rightsProfiles' must be a JSON object.";
+                            return false;
+                        }
+
+                        if (!RightsProfile.TryParse(json, out var profile, out var problem))
+                        {
+                            Error = $"'{Path}': {problem}";
+                            return false;
+                        }
+
+                        if (rightsProfiles.ContainsKey((profile.Protocol, profile.Id)))
+                        {
+                            Error = $"'{Path}': the rights profile '{profile.Id}' of {profile.Protocol} is listed twice.";
+                            return false;
+                        }
+
+                        rightsProfiles[(profile.Protocol, profile.Id)] = profile;
+
+                    }
+
+                }
+
+                // What a protocol brought was written once, and is the node's
+                // since: one that was removed is not brought back.
+                if (document["presetsWritten"] is JArray writtenArray)
+                    foreach (var token in writtenArray)
+                        if (token.Type == JTokenType.String)
+                            presetsWritten.Add(token.Value<String>()!);
 
                 #endregion
 
@@ -592,9 +645,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
                 }
 
-                // What it allows of the protocols is set on its own - see
-                // TrySetGroupProtocols -, and stays as it was.
-                group = group with { Protocols = existing?.Protocols };
+                // What it allows of the protocols, and its rights, are set on
+                // their own - see TrySetGroupProtocols, TrySetGroupRights -, and
+                // stay as they were.
+                group = group with { Protocols = existing?.Protocols, Rights = existing?.Rights };
 
                 if (existing is null && groups.Count >= WebSocketLoginGroup.MaxGroups)
                 {
@@ -1750,6 +1804,552 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
         #endregion
 
+        #region PortProtocols / RightsProfiles / GetRightsProfile(Protocol, Id)
+
+        /// <summary>
+        /// The protocols of the port these logins come in at: what the page
+        /// offers them, and the protocols whose "full" is listed.
+        /// </summary>
+        public IReadOnlyList<ConnectionUse> PortProtocols
+        {
+            get
+            {
+                lock (updateLock)
+                    return portProtocols;
+            }
+        }
+
+        /// <summary>
+        /// Say that the port these logins come in at speaks the given protocol
+        /// as well - its own, or one hosted on it.
+        /// </summary>
+        public void AddPortProtocol(ConnectionUse Protocol)
+        {
+            lock (updateLock)
+                if (!portProtocols.Contains(Protocol))
+                    portProtocols = [.. portProtocols, Protocol];
+        }
+
+        /// <summary>
+        /// The rights profiles of the node, of every protocol - but "full",
+        /// which every protocol has.
+        /// </summary>
+        public IReadOnlyList<RightsProfile> RightsProfiles
+        {
+            get
+            {
+                lock (updateLock)
+                    return [.. rightsProfiles.Values.OrderBy(profile => profile.Protocol).
+                                                     ThenBy (profile => profile.Id, StringComparer.Ordinal)];
+            }
+        }
+
+        /// <summary>
+        /// The rights profile of the given protocol and identification - "full"
+        /// for every protocol -, or null where the node has none of that name.
+        /// </summary>
+        public RightsProfile? GetRightsProfile(ConnectionUse  Protocol,
+                                               String         Id)
+        {
+
+            if (Id == RightsProfile.FullId)
+                return RightsProfile.Full(Protocol);
+
+            lock (updateLock)
+                return rightsProfiles.GetValueOrDefault((Protocol, Id));
+
+        }
+
+        #endregion
+
+        #region WritePresets(Presets)
+
+        /// <summary>
+        /// Write what a protocol brings into the file, where it was never written
+        /// before: from then on the node's, to change or to remove.
+        /// </summary>
+        /// <param name="Presets">The rights profiles a protocol brings.</param>
+        /// <returns>Why the file could not be written, or null.</returns>
+        public String? WritePresets(IEnumerable<RightsProfile> Presets)
+        {
+
+            var added = new List<RightsProfile>();
+
+            lock (updateLock)
+            {
+
+                foreach (var preset in Presets)
+                {
+
+                    if (preset.IsFull)
+                        continue;
+
+                    var key = $"{preset.Protocol}/{preset.Id}";
+
+                    if (presetsWritten.Contains(key))
+                        continue;
+
+                    presetsWritten.Add(key);
+
+                    if (!rightsProfiles.ContainsKey((preset.Protocol, preset.Id)))
+                    {
+                        rightsProfiles[(preset.Protocol, preset.Id)] = preset;
+                        added.Add(preset);
+                    }
+
+                }
+
+                if (added.Count == 0)
+                    return null;
+
+                if (!TrySave(out var error))
+                    return error;
+
+            }
+
+            OnNotice?.Invoke(LogLevel.Info, $"The rights profiles {String.Join(", ", added.Select(profile => $"'{profile.Id}' of {profile.Protocol}"))} were written, as their protocols bring them.");
+
+            OnChanged?.Invoke();
+
+            return null;
+
+        }
+
+        #endregion
+
+        #region TryAddOrUpdateRightsProfile(Profile, out Error, out NotSaved) / TryRemoveRightsProfile(Protocol, Id, out Error, out NotSaved)
+
+        /// <summary>
+        /// Make a rights profile, or change one: a login of it may ask, and is
+        /// sent, what it says from the next message on.
+        /// </summary>
+        /// <param name="Profile">The profile.</param>
+        /// <param name="Error">Why it was refused.</param>
+        /// <param name="NotSaved">True where the file could not be written: see <see cref="TryRemove(User_Id, out String?, out Boolean)"/>.</param>
+        public Boolean TryAddOrUpdateRightsProfile(RightsProfile                     Profile,
+                                                   [NotNullWhen(false)] out String?  Error,
+                                                   out Boolean                       NotSaved)
+        {
+
+            Error     = null;
+            NotSaved  = false;
+
+            if (Profile.IsFull)
+            {
+                Error = $"'{RightsProfile.FullId}' is the rights profile of everything, which every protocol has, and is not changed.";
+                return false;
+            }
+
+            lock (updateLock)
+            {
+
+                var key       = (Profile.Protocol, Profile.Id);
+                var existing  = rightsProfiles.GetValueOrDefault(key);
+
+                if (existing is null && rightsProfiles.Count >= RightsProfile.MaxProfiles)
+                {
+                    Error = $"At most {RightsProfile.MaxProfiles} rights profiles may be listed here.";
+                    return false;
+                }
+
+                rightsProfiles[key] = Profile;
+
+                if (!TrySave(out Error))
+                {
+
+                    NotSaved = true;
+
+                    if (existing is not null)
+                        rightsProfiles[key] = existing;
+                    else
+                        rightsProfiles.Remove(key);
+
+                    return false;
+
+                }
+
+                OnNotice?.Invoke(
+                    LogLevel.Notice,
+                    existing is null
+                        ? $"The rights profile '{Profile.Id}' of {Profile.Protocol} was added: {Profile}."
+                        : $"The rights profile '{Profile.Id}' of {Profile.Protocol} was changed: {Profile}."
+                );
+
+            }
+
+            OnChanged?.Invoke();
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// Forget a rights profile no login and no group names.
+        /// </summary>
+        /// <remarks>
+        /// One that is named stays: a login whose profile went missing has
+        /// nothing, which would be a quiet narrowing - or, made "full", a quiet
+        /// widening. Whoever wants it gone gives its logins another first.
+        /// </remarks>
+        public Boolean TryRemoveRightsProfile(ConnectionUse                     Protocol,
+                                              String                            Id,
+                                              [NotNullWhen(false)] out String?  Error,
+                                              out Boolean                       NotSaved)
+        {
+
+            Error     = null;
+            NotSaved  = false;
+
+            lock (updateLock)
+            {
+
+                if (!rightsProfiles.TryGetValue((Protocol, Id), out var profile))
+                {
+                    Error = Id == RightsProfile.FullId
+                                ? $"'{RightsProfile.FullId}' is the rights profile of everything, which every protocol has."
+                                : $"There is no rights profile '{Id}' of {Protocol}.";
+                    return false;
+                }
+
+                var namedBy = logins.Values.Where(login => login.Rights?.GetValueOrDefault(Protocol) == Id).Select(login => $"the {LoginNoun} '{login.Login}'").
+                              Concat(groups.Values.Where(group => group.Rights?.GetValueOrDefault(Protocol) == Id).Select(group => $"the login group '{group.Id}'")).
+                              ToArray();
+
+                if (namedBy.Length > 0)
+                {
+                    Error = $"The rights profile '{Id}' of {Protocol} is named by {String.Join(", ", namedBy.Take(5))}{(namedBy.Length > 5 ? $" and {namedBy.Length - 5} more" : "")}: give them another first.";
+                    return false;
+                }
+
+                rightsProfiles.Remove((Protocol, Id));
+
+                if (!TrySave(out Error))
+                {
+                    NotSaved = true;
+                    rightsProfiles[(Protocol, Id)] = profile;
+                    return false;
+                }
+
+                OnNotice?.Invoke(LogLevel.Notice, $"The rights profile '{Id}' of {Protocol} was removed.");
+
+            }
+
+            OnChanged?.Invoke();
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region TrySetRights(Login, Protocol, Profile, out Error, out NotSaved) / TrySetGroupRights(Id, Protocol, Profile, out Error, out NotSaved)
+
+        /// <summary>
+        /// Give a login the given rights profile over the given protocol - or,
+        /// with null, "full" again.
+        /// </summary>
+        public Boolean TrySetRights(User_Id                           Login,
+                                    ConnectionUse                     Protocol,
+                                    String?                           Profile,
+                                    [NotNullWhen(false)] out String?  Error,
+                                    out Boolean                       NotSaved)
+        {
+
+            Error     = null;
+            NotSaved  = false;
+
+            lock (updateLock)
+            {
+
+                if (!logins.TryGetValue(Login, out var login))
+                {
+                    Error = $"This {NodeNoun} has never heard of a {LoginNoun} called '{Login}'.";
+                    return false;
+                }
+
+                if (!TryRightsWith(login.Rights, Protocol, Profile, out var rights, out Error))
+                    return false;
+
+                logins[Login] = login with { Rights = rights };
+
+                if (!TrySave(out Error))
+                {
+                    NotSaved       = true;
+                    logins[Login]  = login;
+                    return false;
+                }
+
+                OnNotice?.Invoke(LogLevel.Notice, $"The {LoginNoun} '{Login}' has {Profile ?? RightsProfile.FullId} over {Protocol}.");
+
+            }
+
+            OnChanged?.Invoke();
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// Give the members of a group the given rights profile over the given
+        /// protocol, beside their own - or, with null, "full" again.
+        /// </summary>
+        public Boolean TrySetGroupRights(String                            Id,
+                                         ConnectionUse                     Protocol,
+                                         String?                           Profile,
+                                         [NotNullWhen(false)] out String?  Error,
+                                         out Boolean                       NotSaved)
+        {
+
+            Error     = null;
+            NotSaved  = false;
+
+            lock (updateLock)
+            {
+
+                var id = Id?.Trim().ToLowerInvariant() ?? "";
+
+                if (!groups.TryGetValue(id, out var group))
+                {
+                    Error = $"There is no login group '{Id}'.";
+                    return false;
+                }
+
+                if (!TryRightsWith(group.Rights, Protocol, Profile, out var rights, out Error))
+                    return false;
+
+                groups[id] = group with { Rights = rights };
+
+                if (!TrySave(out Error))
+                {
+                    NotSaved    = true;
+                    groups[id]  = group;
+                    return false;
+                }
+
+                OnNotice?.Invoke(LogLevel.Notice, $"The members of the login group '{id}' have {Profile ?? RightsProfile.FullId} over {Protocol}.");
+
+            }
+
+            OnChanged?.Invoke();
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// Give a login the given rights profiles - one per protocol named,
+        /// "full" over every other -, all of them or none.
+        /// </summary>
+        public Boolean TrySetRights(User_Id                                      Login,
+                                    IReadOnlyDictionary<ConnectionUse, String>?  Rights,
+                                    [NotNullWhen(false)] out String?             Error,
+                                    out Boolean                                  NotSaved)
+        {
+
+            Error     = null;
+            NotSaved  = false;
+
+            lock (updateLock)
+            {
+
+                if (!logins.TryGetValue(Login, out var login))
+                {
+                    Error = $"This {NodeNoun} has never heard of a {LoginNoun} called '{Login}'.";
+                    return false;
+                }
+
+                if (!TryKnownRights(Rights, out var rights, out Error))
+                    return false;
+
+                logins[Login] = login with { Rights = rights };
+
+                if (!TrySave(out Error))
+                {
+                    NotSaved       = true;
+                    logins[Login]  = login;
+                    return false;
+                }
+
+                OnNotice?.Invoke(LogLevel.Notice, $"The {LoginNoun} '{Login}' has {LoginRights.AsText(rights)}.");
+
+            }
+
+            OnChanged?.Invoke();
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// Give the members of a group the given rights profiles, beside their
+        /// own - one per protocol named, "full" over every other -, all of them
+        /// or none.
+        /// </summary>
+        public Boolean TrySetGroupRights(String                                       Id,
+                                         IReadOnlyDictionary<ConnectionUse, String>?  Rights,
+                                         [NotNullWhen(false)] out String?             Error,
+                                         out Boolean                                  NotSaved)
+        {
+
+            Error     = null;
+            NotSaved  = false;
+
+            lock (updateLock)
+            {
+
+                var id = Id?.Trim().ToLowerInvariant() ?? "";
+
+                if (!groups.TryGetValue(id, out var group))
+                {
+                    Error = $"There is no login group '{Id}'.";
+                    return false;
+                }
+
+                if (!TryKnownRights(Rights, out var rights, out Error))
+                    return false;
+
+                groups[id] = group with { Rights = rights };
+
+                if (!TrySave(out Error))
+                {
+                    NotSaved    = true;
+                    groups[id]  = group;
+                    return false;
+                }
+
+                OnNotice?.Invoke(LogLevel.Notice, $"The members of the login group '{id}' have {LoginRights.AsText(rights)}.");
+
+            }
+
+            OnChanged?.Invoke();
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// The given rights, each a profile the node has: "full" is said by
+        /// saying nothing.
+        /// </summary>
+        private Boolean TryKnownRights(IReadOnlyDictionary<ConnectionUse, String>?                          Rights,
+                                       out IReadOnlyDictionary<ConnectionUse, String>?                      Known,
+                                       [NotNullWhen(false)] out String?                                     Error)
+        {
+
+            Known  = null;
+            Error  = null;
+
+            var known = new Dictionary<ConnectionUse, String>();
+
+            foreach (var (protocol, profile) in Rights ?? new Dictionary<ConnectionUse, String>())
+            {
+
+                if (profile == RightsProfile.FullId)
+                    continue;
+
+                if (!rightsProfiles.ContainsKey((protocol, profile)))
+                {
+                    Error = $"There is no rights profile '{profile}' of {protocol}.";
+                    return false;
+                }
+
+                known[protocol] = profile;
+
+            }
+
+            Known = known.Count > 0 ? known : null;
+            return true;
+
+        }
+
+        /// <summary>
+        /// The given rights with the given profile over the given protocol -
+        /// one the node has, or "full", which is said by saying nothing.
+        /// </summary>
+        private Boolean TryRightsWith(IReadOnlyDictionary<ConnectionUse, String>?                          Rights,
+                                      ConnectionUse                                                        Protocol,
+                                      String?                                                              Profile,
+                                      out IReadOnlyDictionary<ConnectionUse, String>?                      With,
+                                      [NotNullWhen(false)] out String?                                     Error)
+        {
+
+            With   = null;
+            Error  = null;
+
+            var profile = Profile?.Trim();
+
+            if (profile is not null && profile != RightsProfile.FullId && !rightsProfiles.ContainsKey((Protocol, profile)))
+            {
+                Error = $"There is no rights profile '{Profile}' of {Protocol}.";
+                return false;
+            }
+
+            var rights = new Dictionary<ConnectionUse, String>(Rights ?? new Dictionary<ConnectionUse, String>());
+
+            if (profile is null || profile == RightsProfile.FullId)
+                rights.Remove(Protocol);
+            else
+                rights[Protocol] = profile;
+
+            With = rights.Count > 0 ? rights : null;
+            return true;
+
+        }
+
+        #endregion
+
+        #region WhyMayNotHandle(Login, Protocol, Catalogue, Action, Payload, Direction)
+
+        /// <summary>
+        /// Why the given login may not do the given action in the given
+        /// direction - by the rights profile it has over the protocol and the
+        /// one its group has, both -, or null where it may, or is no login of
+        /// this store.
+        /// </summary>
+        /// <param name="Login">The login.</param>
+        /// <param name="Protocol">The protocol.</param>
+        /// <param name="Catalogue">The actions of the protocol and what each needs; null where it says none.</param>
+        /// <param name="Action">The action, as on the wire.</param>
+        /// <param name="Payload">What it carries, where it is JSON.</param>
+        /// <param name="Direction">Asked of this node, or sent by it.</param>
+        public String? WhyMayNotHandle(User_Id                           Login,
+                                       ConnectionUse                     Protocol,
+                                       IReadOnlyList<ActionPermission>?  Catalogue,
+                                       String                            Action,
+                                       JObject?                          Payload,
+                                       MessageDirection                  Direction)
+        {
+
+            if (!TryGet(Login, out var login))
+                return null;
+
+            var ofTheLogin = LoginRights.ProfileOf(login.Rights, Protocol);
+
+            if (GetRightsProfile(Protocol, ofTheLogin) is not RightsProfile profile)
+                return $"the {LoginNoun} '{Login}' has the rights profile '{ofTheLogin}' over {Protocol}, which this {NodeNoun} does not have";
+
+            if (profile.WhyNot(Catalogue, Action, Payload, Direction) is String why)
+                return $"the {LoginNoun} '{Login}' - {why}";
+
+            if (GroupOf(login) is WebSocketLoginGroup group)
+            {
+
+                var ofTheGroup = LoginRights.ProfileOf(group.Rights, Protocol);
+
+                if (GetRightsProfile(Protocol, ofTheGroup) is not RightsProfile groupProfile)
+                    return $"the {LoginNoun} '{Login}' is in the login group '{group.Id}', which has the rights profile '{ofTheGroup}' over {Protocol}, which this {NodeNoun} does not have";
+
+                if (groupProfile.WhyNot(Catalogue, Action, Payload, Direction) is String groupWhy)
+                    return $"the {LoginNoun} '{Login}' is in the login group '{group.Id}' - {groupWhy}";
+
+            }
+
+            return null;
+
+        }
+
+        #endregion
+
         #region TrySetLocalController(Id, LocalController, out Error [, out NotSaved]) / IsLocalController(Id)
 
         /// <summary>
@@ -2553,6 +3153,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                     new JProperty("logins",             new JArray(
                         logins.Values.OrderBy(login => login.Login).
                                       Select (login => login.ToJSON())
+                    )),
+
+                    // The protocols of the port, and what each may be given:
+                    // "full" first, then the node's own.
+                    new JProperty("protocols",          LoginProtocols.ToJSON(new HashSet<ConnectionUse>(portProtocols))),
+                    new JProperty("maxRightsProfiles",  RightsProfile.MaxProfiles),
+                    new JProperty("rightsProfiles",     new JArray(
+                        portProtocols.Order().
+                                      SelectMany(protocol => new[] { RightsProfile.Full(protocol) }.
+                                                                 Concat(rightsProfiles.Values.Where  (profile => profile.Protocol == protocol).
+                                                                                              OrderBy(profile => profile.Id, StringComparer.Ordinal))).
+                                      Concat(rightsProfiles.Values.Where  (profile => !portProtocols.Contains(profile.Protocol)).
+                                                                   OrderBy(profile => profile.Protocol).
+                                                                   ThenBy (profile => profile.Id, StringComparer.Ordinal)).
+                                      Select(profile => profile.ToJSON())
                     ))
 
                 );
@@ -2778,6 +3393,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                             targets.Values.OrderBy(target => target.Id, StringComparer.Ordinal).
                                            Select (target => target.ToJSON())
                         )),
+
+                        new JProperty("rightsProfiles",  new JArray(
+                            rightsProfiles.Values.OrderBy(profile => profile.Protocol).
+                                                  ThenBy (profile => profile.Id, StringComparer.Ordinal).
+                                                  Select (profile => profile.ToJSON())
+                        )),
+
+                        new JProperty("presetsWritten",  new JArray(presetsWritten.Order(StringComparer.Ordinal))),
 
                         new JProperty("logins", new JArray(
                             logins.Values.OrderBy(login => login.Login).

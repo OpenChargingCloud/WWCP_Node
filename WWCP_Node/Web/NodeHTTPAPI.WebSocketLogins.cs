@@ -163,6 +163,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             AddHandler(root + "logins/{login}/keyPins",                request => PostLoginKeyPin     (request, Routes),  HTTPMethod.POST);
             AddHandler(root + "logins/{login}/keyPins/{pin}",          request => DeleteLoginKeyPin   (request, Routes),  HTTPMethod.DELETE);
 
+            RegisterLoginRightsRoutes(Routes);
+
             if (Routes.Targets)
             {
                 AddHandler(root + "targets",                           request => PostTarget          (request, Routes),  HTTPMethod.POST);

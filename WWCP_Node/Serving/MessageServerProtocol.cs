@@ -24,6 +24,7 @@ using org.GraphDefined.Vanaheimr.Hermod.TCP;
 using cloud.charging.open.protocols.WWCP.SSH;
 using cloud.charging.open.protocols.WWCP.WebSockets;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
+using cloud.charging.open.protocols.WWCP.Node.Logins;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 
 #endregion
@@ -85,6 +86,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// <param name="NetworkingNodeOf">The networking node of the given version, where each version has one of its own - OCPP's 1.6 and 2.1 -; <paramref name="NetworkingNode"/> for every version where null.</param>
     /// <param name="Connecting">How the node connects to the other end of the protocol, where the protocol says so itself - OCPP does -; a MessageConnecting by the networking node where null.</param>
     /// <param name="OnNetworkingNodeReplaced">Told of every version whose networking node was replaced (see MessageServer.ReplaceNetworkingNodes), for whoever wired the one before.</param>
+    /// <param name="Actions">Its actions, and what each needs - "resource:operation", by fields of its payload where it depends on them -, as the signature policy reads them: what the permissions of a rights profile allow (see RightsProfile). Null where it says none: then a profile allows an action by its name or by "*" alone.</param>
+    /// <param name="Presets">The rights profiles it brings - "readOnly", say -, written into the file of the logins once, and the node's from then on; "full" every protocol has.</param>
     public sealed record MessageServerProtocol(String                                                              Name,
                                                ConnectionUse                                                       Use,
                                                IReadOnlyList<String>                                               Versions,
@@ -96,7 +99,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                                Func<String, WWCPSshServer>                                         AttachSshServer,
                                                Func<String, AWWCPNetworkingNode>?                                  NetworkingNodeOf           = null,
                                                Func<ConnectingProtocol>?                                           Connecting                 = null,
-                                               Action<String, AWWCPNetworkingNode, AWWCPNetworkingNode>?           OnNetworkingNodeReplaced   = null)
+                                               Action<String, AWWCPNetworkingNode, AWWCPNetworkingNode>?           OnNetworkingNodeReplaced   = null,
+                                               IReadOnlyList<ActionPermission>?                                    Actions                    = null,
+                                               IReadOnlyList<RightsProfile>?                                       Presets                    = null)
     {
 
         /// <summary>

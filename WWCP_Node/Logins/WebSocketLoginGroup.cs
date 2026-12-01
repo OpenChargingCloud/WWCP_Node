@@ -157,6 +157,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
     /// <param name="Description">What it is for, for whoever reads the list later - in as many languages as it is said in.</param>
     /// <param name="SSHChannels">What its members have over their SSH connection besides OCPP, of <see cref="KnownSSHChannels"/>: their time, their names. Null or none: OCPP alone.</param>
     /// <param name="Protocols">The protocols its members may come in over, where their port hosts more than one - see <see cref="LoginProtocols"/>; null for every one.</param>
+    /// <param name="Rights">The rights profile its members have over each protocol, beside their own - see <see cref="LoginRights"/>; "full" over every protocol not named.</param>
     public sealed record WebSocketLoginGroup(String                                       Id,
                                              String                                       Name,
                                              Boolean                                      Enabled,
@@ -165,7 +166,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                                              DateTimeOffset                               AddedAt,
                                              I18NString?                                  Description,
                                              IReadOnlySet<String>?                        SSHChannels = null,
-                                             IReadOnlySet<ConnectionUse>?                 Protocols   = null)
+                                             IReadOnlySet<ConnectionUse>?                 Protocols   = null,
+                                             IReadOnlyDictionary<ConnectionUse, String>?  Rights      = null)
     {
 
         #region Data
@@ -512,7 +514,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 return false;
             }
 
-            Group = Group with { Protocols = protocols };
+            if (!LoginRights.TryParse(JSON, $"the login group '{Group.Id}'", out var rights, out Error))
+            {
+                Group = null;
+                return false;
+            }
+
+            Group = Group with { Protocols = protocols, Rights = rights };
 
             return true;
 
@@ -560,6 +568,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             if (Protocols is not null)
                 json.Add("protocols", LoginProtocols.ToJSON(Protocols));
+
+            if (Rights is { Count: > 0 })
+                json.Add("rights", LoginRights.ToJSON(Rights));
 
             if (Description.IsNotNullOrEmpty())
                 json.Add("description", Description.ToJSON());

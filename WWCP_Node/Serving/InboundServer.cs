@@ -513,7 +513,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <param name="Connection">An inbound connection of this server's protocol.</param>
         public Boolean LoginLetsIn(ConnectionEntry Connection)
             => Connection.InboundName is String name &&
-               SignIns.LoginLetsIn(name);
+               SignIns.LoginLetsIn(name) &&
+               // A login that may come in over this protocol no longer is let
+               // go of; rights that shrink take effect from the next message.
+               Logins.WhyMayNotComeInOver(WebSocketLogins.LoginOf(name), Use) is null;
 
         /// <summary>
         /// Why the other end of an inbound connection can not sign in, as its
@@ -960,6 +963,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         #endregion
 
+        #region (protected internal virtual) Actions / Presets
+
+        /// <summary>
+        /// The actions of the protocol, and what each needs: what the
+        /// permissions of a rights profile allow - see <see cref="MessageServerProtocol.Actions"/>.
+        /// None here.
+        /// </summary>
+        protected internal virtual IReadOnlyList<ActionPermission>? Actions
+            => null;
+
+        /// <summary>
+        /// The rights profiles the protocol brings - see <see cref="MessageServerProtocol.Presets"/>.
+        /// None here.
+        /// </summary>
+        protected internal virtual IEnumerable<RightsProfile> Presets
+            => [];
+
+        #endregion
+
         #region (internal) RouteOnto(Before, Listener)
 
         /// <summary>
@@ -1003,6 +1025,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 return;
 
             registered = true;
+
+            // The port speaks this protocol, and what it brings of rights
+            // profiles is written into the file of its logins - once.
+            Logins.AddPortProtocol(Use);
+
+            if (Logins.WritePresets(Presets) is String notWritten)
+                node.Log.Warning($"The rights profiles {Name} brings could not be written: {notWritten}", [.. Setup.LogTags, "auth", "rights"]);
 
             // A hosted server is the host's over SSH as well: a node has one
             // kind of SSH logins, and the host's give its subsystem.

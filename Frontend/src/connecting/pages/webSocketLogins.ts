@@ -1,4 +1,4 @@
-import { webSocketLoginsAPI as api, type AuthMethod, type ClientAuthentication, type Forwarding, type ForwardingTarget, type LoginGroup, type NodePeer, type WebSocketLogin, type WebSocketLogins, type I18NString, inEnglish, textOf } from '../api/webSocketLogins';
+import { webSocketLoginsAPI as api, type AuthMethod, type ClientAuthentication, type Forwarding, type ForwardingTarget, type LoginGroup, type NodePeer, type RightsProfile, type WebSocketLogin, type WebSocketLogins, type I18NString, inEnglish, textOf } from '../api/webSocketLogins';
 import { auth } from '../auth';
 import { loginServer, nodeNoun, stationsResource } from '../settings';
 import { must } from '../../html';
@@ -95,6 +95,9 @@ export const webSocketLoginsPage: Page = {
         let targeting:   string | null = null;
         let draftPeers:  string[]      = [];
 
+        /** The rights profile being written - "protocol/id", '' for a new one -, or null while none is. */
+        let profiling:   string | null = null;
+
 
         function draw(): void {
 
@@ -122,6 +125,7 @@ export const webSocketLoginsPage: Page = {
 
                 <div class="cards">
                     ${groupsCard(logins)}
+                    ${logins.rightsProfiles === undefined ? nothing : rightsCard(logins, logins.rightsProfiles)}
                     ${loginsCard(logins)}
                     ${logins.targets === undefined ? nothing : targetsCard(logins, logins.targets)}
                 </div>
@@ -153,12 +157,13 @@ export const webSocketLoginsPage: Page = {
                                     <th>Accepts</th>
                                     <th>${server.securityProfiles ? 'Profiles' : 'Authenticates by'}</th>
                                     <th>Members</th>
+                                    ${logins.rightsProfiles === undefined ? nothing : html`<th>Rights</th>`}
                                     <th>On</th>
                                     <th></th>
                                 </tr>
                             </thead>
                             <tbody>
-                                ${repeat(logins.groups, group => group.id, group => groupRow(group))}
+                                ${repeat(logins.groups, group => group.id, group => groupRow(group, logins))}
                             </tbody>
                         </table>
                     </div>
@@ -182,7 +187,7 @@ export const webSocketLoginsPage: Page = {
         }
 
 
-        function groupRow(group: LoginGroup): TemplateResult {
+        function groupRow(group: LoginGroup, logins: WebSocketLogins): TemplateResult {
 
             return html`
                 <tr class="${group.enabled ? '' : 'dimmed'}">
@@ -209,6 +214,8 @@ export const webSocketLoginsPage: Page = {
                     </td>
 
                     <td>${group.members}</td>
+
+                    ${logins.rightsProfiles === undefined ? nothing : html`<td>${rightsCell('group', group.id, group.protocols, group.rights, logins)}</td>`}
 
                     <td>${group.enabled ? 'yes' : html`<span class="warn">no</span>`}</td>
 
@@ -361,6 +368,7 @@ export const webSocketLoginsPage: Page = {
                                               <th>Identification</th>
                                               <th>What it is</th>
                                               <th>Group</th>
+                                              ${logins.rightsProfiles === undefined ? nothing : html`<th>Rights</th>`}
                                               <th>Signs in with</th>
                                               <th>Added</th>
                                               <th>May sign in</th>
@@ -530,6 +538,8 @@ export const webSocketLoginsPage: Page = {
                         `}
                     </td>
 
+                    ${logins.rightsProfiles === undefined ? nothing : html`<td>${rightsCell('login', station.login, station.protocols, station.rights, logins)}</td>`}
+
                     <td>
                         ${station.hasPassword
                               ? html`<span class="badge ${usable('basic') ? '' : 'warn'}">password</span> `
@@ -631,6 +641,289 @@ export const webSocketLoginsPage: Page = {
 
                 </tr>
             `;
+
+        }
+
+
+        /**
+         * What a login or a group may come in over, and the rights profile it
+         * has over each protocol of the port: a chooser each, which takes effect
+         * the moment it is touched - with the next message.
+         */
+        function rightsCell(kind:       'login' | 'group',
+                            id:         string,
+                            protocols:  string[] | undefined,
+                            rights:     Record<string, string> | undefined,
+                            logins:     WebSocketLogins): TemplateResult {
+
+            const ofThePort = logins.protocols ?? [];
+            const profiles  = logins.rightsProfiles ?? [];
+
+            if (ofThePort.length === 0)
+                return html`<span class="muted">-</span>`;
+
+            return html`${ofThePort.map(protocol => {
+
+                const chosen  = rights?.[protocol] ?? 'full';
+                const known   = profiles.some(profile => profile.protocol === protocol && profile.id === chosen);
+                const over    = protocols === undefined || protocols.includes(protocol);
+
+                return html`
+                    <div class="rights-of">
+                        ${ofThePort.length > 1
+                              ? html`<label class="check small">
+                                         <input type="checkbox" class="${kind}-protocol" data-id="${id}" data-protocol="${protocol}"
+                                                .checked=${live(over)} ?disabled=${!mayChange}
+                                                @change=${(event: Event) => void comeInOver(kind, id, protocol, (event.target as HTMLInputElement).checked)} />
+                                         <span>${protocol}</span>
+                                     </label>`
+                              : html`<span class="small muted">${protocol}</span>`}
+                        <select class="${kind}-rights" data-id="${id}" data-protocol="${protocol}"
+                                ?disabled=${!mayChange || !over} .value=${live(chosen)}
+                                @change=${(event: Event) => void giveRights(kind, id, protocol, (event.target as HTMLSelectElement).value)}>
+                            ${profiles.filter(profile => profile.protocol === protocol).map(profile => html`
+                                <option value="${profile.id}" ?selected=${profile.id === chosen}>${profile.name}</option>
+                            `)}
+                            ${known ? nothing : html`<option value="${chosen}" selected>${chosen} - missing, nothing allowed</option>`}
+                        </select>
+                    </div>
+                `;
+
+            })}`;
+
+        }
+
+
+        // What a login may ask of the node once it is in, and what it is sent:
+        // the profiles of the node, per protocol.
+        function rightsCard(logins: WebSocketLogins, profiles: RightsProfile[]): TemplateResult {
+
+            const editable = profiles.filter(profile => !profile.builtIn).length;
+
+            return html`
+                <section class="card wide" id="rights">
+
+                    <h2><i class="fa-solid fa-user-shield"></i> Rights profiles</h2>
+
+                    <p class="hint">
+                        What a ${server.login} may ask of this ${nodeNoun()} once it is in, and what it is sent - per
+                        protocol, by the profile its login has and the one its group has, both. An entry is the name
+                        of an action ("Reset"), a permission as <code>resource:operation</code> with read, edit or run
+                        (<code>*:read</code> for reading anything), or <code>*</code> for everything. "Full" is
+                        everything, and what a login has where nothing is chosen. A change takes effect with the
+                        next message.
+                    </p>
+
+                    <div class="table-scroll">
+                        <table class="table">
+                            <thead>
+                                <tr>
+                                    <th>Protocol</th>
+                                    <th>Profile</th>
+                                    <th>May ask</th>
+                                    <th>Is sent</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                ${repeat(profiles, profile => `${profile.protocol}/${profile.id}`, profile => html`
+                                    <tr>
+                                        <td>${profile.protocol}</td>
+                                        <td>
+                                            <code>${profile.id}</code>
+                                            ${profile.builtIn ? html`<span class="badge">built in</span>` : nothing}
+                                            <div class="small muted">${profile.name}${profile.description ? ` - ${textOf(profile.description)}` : ''}</div>
+                                        </td>
+                                        <td>${entriesOf(profile.inbound)}</td>
+                                        <td>${entriesOf(profile.outbound)}</td>
+                                        <td class="right">
+                                            ${profile.builtIn ? nothing : html`
+                                                <button type="button" class="btn small profile-edit" data-id="${profile.protocol}/${profile.id}"
+                                                        ?disabled=${!mayChange} @click=${() => { profiling = `${profile.protocol}/${profile.id}`; draw(); }}>
+                                                    Settings
+                                                </button>
+                                                <button type="button" class="btn small danger profile-remove" data-id="${profile.protocol}/${profile.id}"
+                                                        ?disabled=${!mayChange} @click=${() => void removeProfile(profile)}>
+                                                    Remove
+                                                </button>
+                                            `}
+                                        </td>
+                                    </tr>
+                                `)}
+                            </tbody>
+                        </table>
+                    </div>
+
+                    ${profiling === null
+                          ? nothing
+                          : keyed(profiling, profileForm(logins, profiles.find(profile => `${profile.protocol}/${profile.id}` === profiling) ?? null))}
+
+                    ${profiling !== null || !mayChange ? nothing : html`
+                        <div class="form-actions">
+                            <button type="button" id="profile-new" class="btn"
+                                    ?disabled=${editable >= (logins.maxRightsProfiles ?? 100)}
+                                    @click=${() => { profiling = ''; draw(); }}>
+                                Make a rights profile
+                            </button>
+                        </div>
+                    `}
+
+                </section>
+            `;
+
+        }
+
+
+        function entriesOf(entries: string[]): TemplateResult {
+
+            return entries.length === 0
+                       ? html`<span class="badge warn">nothing</span>`
+                       : html`${entries.map(entry => html`<code>${entry}</code> `)}`;
+
+        }
+
+
+        function profileForm(logins: WebSocketLogins, profile: RightsProfile | null): TemplateResult {
+
+            return html`
+                <form id="profile-form" class="form-stack" data-id="${profile === null ? '' : `${profile.protocol}/${profile.id}`}" @submit=${saveProfile}>
+
+                    <h3>${profile === null ? 'A new rights profile' : `The rights profile '${profile.id}' of ${profile.protocol}`}</h3>
+
+                    ${profile !== null ? nothing : html`
+                        <label>Identification
+                            <input type="text" name="id" placeholder="readOnly" maxlength="32" required
+                                   pattern="[A-Za-z][A-Za-z0-9_\-]*" />
+                        </label>
+                        <label>Protocol
+                            <select name="protocol">
+                                ${(logins.protocols ?? []).map(protocol => html`<option value="${protocol}">${protocol}</option>`)}
+                            </select>
+                        </label>
+                    `}
+
+                    <label>Name
+                        <input type="text" name="name" maxlength="60" value="${profile?.name ?? ''}" placeholder="Read only" />
+                    </label>
+
+                    <label>What it is
+                        <input type="text" name="description" maxlength="200" value="${textOf(profile?.description) ?? ''}" />
+                    </label>
+
+                    <label>What a login of it may ask
+                        <textarea name="inbound" rows="3" placeholder="*:read GetVariables" .defaultValue=${(profile?.inbound ?? []).join(' ')}></textarea>
+                    </label>
+
+                    <label>What it is sent
+                        <textarea name="outbound" rows="3" placeholder="*" .defaultValue=${(profile?.outbound ?? []).join(' ')}></textarea>
+                        <span class="hint">Entries apart by spaces or commas; none is nothing.</span>
+                    </label>
+
+                    <div class="form-actions">
+                        <button type="submit" class="btn primary">Save the profile</button>
+                        <button type="button" id="profile-cancel" class="btn" @click=${() => { profiling = null; draw(); }}>Cancel</button>
+                        <span id="profile-error" class="form-error" role="alert"></span>
+                    </div>
+
+                </form>
+            `;
+
+        }
+
+
+        function saveProfile(event: SubmitEvent): void {
+            event.preventDefault();
+            void tellProfile(event.currentTarget as HTMLFormElement);
+        }
+
+
+        async function tellProfile(form: HTMLFormElement): Promise<void> {
+
+            const error    = content.querySelector<HTMLElement>('#profile-error');
+
+            if (error)
+                error.textContent = '';
+
+            const existing = form.dataset.id ?? '';
+            const entries  = (name: string) => field(form, name, false).split(/[\s,]+/).filter(entry => entry.length > 0);
+            const [ protocol, id ] = existing.length > 0
+                                         ? [ existing.slice(0, existing.indexOf('/')), existing.slice(existing.indexOf('/') + 1) ]
+                                         : [ field(form, 'protocol'), field(form, 'id') ];
+
+            try
+            {
+
+                store = await api.rights.save({
+                            id:           id!,
+                            name:         field(form, 'name') || id!,
+                            protocol:     protocol!,
+                            inbound:      entries('inbound'),
+                            outbound:     entries('outbound'),
+                            description:  inEnglish(field(form, 'description', false))
+                        },
+                        existing.length === 0);
+
+                if (cancelled)
+                    return;
+
+                profiling = null;
+                draw();
+
+            }
+            catch (problem)
+            {
+                if (error && !cancelled)
+                    error.textContent = errorMessage(problem);
+            }
+
+        }
+
+
+        async function removeProfile(profile: RightsProfile): Promise<void> {
+
+            if (!window.confirm(`Remove the rights profile '${profile.id}' of ${profile.protocol}?`))
+                return;
+
+            await change(() => api.rights.remove(profile.protocol, profile.id));
+
+        }
+
+
+        /** Over a protocol, or not: every protocol of the port ticked is "every one", which a protocol hosted later is as well. */
+        function comeInOver(kind: 'login' | 'group', id: string, protocol: string, over: boolean): Promise<void> {
+
+            const ofThePort = store?.protocols ?? [];
+            const before    = (kind === 'login'
+                                   ? store?.logins.find(one => one.login === id)?.protocols
+                                   : store?.groups.find(one => one.id    === id)?.protocols) ?? ofThePort;
+            const after     = over
+                                  ? [ ...new Set([ ...before, protocol ]) ]
+                                  : before.filter(one => one !== protocol);
+            const every     = ofThePort.every(one => after.includes(one));
+
+            return change(() => kind === 'login'
+                                    ? api.logins.setProtocols(id, every ? null : after)
+                                    : api.groups.setProtocols(id, every ? null : after));
+
+        }
+
+
+        /** The profile over one protocol; the others stay as they are. */
+        function giveRights(kind: 'login' | 'group', id: string, protocol: string, profile: string): Promise<void> {
+
+            const before = (kind === 'login'
+                                ? store?.logins.find(one => one.login === id)?.rights
+                                : store?.groups.find(one => one.id    === id)?.rights) ?? {};
+            const after  = { ...before };
+
+            if (profile === 'full')
+                delete after[protocol];
+            else
+                after[protocol] = profile;
+
+            return change(() => kind === 'login'
+                                    ? api.logins.setRights(id, after)
+                                    : api.groups.setRights(id, after));
 
         }
 

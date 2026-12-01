@@ -88,6 +88,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
         #region Data
 
+        /// <summary>
+        /// Where the login a connection was let in under is kept, among the
+        /// custom data of the connection: what its rights are asked by - see
+        /// WWCPNode.WhyMayNotHandle.
+        /// </summary>
+        public const String LoginKey = "wwcp.node.login";
+
         private readonly EventLog                                                  log;
         private readonly Func<IEnumerable<WebSocketClientAuthentication>>          authentications;
         private readonly Func<Boolean>                                             overTLS;
@@ -739,6 +746,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
                     letInAsInbound(Connection, backEnd);
 
+                    Connection.TryAddCustomData(LoginKey, LoginId);
+
                     if (saysSignIns())
                         log.Info($"The back end '{LoginId}' connected to this {NodeNoun} from {from} and signed in with {How} ({Detail}).",
                                  InboundAuthTags);
@@ -749,6 +758,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
                 if (letInOthers(Connection, LoginId, How, Detail, ByCertificate) is String whyNot)
                     return Refuse(Connection, whyNot);
+
+                Connection.TryAddCustomData(LoginKey, LoginId);
 
                 return Task.FromResult<HTTPResponse?>(null);
 

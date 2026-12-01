@@ -375,6 +375,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         #endregion
 
+        #region (protected override) Actions / Presets
+
+        /// <inheritdoc/>
+        protected internal override IReadOnlyList<ActionPermission>? Actions
+            => Protocol.Actions;
+
+        /// <inheritdoc/>
+        protected internal override IEnumerable<RightsProfile> Presets
+            => Protocol.Presets ?? [];
+
+        #endregion
+
         #region (protected override) TakeHTTP3(Accept)
 
         /// <inheritdoc/>

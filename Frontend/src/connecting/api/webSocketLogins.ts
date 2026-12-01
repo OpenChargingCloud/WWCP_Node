@@ -114,6 +114,26 @@ export interface WebSocketLogin {
     description?: I18NString;
     /** The forwarding target what it sends up goes to; left out, the back end in charge of the node. */
     target?:      string;
+    /** The protocols it may come in over, where its port hosts more than one; left out, every one. */
+    protocols?:   string[];
+    /** The rights profile it has over each protocol, by protocol; a protocol left out is "full". */
+    rights?:      Record<string, string>;
+}
+
+/**
+ * What a login may do over a protocol once it is in: what it may ask of the
+ * node, and what the node sends to it. An entry is the name of an action, a
+ * permission as "resource:operation", or "*" for everything.
+ */
+export interface RightsProfile {
+    id:            string;
+    name:          string;
+    protocol:      string;
+    inbound:       string[];
+    outbound:      string[];
+    /** "full", which every protocol has, and which is not changed. */
+    builtIn?:      boolean;
+    description?:  I18NString;
 }
 
 /**
@@ -164,6 +184,10 @@ export interface LoginGroup {
     sshChannels?:      string[];
     members:           number;
     description?:      I18NString;
+    /** The protocols its members may come in over; left out, every one. */
+    protocols?:        string[];
+    /** The rights profile its members have over each protocol, beside their own. */
+    rights?:           Record<string, string>;
 }
 
 /** Who may sign in, and with what. */
@@ -181,6 +205,11 @@ export interface WebSocketLogins {
     maxTargets?:        number;
     maxTargetPeers?:    number;
     targets?:           ForwardingTarget[];
+    /** The protocols of the port the logins come in at. */
+    protocols?:         string[];
+    /** The rights profiles of every protocol of the port: "full" first, then the node's own. */
+    rightsProfiles?:    RightsProfile[];
+    maxRightsProfiles?: number;
 }
 
 /** What a group may be changed to. */
@@ -317,7 +346,15 @@ export const webSocketLoginsAPI = {
 
         /** Stop letting a login in by a key pin; the pin as the list has it, 64 hexadecimal digits. */
         removeKeyPin: (login: string, pin: string) =>
-                      request<WebSocketLogins>('DELETE', loginPath(login, `/keyPins/${encodeURIComponent(pin)}`))
+                      request<WebSocketLogins>('DELETE', loginPath(login, `/keyPins/${encodeURIComponent(pin)}`)),
+
+        /** The protocols a login may come in over; null for every one of the port. */
+        setProtocols: (login: string, protocols: string[] | null) =>
+                      request<WebSocketLogins>('PUT', loginPath(login, '/protocols'), { protocols }),
+
+        /** The rights profile a login has over each protocol; a protocol left out is "full". */
+        setRights:    (login: string, rights: Record<string, string>) =>
+                      request<WebSocketLogins>('PUT', loginPath(login, '/rights'), { rights })
 
     },
 
@@ -330,7 +367,29 @@ export const webSocketLoginsAPI = {
                           : request<WebSocketLogins>('PUT',  `${loginServer().root}/groups/${encodeURIComponent(update.id)}`, update),
 
         remove:   (id: string) =>
-                      request<WebSocketLogins>('DELETE', `${loginServer().root}/groups/${encodeURIComponent(id)}`)
+                      request<WebSocketLogins>('DELETE', `${loginServer().root}/groups/${encodeURIComponent(id)}`),
+
+        /** The protocols the members may come in over; null for every one of the port. */
+        setProtocols: (id: string, protocols: string[] | null) =>
+                      request<WebSocketLogins>('PUT', `${loginServer().root}/groups/${encodeURIComponent(id)}/protocols`, { protocols }),
+
+        /** The rights profile the members have over each protocol; a protocol left out is "full". */
+        setRights:    (id: string, rights: Record<string, string>) =>
+                      request<WebSocketLogins>('PUT', `${loginServer().root}/groups/${encodeURIComponent(id)}/rights`, { rights })
+
+    },
+
+    rights: {
+
+        /** Make a rights profile, or change one - everything about it. */
+        save:     (profile: Omit<RightsProfile, 'builtIn'>, isNew: boolean) =>
+                      isNew
+                          ? request<WebSocketLogins>('POST', `${loginServer().root}/rights`, profile)
+                          : request<WebSocketLogins>('PUT',  `${loginServer().root}/rights/${encodeURIComponent(profile.protocol)}/${encodeURIComponent(profile.id)}`, profile),
+
+        /** Forget a rights profile no login and no group names. */
+        remove:   (protocol: string, id: string) =>
+                      request<WebSocketLogins>('DELETE', `${loginServer().root}/rights/${encodeURIComponent(protocol)}/${encodeURIComponent(id)}`)
 
     },
 

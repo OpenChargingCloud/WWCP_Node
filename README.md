@@ -887,6 +887,55 @@ OCPIServer = HostMessageServer(StationPort, ocpiProtocol,
   it may come in over that protocol.
 * GET of a server says `"hostedOn"` of a hosted one, and `"hosts"` of its host.
 
+### What a login may do once it is in
+
+Round 2b of Node-Connections-Concept.md: a login is held, beside the
+protocols it may come in over, to a **rights profile** per protocol - what it
+may ask of the node (`inbound`) and what the node sends to it (`outbound`),
+asked of every message:
+
+```csharp
+new MessageServerProtocol(..., Actions: OCPIActionPermissions.All,
+                               Presets: [ new RightsProfile("readOnly", "Read only", ConnectionUse.OCPI, [ "*:read" ], [ "*" ]) ]);
+
+var why = node.WhyMayNotHandle(connection, ConnectionUse.OCPI, "PutClientInfo", payload, MessageDirection.In);
+```
+
+* **An entry** of a profile is the name of an action as on the wire
+  (`"Reset"`), a permission as `resource:operation` with read, edit or run -
+  `*` for every resource, as the signer roles of signed messages write them,
+  `"*:read"` -, or `"*"` for everything.
+* **The catalogue** of a protocol (`Actions`, WWCP_Core's `ActionPermission`)
+  says what each action needs, by fields of its payload where it depends on
+  them (`Reset` with `type` `OnIdle` is not an immediate one). It is read as
+  the signature policy reads it: of the entries whose conditions all hold,
+  the one with the most. A permission entry allows an action where it holds
+  all its entry needs; what the catalogue refuses whoever asks only `"*"`
+  allows; an action it has no entry for is allowed by its name or `"*"`.
+* **The profiles are the node's**: what a protocol brings (`Presets`) is
+  written into the file of the logins once (`"rightsProfiles"`, beside
+  `"groups"`), then changed or removed there, on the page or by the API.
+  `"full"` - everything - every protocol has, and is not changed. A profile a
+  login or a group names is not removed.
+* **A login and its group** each have one per protocol (`"rights": { "OCPP":
+  "readOnly" }`), and both are asked. None named is `"full"`, as before; one
+  named that the node does not have allows nothing.
+* **Asked by the protocol**, which knows what a message is - OCPP in the gates
+  of its station port, OCPI in `OCPIMessaging.RequestGate` and `SendGate` -,
+  of the login of the connection the message goes over: the immediate hop,
+  which the door keeps with every connection it lets in (`WWCPNode.LoginKey`,
+  and the user of an SSH connection). A connection this node made has none,
+  and is the peer's to judge. A refusal is the protocol's - a SecurityError -
+  and a warning in the log, with the login, the protocol and the action.
+* **From the next message on**: a profile changed, or another given, holds for
+  what comes next, and nobody is let go of. A login whose protocol is taken
+  away is.
+* The routes, below those of the logins: `POST .../rights`, `PUT` and `DELETE
+  .../rights/{protocol}/{id}`, `PUT .../logins/{login}/rights` and
+  `.../protocols`, the same for `.../groups/{id}`; GET of the logins says the
+  protocols of the port and the profiles of each. The page of the logins has a
+  chooser per protocol for every login and every group, and the profiles.
+
 ### Stream servers
 
 A protocol that goes as a stream of bytes rather than as messages - Modbus,

@@ -120,7 +120,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                           $"{entry.URL}  {entry.Description.FirstText()}");
 
                 if (User_Id.TryParse(name) is User_Id login && server.Logins.TryGet(login, out var signsIn))
-                    lines.Add($"  signs in with {String.Join(", ", WaysIn(signsIn))}, in the group '{signsIn.GroupId}'{(signsIn.Enabled ? "" : ", switched off")}");
+                    lines.Add($"  signs in with {String.Join(", ", WaysIn(signsIn))}, in the group '{signsIn.GroupId}'{(signsIn.Enabled ? "" : ", switched off")}" +
+                              // What it may do once it is in, where it is not everything.
+                              (LoginRights.ProfileOf(signsIn.Rights, server.Use) is var profile && profile != RightsProfile.FullId
+                                   ? $", with the rights '{profile}'"
+                                   : "") +
+                              (signsIn.Protocols is not null
+                                   ? $", over {LoginProtocols.AsText(signsIn.Protocols)} only"
+                                   : ""));
 
                 else
                     lines.Add("  has no login: it cannot sign in.");

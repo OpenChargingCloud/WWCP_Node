@@ -12,7 +12,7 @@ import { asked, change, field, open, refused, said, settled, submit, until, type
 import { strict as assert }  from 'node:assert';
 import { describe, it }      from 'node:test';
 
-import type { Forwarding, ForwardingTarget, I18NString, LoginGroup, NodePeer, WebSocketLogin, WebSocketLogins } from '../api/webSocketLogins.ts';
+import type { Forwarding, ForwardingTarget, I18NString, LoginGroup, NodePeer, RightsProfile, WebSocketLogin, WebSocketLogins } from '../api/webSocketLogins.ts';
 
 const { webSocketLoginsPage: stationLoginsPage } = await import('./webSocketLogins.ts');
 
@@ -75,6 +75,22 @@ function controller({ method, path, body }: Asked): unknown {
 
     if (path === '/configuration/ocpp-server/logins' && method === 'GET')
         return held;
+
+    const rightsOf = /^\/configuration\/ocpp-server\/(logins|groups)\/([^/]+)\/(rights|protocols)$/.exec(path);
+
+    if (rightsOf && method === 'PUT') {
+        const said = body as { rights?: Record<string, string>; protocols?: string[] | null };
+        const what = rightsOf[3] === 'rights' ? { rights: said.rights } : { protocols: said.protocols ?? undefined };
+        held = rightsOf[1] === 'logins'
+                   ? { ...held, logins: held.logins.map(station => station.login === rightsOf[2] ? { ...station, ...what } : station) }
+                   : { ...held, groups: held.groups.map(group   => group.id      === rightsOf[2] ? { ...group,   ...what } : group) };
+        return held;
+    }
+
+    if (path === '/configuration/ocpp-server/rights' && method === 'POST') {
+        held = { ...held, rightsProfiles: [ ...(held.rightsProfiles ?? []), body as RightsProfile ] };
+        return held;
+    }
 
     if (path === '/configuration/ocpp-server/logins' && method === 'POST') {
         const added = body as { login: string; group: string; description?: I18NString };
@@ -144,6 +160,20 @@ async function opened(): Promise<HTMLElement> {
     refuseChanges = false;
     return open(stationLoginsPage, '/configuration/ocpp-server/logins', [ 'stations:read', 'stations:edit' ],
                 controller, root => root.querySelector('#station-form') !== null);
+}
+
+/** The logins of a port that hosts OCPP and OCPI, with the rights profiles of both. */
+async function openedWithRights(): Promise<HTMLElement> {
+    held = { file: 'stations.json', enabled: 2, maxLogins: 100, maxGroups: 8, minPasswordLength: 16, minSecretLength: 20,
+             defaultGroup: 'default', groups: [ aGroup('default', true) ],
+             logins: [ aStation('cs001'), aStation('cs002') ],
+             protocols: [ 'OCPP', 'OCPI' ], maxRightsProfiles: 100,
+             rightsProfiles: [ { id: 'full',     name: 'Full',      protocol: 'OCPP', inbound: [ '*' ],      outbound: [ '*' ], builtIn: true },
+                               { id: 'readOnly', name: 'Read only', protocol: 'OCPP', inbound: [ '*:read' ], outbound: [ '*:read' ] },
+                               { id: 'full',     name: 'Full',      protocol: 'OCPI', inbound: [ '*' ],      outbound: [ '*' ], builtIn: true } ] };
+    refuseChanges = false;
+    return open(stationLoginsPage, '/configuration/ocpp-server/logins', [ 'stations:read', 'stations:edit' ],
+                controller, root => root.querySelector('#rights') !== null);
 }
 
 /** The logins of a node whose charging stations are forwarded: with targets, one of them named by cs001. */
@@ -427,6 +457,58 @@ describe('the forwarding targets', () => {
 
         assert.deepEqual(asked.find(one => one.method === 'POST')?.body, { id: 'Site-2', peers: [ 'p-csms2', 'p-csms1' ] });
         assert.equal(root.querySelector('#target-form'), null, 'the form stayed open');
+
+    });
+
+    it('give a login a rights profile over one protocol, and take a protocol of the port away and back', async () => {
+
+        const root    = await openedWithRights();
+        const rights  = () => root.querySelector<HTMLSelectElement>('.login-rights[data-id="cs001"][data-protocol="OCPP"]')!;
+        const overOf  = () => root.querySelector<HTMLInputElement>('.login-protocol[data-id="cs001"][data-protocol="OCPI"]')!;
+
+        assert.equal(rights().value, 'full', 'a login that says nothing is not shown as full');
+
+        change(rights(), 'readOnly');
+        await until(() => held.logins[0]!.rights?.['OCPP'] === 'readOnly', 'the rights were not sent');
+
+        assert.deepEqual(asked.find(one => one.path.endsWith('/logins/cs001/rights'))?.body, { rights: { OCPP: 'readOnly' } });
+
+        change(overOf(), false);
+        await until(() => root.querySelector<HTMLSelectElement>('.login-rights[data-id="cs001"][data-protocol="OCPI"]')!.disabled,
+                    'the rights over a protocol it may not come in over may still be chosen');
+
+        assert.deepEqual(asked.filter(one => one.path.endsWith('/logins/cs001/protocols')).at(-1)?.body, { protocols: [ 'OCPP' ] });
+
+        change(overOf(), true);
+        await until(() => held.logins[0]!.protocols === undefined, 'the protocol given back was not sent');
+
+        assert.deepEqual(asked.filter(one => one.path.endsWith('/logins/cs001/protocols')).at(-1)?.body, { protocols: null },
+                         'every protocol of the port is not said as every one');
+
+    });
+
+    it('make a rights profile, and offer it to the logins of its protocol', async () => {
+
+        const root = await openedWithRights();
+
+        root.querySelector<HTMLButtonElement>('#profile-new')!.click();
+        await until(() => root.querySelector('#profile-form') !== null, 'the form did not open');
+
+        field(root, '#profile-form', 'id').value = 'support';
+        change(field<HTMLSelectElement>(root, '#profile-form', 'protocol'), 'OCPP');
+        field(root, '#profile-form', 'name').value = 'Support';
+        field<HTMLTextAreaElement>(root, '#profile-form', 'inbound').value  = '*:read, reset:run  Reset';
+        field<HTMLTextAreaElement>(root, '#profile-form', 'outbound').value = '';
+
+        submit(root, '#profile-form');
+        await until(() => root.querySelector('.profile-edit[data-id="OCPP/support"]') !== null, 'the profile made was not drawn');
+
+        assert.deepEqual(asked.find(one => one.method === 'POST')?.body,
+                         { id: 'support', name: 'Support', protocol: 'OCPP', inbound: [ '*:read', 'reset:run', 'Reset' ], outbound: [] });
+        assert.ok(root.querySelector('.login-rights[data-id="cs002"][data-protocol="OCPP"] option[value="support"]') !== null,
+                  'the profile made is not offered');
+        assert.equal(root.querySelector('.login-rights[data-id="cs002"][data-protocol="OCPI"] option[value="support"]'), null,
+                     'a profile of OCPP is offered over OCPI');
 
     });
 

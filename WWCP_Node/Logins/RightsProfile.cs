@@ -1,0 +1,425 @@
+/*
+ * Copyright (c) 2014-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of WWCP_Node <https://github.com/OpenChargingCloud/WWCP_Node>
+ *
+ * Licensed under the Affero GPL license, Version 3.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.gnu.org/licenses/agpl.html
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using System.Diagnostics.CodeAnalysis;
+
+using Newtonsoft.Json.Linq;
+
+using org.GraphDefined.Vanaheimr.Illias;
+
+using cloud.charging.open.protocols.WWCP.Node.Serving;
+using cloud.charging.open.protocols.WWCP.Node.Connections;
+
+#endregion
+
+namespace cloud.charging.open.protocols.WWCP.Node.Logins
+{
+
+    /// <summary>
+    /// What a login may do over a protocol, once it is in (round 2b of
+    /// Node-Connections-Concept.md, §3.4): what it may ask of this node
+    /// (<see cref="Inbound"/>) and what this node sends to it (<see cref="Outbound"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// An entry is the name of an action as it goes over the wire
+    /// ("GetVariables", "Reset"), a permission as the node's role model writes
+    /// it - "resource:operation", "*" for every resource, as the signer roles of
+    /// signed messages have them ("*:read", "reset:run") -, or "*" for
+    /// everything. A permission entry allows an action whose entry of the
+    /// protocol's catalogue (<see cref="MessageServerProtocol.Actions"/>) needs
+    /// it: all of what it needs.
+    /// </para>
+    /// <para>
+    /// A node's profiles are its own: what a protocol brings
+    /// (<see cref="MessageServerProtocol.Presets"/>) is written into the file of
+    /// the logins once, and changed or removed there as somebody sees fit.
+    /// "full" is always there, and is everything.
+    /// </para>
+    /// </remarks>
+    /// <param name="Id">What it is called in the file and in the logins that name it: "readOnly".</param>
+    /// <param name="Name">What it is called on screen: "Read only".</param>
+    /// <param name="Protocol">The protocol it is of.</param>
+    /// <param name="Inbound">What a login of it may ask of this node.</param>
+    /// <param name="Outbound">What this node sends to a login of it.</param>
+    /// <param name="Description">What it is for.</param>
+    public sealed record RightsProfile(String                 Id,
+                                       String                 Name,
+                                       ConnectionUse          Protocol,
+                                       IReadOnlyList<String>  Inbound,
+                                       IReadOnlyList<String>  Outbound,
+                                       I18NString?            Description   = null)
+    {
+
+        #region Data
+
+        /// <summary>
+        /// The profile every protocol has, and that can not be changed: everything.
+        /// </summary>
+        public const String  FullId             = "full";
+
+        /// <summary>
+        /// Everything, as an entry.
+        /// </summary>
+        public const String  Everything         = "*";
+
+        /// <summary>
+        /// The longest an identification may be.
+        /// </summary>
+        public const Int32   MaxIdLength        = 32;
+
+        /// <summary>
+        /// The longest a name may be.
+        /// </summary>
+        public const Int32   MaxNameLength      = 60;
+
+        /// <summary>
+        /// How many entries a direction may have.
+        /// </summary>
+        public const Int32   MaxEntries         = 500;
+
+        /// <summary>
+        /// How many profiles may be listed, of all protocols together.
+        /// </summary>
+        public const Int32   MaxProfiles        = 100;
+
+        #endregion
+
+        #region (static) Full(Protocol)
+
+        /// <summary>
+        /// Everything, over the given protocol.
+        /// </summary>
+        public static RightsProfile Full(ConnectionUse Protocol)
+
+            => new (FullId,
+                    "Full",
+                    Protocol,
+                    [ Everything ],
+                    [ Everything ]);
+
+        #endregion
+
+        #region IsFull
+
+        /// <summary>
+        /// Whether it is the profile of everything.
+        /// </summary>
+        public Boolean IsFull
+            => Id == FullId;
+
+        #endregion
+
+
+        #region (static) TryCreate(Id, Name, Protocol, Inbound, Outbound, Description, out Profile, out Error)
+
+        /// <summary>
+        /// A profile, with everything about it checked.
+        /// </summary>
+        public static Boolean TryCreate(String?                                  Id,
+                                        String?                                  Name,
+                                        ConnectionUse                            Protocol,
+                                        IEnumerable<String?>?                    Inbound,
+                                        IEnumerable<String?>?                    Outbound,
+                                        I18NString?                              Description,
+                                        [NotNullWhen(true)]  out RightsProfile?  Profile,
+                                        [NotNullWhen(false)] out String?         Error)
+        {
+
+            Profile  = null;
+            Error    = null;
+
+            var id = Id?.Trim() ?? "";
+
+            if (!IsId(id))
+            {
+                Error = $"'{Id}' can be no rights profile: a letter, then letters, digits, '-' or '_', at most {MaxIdLength} characters.";
+                return false;
+            }
+
+            if (id == FullId)
+            {
+                Error = $"'{FullId}' is the rights profile of everything, which every protocol has, and is not changed.";
+                return false;
+            }
+
+            var name = Name?.Trim();
+
+            if (String.IsNullOrEmpty(name))
+                name = id;
+
+            if (name.Length > MaxNameLength)
+            {
+                Error = $"The name of the rights profile '{id}' is longer than {MaxNameLength} characters.";
+                return false;
+            }
+
+            if (!TryEntries(Inbound,  $"the rights profile '{id}'", "inbound",  out var inbound,  out Error) ||
+                !TryEntries(Outbound, $"the rights profile '{id}'", "outbound", out var outbound, out Error))
+            {
+                return false;
+            }
+
+            Profile = new RightsProfile(
+                          id,
+                          name,
+                          Protocol,
+                          inbound,
+                          outbound,
+                          Description.IsNotNullOrEmpty() ? Description : null
+                      );
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region (static) IsId(Text) / IsEntry(Text)
+
+        /// <summary>
+        /// Whether the text can be the identification of a profile.
+        /// </summary>
+        public static Boolean IsId(String? Text)
+
+            => Text is { Length: > 0 and <= MaxIdLength } &&
+               Char.IsAsciiLetter(Text[0]) &&
+               Text.All(character => Char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
+
+        /// <summary>
+        /// Whether the text can be an entry of a profile: "*", a permission as
+        /// "resource:operation", or the name of an action.
+        /// </summary>
+        public static Boolean IsEntry(String? Text)
+
+            => Text == Everything ||
+               SignerPermissions.IsPermission(Text) ||
+               (Text is { Length: > 0 and <= 100 } &&
+                Char.IsAsciiLetter(Text[0]) &&
+                Text.All(character => Char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.'));
+
+        #endregion
+
+        #region (private static) TryEntries(Entries, Whose, Direction, out List, out Error)
+
+        private static Boolean TryEntries(IEnumerable<String?>?                            Entries,
+                                          String                                           Whose,
+                                          String                                           Direction,
+                                          [NotNullWhen(true)]  out IReadOnlyList<String>?  List,
+                                          [NotNullWhen(false)] out String?                 Error)
+        {
+
+            var list = new List<String>();
+
+            foreach (var entry in Entries ?? [])
+            {
+
+                var text = entry?.Trim();
+
+                if (!IsEntry(text))
+                {
+                    List   = null;
+                    Error  = $"'{entry}' of {Whose} ({Direction}) is neither \"*\", nor a permission as \"resource:operation\" with read, edit or run, nor the name of an action.";
+                    return false;
+                }
+
+                if (!list.Contains(text!, StringComparer.Ordinal))
+                    list.Add(text!);
+
+            }
+
+            if (list.Count > MaxEntries)
+            {
+                List   = null;
+                Error  = $"{Whose} has {list.Count} {Direction} entries, and may have at most {MaxEntries}.";
+                return false;
+            }
+
+            List   = list;
+            Error  = null;
+            return true;
+
+        }
+
+        #endregion
+
+
+        #region WhyNot(Catalogue, Action, Payload, Direction)
+
+        /// <summary>
+        /// Why a login of this profile may not do the given action in the given
+        /// direction - or null where it may.
+        /// </summary>
+        /// <remarks>
+        /// The catalogue is read as the signature policy reads it: of the entries
+        /// of the action whose conditions all hold for the payload, the one with
+        /// the most conditions; the first of them where several have as many.
+        /// "*" allows everything, even what the catalogue refuses whoever asks;
+        /// any other profile refuses that. The name of the action allows it;
+        /// permissions allow it where they hold everything its entry needs. An
+        /// action the catalogue has no entry for is allowed by its name or by
+        /// "*" alone.
+        /// </remarks>
+        /// <param name="Catalogue">The actions of the protocol and what each needs; null where it says none.</param>
+        /// <param name="Action">The action, as on the wire.</param>
+        /// <param name="Payload">What it carries, where it is JSON; null otherwise - then only entries without conditions are matched.</param>
+        /// <param name="Direction">Asked of this node, or sent by it.</param>
+        public String? WhyNot(IReadOnlyList<ActionPermission>?  Catalogue,
+                              String                            Action,
+                              JObject?                          Payload,
+                              MessageDirection                  Direction)
+        {
+
+            var entries = Direction == MessageDirection.In ? Inbound : Outbound;
+
+            if (entries.Contains(Everything, StringComparer.Ordinal))
+                return null;
+
+            var needs = Catalogue?.Where (permission => permission.Action == Action &&
+                                                        permission.Where.All(condition => condition.Matches(Payload))).
+                                   MaxBy (permission => permission.Where.Count);
+
+            if (needs?.RefusedBecause is String refused)
+                return refused;
+
+            if (entries.Contains(Action, StringComparer.Ordinal))
+                return null;
+
+            if (needs is null)
+                return $"its rights profile '{Id}' names neither {Action} nor everything{(Direction == MessageDirection.In ? " it may ask" : " it is sent")}, and nothing says what {Action} needs";
+
+            var needed  = needs.Permissions.Concat(needs.AdditionalPermissions?.Invoke() ?? []).ToArray();
+            var lacking = needed.Where(permission => !entries.Any(entry => SignerPermissions.IsPermission(entry) &&
+                                                                           SignerPermissions.Covers(entry, permission))).
+                                 ToArray();
+
+            return lacking.Length == 0
+                       ? null
+                       : $"its rights profile '{Id}' does not hold {String.Join(" and ", lacking)}, which {Action} needs";
+
+        }
+
+        #endregion
+
+
+        #region (static) TryParse(JSON, out Profile, out Error)
+
+        /// <summary>
+        /// A profile, as the file and the API say it.
+        /// </summary>
+        public static Boolean TryParse(JObject                                  JSON,
+                                       [NotNullWhen(true)]  out RightsProfile?  Profile,
+                                       [NotNullWhen(false)] out String?         Error)
+        {
+
+            Profile = null;
+
+            if (!LoginProtocols.TryCreate([ JSON.Value<String>("protocol") ], out var protocols, out Error) ||
+                protocols.Count != 1)
+            {
+                Error = $"the rights profile '{JSON.Value<String>("id")}' needs a 'protocol': {String.Join(", ", LoginProtocols.Names)}.";
+                return false;
+            }
+
+            if (!TryList(JSON, "inbound",  out var inbound,  out Error) ||
+                !TryList(JSON, "outbound", out var outbound, out Error))
+            {
+                return false;
+            }
+
+            return TryCreate(
+                       JSON.Value<String>("id"),
+                       JSON.Value<String>("name"),
+                       protocols.First(),
+                       inbound,
+                       outbound,
+                       JSON["description"] is JObject descriptionJSON &&
+                       I18NString.TryParse(descriptionJSON, out I18NString? description, out _)
+                           ? description
+                           : null,
+                       out Profile,
+                       out Error
+                   );
+
+        }
+
+        private static Boolean TryList(JObject                                   JSON,
+                                       String                                    Key,
+                                       out IReadOnlyList<String?>                List,
+                                       [NotNullWhen(false)] out String?          Error)
+        {
+
+            List   = [];
+            Error  = null;
+
+            if (JSON[Key] is not JToken said || said.Type == JTokenType.Null)
+                return true;
+
+            if (said is not JArray array || array.Any(token => token.Type != JTokenType.String))
+            {
+                Error = $"'{Key}' of the rights profile '{JSON.Value<String>("id")}' must be a list of texts.";
+                return false;
+            }
+
+            List = [.. array.Select(token => token.Value<String>())];
+            return true;
+
+        }
+
+        #endregion
+
+        #region ToJSON()
+
+        /// <summary>
+        /// The profile, for the file and for the API alike.
+        /// </summary>
+        public JObject ToJSON()
+        {
+
+            var json = new JObject(
+                           new JProperty("id",        Id),
+                           new JProperty("name",      Name),
+                           new JProperty("protocol",  Protocol.ToString()),
+                           new JProperty("inbound",   new JArray(Inbound)),
+                           new JProperty("outbound",  new JArray(Outbound))
+                       );
+
+            if (IsFull)
+                json.Add("builtIn", true);
+
+            if (Description.IsNotNullOrEmpty())
+                json.Add("description", Description.ToJSON());
+
+            return json;
+
+        }
+
+        #endregion
+
+        #region (override) ToString()
+
+        public override String ToString()
+
+            => $"{Protocol}/{Id}: asks {(Inbound.Count == 0 ? "nothing" : String.Join(", ", Inbound))}; is sent {(Outbound.Count == 0 ? "nothing" : String.Join(", ", Outbound))}";
+
+        #endregion
+
+    }
+
+}
