@@ -380,6 +380,89 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region WhatAKindNeedsBeyondEveryNodeIsGrantedAndSaidWhy()
+
+        /// <summary>
+        /// What a kind of node says it needs beyond every node - a vehicle
+        /// speaking Ethernet over AF_PACKET with CAP_NET_RAW - is granted in its
+        /// unit, beside a port below 1024, with the reason above it; every other
+        /// node's unit stays as it was.
+        /// </summary>
+        [Test]
+        public void WhatAKindNeedsBeyondEveryNodeIsGrantedAndSaidWhy()
+        {
+
+            var vehicle  = new NodeUsage("TestVehicleCLI", NodeKind.Default, IPPort.Parse(2593), "libs/x",
+                                         ServiceNeeds: new ServiceNeeds(
+                                                           "SLAC and the 10BASE-T1S bus are Ethernet frames of their own, sent and received over AF_PACKET with CAP_NET_RAW.",
+                                                           AddressFamilies: [ "AF_PACKET" ],
+                                                           Capabilities:    [ "CAP_NET_RAW" ]
+                                                       ));
+
+            var unit     = SystemdUnit.Of(vehicle, NodeArguments.Parse([ "--port", "443" ]), Program: "/opt/x/X");
+            var plain    = SystemdUnit.Of(vehicle, NodeArguments.Parse([ ]),                  Program: "/opt/x/X");
+
+            Assert.Multiple(() => {
+
+                Assert.That(unit,   Does.Contain("\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET\n"));
+                Assert.That(unit,   Does.Contain("\nAmbientCapabilities=CAP_NET_BIND_SERVICE CAP_NET_RAW\n"));
+                Assert.That(unit,   Does.Contain("\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_NET_RAW\n"));
+                Assert.That(unit,   Does.Contain("\n# SLAC and the 10BASE-T1S bus are Ethernet frames of their own, sent and\n# received over AF_PACKET with CAP_NET_RAW.\n"),
+                                    "why, wrapped at 80 columns");
+
+                Assert.That(plain,  Does.Contain("\nAmbientCapabilities=CAP_NET_RAW\n"),   "without a port below 1024 the kind's need alone");
+                Assert.That(plain,  Does.Contain("\nCapabilityBoundingSet=CAP_NET_RAW\n"));
+
+                foreach (var line in unit.Split('\n').Where(line => line.Contains("SLAC") || line.Contains("received over")))
+                    Assert.That(line.Length, Is.LessThanOrEqualTo(80), line);
+
+                var everyNode = SystemdUnit.Of(Usage, NodeArguments.Parse([ ]), Program: "/opt/x/X");
+
+                Assert.That(everyNode, Does.Contain("\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\n"));
+                Assert.That(everyNode, Does.Contain("\nCapabilityBoundingSet=\n"));
+                Assert.That(everyNode, Does.Not.Contain("AF_PACKET"));
+
+            });
+
+        }
+
+        #endregion
+
+        #region ANeedIsWrittenAsSystemdReadsItOrRefused()
+
+        /// <summary>
+        /// An address family or a capability systemd would not read - a typing
+        /// error, a word in lower case, a space - is refused when the program is
+        /// written, and so is a need without a reason.
+        /// </summary>
+        [TestCase("af_packet",   null)]
+        [TestCase("AF_",         null)]
+        [TestCase("PACKET",      null)]
+        [TestCase(null,          "CAP_NET RAW")]
+        [TestCase(null,          "NET_RAW")]
+        [TestCase(null,          "CAP_net_raw")]
+        public void ANeedIsWrittenAsSystemdReadsItOrRefused(String? AddressFamily, String? Capability)
+        {
+
+            Assert.Multiple(() => {
+
+                Assert.That(() => new ServiceNeeds("because",
+                                                   AddressFamilies: AddressFamily is null ? null : [ AddressFamily ],
+                                                   Capabilities:    Capability    is null ? null : [ Capability ]),
+                            Throws.ArgumentException);
+
+                Assert.That(() => new ServiceNeeds(" ", AddressFamilies: [ "AF_PACKET" ]),
+                            Throws.ArgumentException, "no reason");
+
+                Assert.That(new ServiceNeeds("because", [ "AF_PACKET", "AF_PACKET" ], [ "CAP_NET_RAW" ]).AddressFamilies,
+                            Is.EqualTo(new[] { "AF_PACKET" }), "once");
+
+            });
+
+        }
+
+        #endregion
+
         #region AWordOfExecStartIsQuotedAsSystemdReadsIt()
 
         /// <summary>

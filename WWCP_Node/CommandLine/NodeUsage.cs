@@ -25,6 +25,7 @@ using cloud.charging.open.protocols.WWCP.Node.Logging;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
 
 #endregion
 
@@ -105,6 +106,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         public IReadOnlyList<CertificateKind> CertificateKinds
             => certificateKinds;
 
+        /// <summary>
+        /// What this kind of node needs of the machine beyond what every node
+        /// gets in the unit --systemd-unit writes, or null - see <see cref="ServiceNeeds"/>.
+        /// </summary>
+        public ServiceNeeds?  ServiceNeeds         { get; }
+
         #endregion
 
         #region Constructor(s)
@@ -122,6 +129,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// <param name="AfterTheWebInterface">The kind's own lines after the web interface's switches - its other listeners - ending with an empty one.</param>
         /// <param name="BeforeTheLog">The kind's own lines before the log's switches - its own sections - ending with an empty one.</param>
         /// <param name="CertificatesSays">What the kind says of its certificate store beside what every node says, after the kinds it keeps: "clientRoot and tlsIdentity are kept, and used by nothing here yet."</param>
+        /// <param name="ServiceNeeds">What this kind of node needs of the machine beyond what every node gets in its systemd unit: an address family, a capability.</param>
         public NodeUsage(String                         Program,
                          NodeKind                       Kind,
                          IPPort                         DefaultPort,
@@ -131,7 +139,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                          IEnumerable<String>?           Synopsis               = null,
                          IEnumerable<String>?           AfterTheWebInterface   = null,
                          IEnumerable<String>?           BeforeTheLog           = null,
-                         String?                        CertificatesSays       = null)
+                         String?                        CertificatesSays       = null,
+                         ServiceNeeds?                  ServiceNeeds           = null)
         {
 
             this.Program               = Program;
@@ -140,6 +149,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             this.FrontendSources       = FrontendSources;
             this.ConfigurationSays     = ConfigurationSays ?? DefaultConfigurationSays(Kind);
             this.CertificatesSays      = CertificatesSays;
+            this.ServiceNeeds          = ServiceNeeds;
             this.certificateKinds      = (CertificateKinds ?? CertificateKindExtensions.All).ToArray();
             this.synopsis              = Synopsis?.            ToArray() ?? [];
             this.afterTheWebInterface  = AfterTheWebInterface?.ToArray() ?? [];

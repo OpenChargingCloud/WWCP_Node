@@ -1531,6 +1531,18 @@ Paths on its command line are paths on the machine the unit is for, and are
 not looked at when it is written; a word of it with a space, `%` or `$` is
 quoted as systemd reads it back.
 
+A kind of node that needs more of the machine than every node says so in its
+`NodeUsage` (`ServiceNeeds`): the address families beside `AF_INET`,
+`AF_INET6`, `AF_UNIX` and `AF_NETLINK`, the capabilities beside
+`CAP_NET_BIND_SERVICE`, and why - which the unit writes as a comment above
+`RestrictAddressFamilies=` and grants in `AmbientCapabilities=` and
+`CapabilityBoundingSet=`, and nothing more. The vehicle of EVCLI is one: SLAC,
+EtherType 0x88E1, and the 10BASE-T1S bus of a megawatt coupler are Ethernet
+frames of their own, sent and received over `AF_PACKET` with `CAP_NET_RAW`,
+which the unit of every other node refuses. A name systemd would not read -
+`af_packet`, `NET_RAW` - is refused when the program is written, not when
+the unit is loaded.
+
 
 ## Files over SFTP
 

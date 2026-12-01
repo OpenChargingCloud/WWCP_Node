@@ -52,7 +52,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
     /// LogsDirectory= - see <see cref="NodeProgram.RepositoryRoot(String, SystemdEnvironment)"/>.
     /// Everything else is read-only to it (ProtectSystem=strict), it runs as
     /// a user of its own made for it (DynamicUser=), and holds no capability
-    /// but the one to bind a port below 1024, where one of its ports is.
+    /// but the one to bind a port below 1024, where one of its ports is - and
+    /// what its kind says it needs beyond every node, an address family or a
+    /// capability, with the reason above them: see <see cref="ServiceNeeds"/>.
     /// </para>
     /// </remarks>
     public static class SystemdUnit
@@ -179,15 +181,35 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line("LockPersonality=yes");
             Line("# AF_UNIX for the notification socket and the journal, AF_NETLINK for .NET");
             Line("# asking the kernel about network interfaces.");
-            Line("RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK");
+
+            var needs         = Usage.ServiceNeeds;
+            var families      = (IEnumerable<String>) [ "AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK" ];
+            var capabilities  = new List<String>();
+
+            if (needs is not null)
+            {
+                foreach (var line in Comment(needs.Why))
+                    Line(line);
+                families = families.Concat(needs.AddressFamilies).Distinct(StringComparer.Ordinal);
+            }
+
+            Line($"RestrictAddressFamilies={String.Join(" ", families)}");
 
             if (privileged.Length > 0)
             {
                 Line(privileged.Length == 1
                          ? $"# Port {privileged[0]} is below 1024."
                          : $"# Ports {String.Join(" and ", privileged)} are below 1024.");
-                Line("AmbientCapabilities=CAP_NET_BIND_SERVICE");
-                Line("CapabilityBoundingSet=CAP_NET_BIND_SERVICE");
+                capabilities.Add("CAP_NET_BIND_SERVICE");
+            }
+
+            if (needs is not null)
+                capabilities.AddRange(needs.Capabilities.Where(capability => !capabilities.Contains(capability)));
+
+            if (capabilities.Count > 0)
+            {
+                Line($"AmbientCapabilities={String.Join(" ", capabilities)}");
+                Line($"CapabilityBoundingSet={String.Join(" ", capabilities)}");
             }
             else
                 Line("CapabilityBoundingSet=");
@@ -197,6 +219,36 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line("WantedBy=multi-user.target");
 
             return unit.ToString();
+
+        }
+
+        #endregion
+
+        #region (private static) Comment(Text)
+
+        /// <summary>
+        /// A text as comment lines of the unit, wrapped at 80 columns.
+        /// </summary>
+        private static IEnumerable<String> Comment(String Text)
+        {
+
+            var line = "#";
+
+            foreach (var word in Text.Split((Char[]) [ ' ', '\r', '\n', '\t' ], StringSplitOptions.RemoveEmptyEntries))
+            {
+
+                if (line.Length > 1 && line.Length + 1 + word.Length > 80)
+                {
+                    yield return line;
+                    line = "#";
+                }
+
+                line += " " + word;
+
+            }
+
+            if (line.Length > 1)
+                yield return line;
 
         }
 
