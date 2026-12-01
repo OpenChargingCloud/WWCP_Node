@@ -1685,10 +1685,17 @@ Each socket handed over is taken by the listener of the node on the same port:
 the web interface, the redirect, SSH and every message and stream server - so
 a port of the configuration file, the `webSocketServer` of a message server
 say, goes into the `.socket` unit as one more `ListenStream=`. A socket no
-listener takes, or that is no TCP socket, is said as a warning in the journal.
-A listener a kind of node opens itself in `OnListening()` takes its socket
-with `HandedOverSocketFor(Port, What)`. The sockets are the unit's: a listener
-that stops leaves them open, and one started again accepts on them again.
+listener takes, or that is no TCP or UDP socket on an IP address, is said as
+a warning in the journal. A listener a kind of node opens itself in
+`OnListening()` takes its socket with `HandedOverSocketFor(Port, What)`.
+
+A listener on more than one socket of one port takes them all with
+`HandedOverSocketsFor(Port, SocketType, What)`. A name server, for example,
+answers on 53 over UDP (`ListenDatagram=`) and TCP (`ListenStream=`), on
+IPv4 and IPv6. The kind adds those lines to what `--systemd-socket` writes
+with `Refused(..., MoreListens: [ "ListenDatagram=53", "ListenStream=53" ])`.
+The sockets are the unit's: a listener that stops leaves them open, and one
+started again accepts on them again.
 
 
 ## Files over SFTP

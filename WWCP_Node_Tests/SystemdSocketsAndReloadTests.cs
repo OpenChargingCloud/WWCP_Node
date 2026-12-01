@@ -145,42 +145,102 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         /// <summary>
         /// A socket handed over is the one for the listener on its port, every
-        /// time it is asked for; what is no TCP socket on an IP address is said
-        /// as a problem; and what nobody asked for is left over.
+        /// time it is asked for; what is no TCP or UDP socket on an IP address
+        /// is said as a problem; and what nobody asked for is left over.
         /// </summary>
         [Test]
         public void ASocketIsTakenByItsPort()
         {
 
+            var path            = Path.Combine(Path.GetTempPath(), $"fifo-{Guid.NewGuid():N}.sock");
+
             using var web       = ListeningSocket();
             using var ssh       = ListeningSocket();
-            using var datagram  = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            using var datagram  = new Socket(AddressFamily.InterNetwork, SocketType.Dgram,   ProtocolType.Udp);
+            using var unix      = new Socket(AddressFamily.Unix,         SocketType.Stream,  ProtocolType.Unspecified);
 
             datagram.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
+            unix.    Bind(new UnixDomainSocketEndPoint(path));
 
-            var systemd  = SystemdEnvironment.Of(new Dictionary<String, String> {
-                               ["LISTEN_PID"]      = "4711",
-                               ["LISTEN_FDS"]      = "3",
-                               ["LISTEN_FDNAMES"]  = "web:ssh:time"
-                           });
+            try
+            {
 
-            var sockets  = SystemdSockets.Of(systemd, descriptor => descriptor switch {
-                                                                        3 => web,
-                                                                        4 => ssh,
-                                                                        _ => datagram
-                                                                    });
+                var systemd  = SystemdEnvironment.Of(new Dictionary<String, String> {
+                                   ["LISTEN_PID"]      = "4711",
+                                   ["LISTEN_FDS"]      = "4",
+                                   ["LISTEN_FDNAMES"]  = "web:ssh:dns:control"
+                               });
+
+                var sockets  = SystemdSockets.Of(systemd, descriptor => descriptor switch {
+                                                                            3 => web,
+                                                                            4 => ssh,
+                                                                            5 => datagram,
+                                                                            _ => unix
+                                                                        });
+
+                Assert.Multiple(() => {
+
+                    Assert.That(sockets.All.Select(socket => socket.Name),  Is.EqualTo(new[] { "web", "ssh", "dns" }));
+                    Assert.That(sockets.Problems,                           Has.Count.EqualTo(1));
+                    Assert.That(sockets.Problems[0],                        Does.Contain("'control'").And.Contain("no TCP or UDP socket"));
+
+                    Assert.That(sockets.For(PortOf(web))?.Socket,           Is.SameAs(web));
+                    Assert.That(sockets.For(PortOf(web))?.Socket,           Is.SameAs(web), "the same socket again, for a listener started again");
+                    Assert.That(sockets.For(IPPort.Parse(1)),               Is.Null);
+
+                    // A UDP socket is no socket to accept on, and For() is for those.
+                    Assert.That(sockets.For(PortOf(datagram)),              Is.Null);
+
+                    Assert.That(sockets.Untaken.Select(socket => socket.Name), Is.EqualTo(new[] { "ssh", "dns" }));
+
+                });
+
+            }
+            finally
+            {
+                File.Delete(path);
+            }
+
+        }
+
+        #endregion
+
+        #region EverySocketOfAPortAndATypeIsTakenTogether()
+
+        /// <summary>
+        /// A name server answers UDP and TCP on one port, and on each family
+        /// where the .socket unit binds them on sockets of their own: AllFor
+        /// gives every socket of the port and the type asked for, and none of
+        /// the other type.
+        /// </summary>
+        [Test]
+        public void EverySocketOfAPortAndATypeIsTakenTogether()
+        {
+
+            using var udp4  = new Socket(AddressFamily.InterNetwork,   SocketType.Dgram,  ProtocolType.Udp);
+            udp4.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
+
+            var port        = (UInt16) ((IPEndPoint) udp4.LocalEndPoint!).Port;
+
+            using var udp6  = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram,  ProtocolType.Udp);
+            using var tcp4  = new Socket(AddressFamily.InterNetwork,   SocketType.Stream, ProtocolType.Tcp);
+
+            udp6.Bind(new IPEndPoint(System.Net.IPAddress.IPv6Loopback, port));
+            tcp4.Bind(new IPEndPoint(System.Net.IPAddress.Loopback,     port));
+            tcp4.Listen(1);
+
+            var sockets     = new SystemdSockets([ new HandedOverSocket("dns", udp4),
+                                                   new HandedOverSocket("dns", udp6),
+                                                   new HandedOverSocket("dns", tcp4) ]);
 
             Assert.Multiple(() => {
 
-                Assert.That(sockets.All.Select(socket => socket.Name),  Is.EqualTo(new[] { "web", "ssh" }));
-                Assert.That(sockets.Problems,                           Has.Count.EqualTo(1));
-                Assert.That(sockets.Problems[0],                        Does.Contain("'time'").And.Contain("no TCP socket"));
+                Assert.That(sockets.AllFor(IPPort.Parse(port), SocketType.Dgram). Select(socket => socket.Socket), Is.EqualTo(new[] { udp4, udp6 }));
+                Assert.That(sockets.AllFor(IPPort.Parse(port), SocketType.Stream).Select(socket => socket.Socket), Is.EqualTo(new[] { tcp4 }));
+                Assert.That(sockets.AllFor(IPPort.Parse(1),    SocketType.Dgram),                                  Is.Empty);
 
-                Assert.That(sockets.For(PortOf(web))?.Socket,           Is.SameAs(web));
-                Assert.That(sockets.For(PortOf(web))?.Socket,           Is.SameAs(web), "the same socket again, for a listener started again");
-                Assert.That(sockets.For(IPPort.Parse(1)),               Is.Null);
-
-                Assert.That(sockets.Untaken.Select(socket => socket.Name), Is.EqualTo(new[] { "ssh" }));
+                Assert.That(sockets.Untaken,                                                                       Is.Empty);
+                Assert.That(sockets.All[0].ToString(),                                                             Does.StartWith("UDP "));
 
             });
 
@@ -218,11 +278,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 Assert.Multiple(() => {
 
-                    Assert.That(said, Has.Some.Matches<LogEntry>(entry => entry.Level == LogLevel.Notice &&
+                    Assert.That(said, Has.Some.Matches<LogEntry>(entry => entry!.Level == LogLevel.Notice &&
                                                                           entry.Message.StartsWith("The web interface accepts on the socket systemd handed over") &&
                                                                           entry.Message.Contains("'web'")));
 
-                    Assert.That(said, Has.Some.Matches<LogEntry>(entry => entry.Level == LogLevel.Warning &&
+                    Assert.That(said, Has.Some.Matches<LogEntry>(entry => entry!.Level == LogLevel.Warning &&
                                                                           entry.Message.Contains("'other'") &&
                                                                           entry.Message.Contains($"no listener of this {node.NodeNoun} is on port {PortOf(other)}")));
 
@@ -268,7 +328,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 Assert.That(node.Log.Recent(100).Select(entry => entry.Message), Has.Some.EqualTo("Reloaded."));
                 Assert.That(node.Log.Recent(100).Where(entry => entry.Tags.Contains("systemd")),
-                            Has.None.Matches<LogEntry>(entry => entry.Level >= LogLevel.Warning));
+                            Has.None.Matches<LogEntry>(entry => entry!.Level >= LogLevel.Warning));
 
             });
 
@@ -365,6 +425,28 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var unit = SystemdUnit.SocketOf(Usage, NodeArguments.Parse([ "--any", "--https", "--port", "443", "--redirect-port", "80", "--no-ssh" ]));
 
             Assert.That(unit, Does.Contain("\n[Socket]\nListenStream=443\nListenStream=80\nBindIPv6Only=both\n"));
+
+        }
+
+        #endregion
+
+        #region TheSocketsOfAKindGoIntoTheSocketUnitAsWell()
+
+        /// <summary>
+        /// What a kind of node listens on beside every node's ports - a name
+        /// server's 53, UDP and TCP - goes into the .socket unit as the kind
+        /// says it, each line once.
+        /// </summary>
+        [Test]
+        public void TheSocketsOfAKindGoIntoTheSocketUnitAsWell()
+        {
+
+            var output    = new StringWriter();
+            var arguments = NodeArguments.Parse([ "--systemd-socket", "--no-ssh" ]);
+
+            Assert.That(arguments.Refused(Usage, Out: output, MoreListens: [ "ListenDatagram=53", "ListenStream=53", "ListenDatagram=53" ]), Is.Zero);
+
+            Assert.That(output.ToString(), Does.Contain($"\n[Socket]\nListenStream=127.0.0.1:{Usage.DefaultPort}\nListenDatagram=53\nListenStream=53\n\n"));
 
         }
 

@@ -47,7 +47,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
         /// Where the socket is bound to, and what it is called: "127.0.0.1:2360 ('pkicli.socket')".
         /// </summary>
         public override String ToString()
-            => $"{Socket.LocalEndPoint} ('{Name}')";
+            => Socket.SocketType == SocketType.Dgram
+                   ? $"UDP {Socket.LocalEndPoint} ('{Name}')"
+                   : $"{Socket.LocalEndPoint} ('{Name}')";
 
     }
 
@@ -197,10 +199,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
 
                     var socket = Open(descriptor);
 
-                    if (socket.SocketType     != SocketType.Stream ||
+                    // A datagram socket as well: what a name server answers
+                    // UDP on, ListenDatagram=, taken with AllFor().
+                    if (socket.SocketType     is not (SocketType.Stream or SocketType.Dgram) ||
                         socket.LocalEndPoint  is not IPEndPoint)
                     {
-                        problems.Add($"The descriptor {descriptor} ('{name}') systemd handed over is no TCP socket on an IP address: ListenStream= with a port, rather than ListenDatagram=, ListenFIFO= or a path, is what a listener of the node takes.");
+                        problems.Add($"The descriptor {descriptor} ('{name}') systemd handed over is no TCP or UDP socket on an IP address: ListenStream= or ListenDatagram= with a port, rather than ListenFIFO= or a path, is what a listener of the node takes.");
                         continue;
                     }
 
@@ -232,12 +236,47 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             lock (padlock)
             {
 
-                var socket = sockets.FirstOrDefault(handedOver => handedOver.Port == Port);
+                // A TCP socket: what every listener of a node accepts on.
+                var socket = sockets.FirstOrDefault(handedOver => handedOver.Port == Port &&
+                                                                  handedOver.Socket.SocketType == SocketType.Stream);
 
                 if (socket is not null)
                     taken.Add(socket.Socket);
 
                 return socket;
+
+            }
+        }
+
+        #endregion
+
+        #region AllFor(Port, SocketType)
+
+        /// <summary>
+        /// Every socket of the given type handed over for the given port - none,
+        /// one, or one for each address family where the .socket unit binds
+        /// both on a socket of its own; the same every time it is asked for.
+        /// </summary>
+        /// <remarks>
+        /// For a listener that answers on several sockets of one port, as a name
+        /// server answers DNS over UDP and over TCP on 53, and on IPv4 and IPv6.
+        /// </remarks>
+        /// <param name="Port">The port of the listener.</param>
+        /// <param name="SocketType">Stream for TCP, Dgram for UDP.</param>
+        public IReadOnlyList<HandedOverSocket> AllFor(IPPort      Port,
+                                                      SocketType  SocketType)
+        {
+            lock (padlock)
+            {
+
+                var all = sockets.Where(handedOver => handedOver.Port == Port &&
+                                                      handedOver.Socket.SocketType == SocketType).
+                                  ToArray();
+
+                foreach (var handedOver in all)
+                    taken.Add(handedOver.Socket);
+
+                return all;
 
             }
         }

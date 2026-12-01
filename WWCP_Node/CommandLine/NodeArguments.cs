@@ -666,11 +666,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// <param name="Error">Where the problem goes; the console's error stream by default.</param>
         /// <param name="MorePorts">The ports of the node's own switches, for the unit --systemd-unit writes: a download server's --download-port.</param>
         /// <param name="MoreDirectories">The directories of the node's own switches it writes into, for the unit --systemd-unit writes: a log server's --uploads.</param>
+        /// <param name="MoreListens">The sockets of the node's own switches, for the .socket unit --systemd-socket writes, as its lines: a name server's "ListenDatagram=53".</param>
         public Int32? Refused(NodeUsage               Usage,
                               TextWriter?             Out              = null,
                               TextWriter?             Error            = null,
                               IEnumerable<IPPort?>?   MorePorts        = null,
-                              IEnumerable<String?>?   MoreDirectories  = null)
+                              IEnumerable<String?>?   MoreDirectories  = null,
+                              IEnumerable<String>?    MoreListens      = null)
         {
 
             if (WantsHelp)
@@ -700,7 +702,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
             if (WantsSystemdSocket)
             {
-                (Out ?? Console.Out).Write(SystemdUnit.SocketOf(Usage, this));
+                (Out ?? Console.Out).Write(SystemdUnit.SocketOf(Usage, this, MoreListens));
                 return 0;
             }
 

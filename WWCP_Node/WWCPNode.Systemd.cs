@@ -76,6 +76,38 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region HandedOverSocketsFor(Port, SocketType, What)
+
+        /// <summary>
+        /// Every socket of the given type systemd handed over for the given
+        /// port - one for each address family the .socket unit binds on a
+        /// socket of its own - for a listener to answer on rather than binding
+        /// its own; said in the log. None where systemd handed over none.
+        /// </summary>
+        /// <remarks>
+        /// For a listener that is not one TCP socket: a name server answers
+        /// DNS over UDP (ListenDatagram=) and over TCP (ListenStream=) on the
+        /// same port.
+        /// </remarks>
+        /// <param name="Port">The port of the listener.</param>
+        /// <param name="SocketType">Stream for TCP, Dgram for UDP.</param>
+        /// <param name="What">What the listener is, as the log says it: "DNS over UDP".</param>
+        public IReadOnlyList<Socket> HandedOverSocketsFor(IPPort      Port,
+                                                          SocketType  SocketType,
+                                                          String      What)
+        {
+
+            var handedOver = HandedOverSockets.AllFor(Port, SocketType);
+
+            if (handedOver.Count > 0)
+                Log.Notice($"{What} answers on the socket(s) systemd handed over: {String.Join(", ", handedOver)}.", "systemd");
+
+            return [ .. handedOver.Select(socket => socket.Socket) ];
+
+        }
+
+        #endregion
+
         #region (private) SayWhatSystemdHandedOver()
 
         /// <summary>
@@ -90,7 +122,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             foreach (var socket in HandedOverSockets.Untaken)
                 Log.Warning($"systemd handed over the socket {socket}, and no listener of this {NodeNoun} is on port {socket.Port}: " +
-                             "nobody is accepted on it. The ListenStream= of the .socket unit are the ports of the configuration, " +
+                             "nobody is accepted on it. The ListenStream= and ListenDatagram= of the .socket unit are the ports of the configuration, " +
                              "as --systemd-socket writes them.",
                             "systemd");
 

@@ -329,8 +329,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
         /// </remarks>
         /// <param name="Usage">What -h shows of the node: its program, its kind and its default port.</param>
         /// <param name="Arguments">The command line the unit starts it with, which --systemd-socket was given beside.</param>
-        public static String SocketOf(NodeUsage      Usage,
-                                      NodeArguments  Arguments)
+        /// <param name="MoreListens">The sockets of the node's own switches, as lines of the unit - a name server's "ListenDatagram=53" and "ListenStream=53" -, beside the web, SSH and redirect ports every node has.</param>
+        public static String SocketOf(NodeUsage             Usage,
+                                      NodeArguments         Arguments,
+                                      IEnumerable<String>?  MoreListens  = null)
         {
 
             var name     = NameOf(Usage);
@@ -378,6 +380,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
 
             if (Arguments.RedirectPort is IPPort redirect)
                 Line(Listen(redirect));
+
+            foreach (var listen in (MoreListens ?? []).Distinct(StringComparer.Ordinal))
+                Line(listen);
 
             if (Arguments.AnyAddress)
                 Line("BindIPv6Only=both");
