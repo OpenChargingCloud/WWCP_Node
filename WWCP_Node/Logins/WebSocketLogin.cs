@@ -63,6 +63,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
     /// <param name="LocalController">Whether it is a local controller's login: one that may send, in the overlay network, in the name of the charging stations behind it. Any other speaks for itself alone.</param>
     /// <param name="Gateway">Whether it is a gateway's login: one that, like a local controller's, may send in the overlay network in the name of the charging stations behind it. A login is a local controller's or a gateway's, not both.</param>
     /// <param name="Target">The forwarding target what it sends up goes to - see <see cref="ForwardingTarget"/> -, or null for the back end in charge of this node.</param>
+    /// <param name="Protocols">The protocols it may come in over, where its port hosts more than one - see <see cref="LoginProtocols"/>; null for every one.</param>
     public sealed record WebSocketLogin(User_Id                        Login,
                                               String                         GroupId,
                                               SecurePassword?                Password,
@@ -74,7 +75,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                                               IReadOnlyList<LoginKeyPin>?  KeyPins          = null,
                                               Boolean                        LocalController  = false,
                                               Boolean                        Gateway          = false,
-                                              String?                        Target           = null)
+                                              String?                        Target           = null,
+                                              IReadOnlySet<ConnectionUse>?   Protocols        = null)
     {
 
         #region Data
@@ -214,6 +216,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             return null;
 
         }
+
+        #endregion
+
+        #region MayComeInOver(Use)
+
+        /// <summary>
+        /// Whether it may come in over the given protocol, as far as the login
+        /// says: its group may narrow it further - see <see cref="WebSocketLogins.WhyMayNotComeInOver"/>.
+        /// </summary>
+        /// <param name="Use">The protocol.</param>
+        public Boolean MayComeInOver(ConnectionUse Use)
+            => LoginProtocols.Allows(Protocols, Use);
 
         #endregion
 
@@ -400,6 +414,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             #endregion
 
+            if (!LoginProtocols.TryParse(JSON, $"'{login}'", out var protocols, out var protocolsError))
+            {
+                Error = protocolsError;
+                return false;
+            }
+
             var addedAt = DateTimeOffset.MinValue;
 
             DateTimeOffset.TryParse(JSON.Value<String>("addedAt"),
@@ -431,7 +451,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                         !(JSON["localController"]?.Type == JTokenType.Boolean && JSON.Value<Boolean>("localController")),
                         JSON.Value<String>("target")?.Trim().ToLowerInvariant() is { Length: > 0 } target
                             ? target
-                            : null
+                            : null,
+                        protocols
                     );
 
             return true;
@@ -467,6 +488,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             if (Target is not null)
                 json.Add("target", Target);
+
+            // Only where it was said: a login that says nothing comes in over
+            // every protocol of its port, as before there was such a thing.
+            if (Protocols is not null)
+                json.Add("protocols", LoginProtocols.ToJSON(Protocols));
 
             // Public keys, so the same with and without the secrets.
             if (HasSSHKey)

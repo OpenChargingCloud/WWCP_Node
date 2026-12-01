@@ -120,7 +120,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         private readonly WebSocketLogins                         logins;
         private readonly Func<Boolean>                                 served;
         private readonly Func<IEnumerable<String>>                     servedBesides;
-        private readonly Func<User_Id, String>?                        subsystemOf;
+        private readonly Func<User_Id, String?>?                       subsystemOf;
         private readonly TimeProvider                                  timeProvider;
         private readonly ConcurrentDictionary<String, DateTimeOffset>  said = [];
 
@@ -184,13 +184,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         /// <param name="Served">Whether OCPP-over-SSH is served now.</param>
         /// <param name="ServedBesides">The names of the subsystems the node serves now: of them a station gets those its login group gives it, and no other.</param>
         /// <param name="TimeProvider">The clock keys are held to.</param>
-        /// <param name="SubsystemOf">The subsystem the given login connects over, where it is not <paramref name="Subsystem"/>: that of the protocol of the connection it is written down as - OCPI's, for an EMSP that connects to a CSMS. The one or the other, and never both.</param>
+        /// <param name="SubsystemOf">The subsystem the given login connects over, where it is not <paramref name="Subsystem"/>: that of the protocol of the connection it is written down as - OCPI's, for an EMSP that connects to a CSMS. The one or the other, and never both; none where it returns null - a login that may come in over none of the protocols of the port.</param>
         public LoginSSHSignIns(WebSocketLogins  Logins,
                                  String                 Subsystem,
                                  Func<Boolean>          Served,
                                  TimeProvider?          TimeProvider = null,
                                  Func<IEnumerable<String>>? ServedBesides = null,
-                                 Func<User_Id, String>?     SubsystemOf   = null)
+                                 Func<User_Id, String?>?    SubsystemOf   = null)
         {
 
             this.logins        = Logins;
@@ -360,7 +360,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             if (!served())
                 return new HashSet<String>(StringComparer.Ordinal);
 
-            var subsystems = new HashSet<String>(StringComparer.Ordinal) { subsystemOf?.Invoke(Username) ?? Subsystem };
+            var subsystems = new HashSet<String>(StringComparer.Ordinal);
+
+            if (subsystemOf is null)
+                subsystems.Add(Subsystem);
+
+            else if (subsystemOf(Username) is String subsystem)
+                subsystems.Add(subsystem);
 
             if (logins.TryGet(Username, out var login) &&
                 logins.GroupOf(login) is WebSocketLoginGroup { Enabled: true, Channels.Count: > 0 } group)

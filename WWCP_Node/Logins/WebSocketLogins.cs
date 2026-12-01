@@ -592,6 +592,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
                 }
 
+                // What it allows of the protocols is set on its own - see
+                // TrySetGroupProtocols -, and stays as it was.
+                group = group with { Protocols = existing?.Protocols };
+
                 if (existing is null && groups.Count >= WebSocketLoginGroup.MaxGroups)
                 {
                     Error = $"At most {WebSocketLoginGroup.MaxGroups} login groups may be listed here.";
@@ -1591,6 +1595,156 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             OnChanged?.Invoke();
 
             return true;
+
+        }
+
+        #endregion
+
+        #region TrySetProtocols(Login, Protocols, out Error, out NotSaved) / TrySetGroupProtocols(Id, Protocols, out Error, out NotSaved)
+
+        /// <summary>
+        /// Let a login come in over the given protocols only - or, with null,
+        /// over every protocol of its port again.
+        /// </summary>
+        /// <param name="Login">The login.</param>
+        /// <param name="Protocols">The names of the protocols - see <see cref="LoginProtocols.Names"/> -; null for every one, none for none.</param>
+        /// <param name="Error">Why it was refused.</param>
+        /// <param name="NotSaved">True where the file could not be written: see <see cref="TryRemove(User_Id, out String?, out Boolean)"/>.</param>
+        public Boolean TrySetProtocols(User_Id                           Login,
+                                       IEnumerable<String?>?             Protocols,
+                                       [NotNullWhen(false)] out String?  Error,
+                                       out Boolean                       NotSaved)
+        {
+
+            Error     = null;
+            NotSaved  = false;
+
+            IReadOnlySet<ConnectionUse>? protocols = null;
+
+            if (Protocols is not null &&
+                !LoginProtocols.TryCreate(Protocols, out protocols, out Error))
+            {
+                return false;
+            }
+
+            lock (updateLock)
+            {
+
+                if (!logins.TryGetValue(Login, out var login))
+                {
+                    Error = $"This {NodeNoun} has never heard of a {LoginNoun} called '{Login}'.";
+                    return false;
+                }
+
+                logins[Login] = login with { Protocols = protocols };
+
+                if (!TrySave(out Error))
+                {
+                    NotSaved       = true;
+                    logins[Login]  = login;
+                    return false;
+                }
+
+                OnNotice?.Invoke(
+                    LogLevel.Notice,
+                    $"The {LoginNoun} '{Login}' may come in over {LoginProtocols.AsText(protocols)}."
+                );
+
+            }
+
+            OnChanged?.Invoke();
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// Let the members of a group come in over the given protocols only -
+        /// or, with null, over every protocol of their port again.
+        /// </summary>
+        /// <param name="Id">The group.</param>
+        /// <param name="Protocols">The names of the protocols - see <see cref="LoginProtocols.Names"/> -; null for every one, none for none.</param>
+        /// <param name="Error">Why it was refused.</param>
+        /// <param name="NotSaved">True where the file could not be written: see <see cref="TryRemove(User_Id, out String?, out Boolean)"/>.</param>
+        public Boolean TrySetGroupProtocols(String                            Id,
+                                            IEnumerable<String?>?             Protocols,
+                                            [NotNullWhen(false)] out String?  Error,
+                                            out Boolean                       NotSaved)
+        {
+
+            Error     = null;
+            NotSaved  = false;
+
+            IReadOnlySet<ConnectionUse>? protocols = null;
+
+            if (Protocols is not null &&
+                !LoginProtocols.TryCreate(Protocols, out protocols, out Error))
+            {
+                return false;
+            }
+
+            lock (updateLock)
+            {
+
+                var id = Id?.Trim().ToLowerInvariant() ?? "";
+
+                if (!groups.TryGetValue(id, out var group))
+                {
+                    Error = $"There is no login group '{Id}'.";
+                    return false;
+                }
+
+                groups[id] = group with { Protocols = protocols };
+
+                if (!TrySave(out Error))
+                {
+                    NotSaved    = true;
+                    groups[id]  = group;
+                    return false;
+                }
+
+                OnNotice?.Invoke(
+                    LogLevel.Notice,
+                    $"The members of the login group '{id}' may come in over {LoginProtocols.AsText(protocols)}."
+                );
+
+            }
+
+            OnChanged?.Invoke();
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region WhyMayNotComeInOver(Login, Use)
+
+        /// <summary>
+        /// Why the given login may not come in over the given protocol - by
+        /// what it says itself, or by what its group says -, or null where it
+        /// may, or is no login of this store: nothing narrows what there is not.
+        /// </summary>
+        /// <param name="Login">The login.</param>
+        /// <param name="Use">The protocol.</param>
+        public String? WhyMayNotComeInOver(User_Id        Login,
+                                           ConnectionUse  Use)
+        {
+
+            if (!TryGet(Login, out var login))
+                return null;
+
+            if (!login.MayComeInOver(Use))
+                return $"the {LoginNoun} '{Login}' may come in over {LoginProtocols.AsText(login.Protocols)}, and not over {Use}";
+
+            if (GroupOf(login) is WebSocketLoginGroup group &&
+                !LoginProtocols.Allows(group.Protocols, Use))
+            {
+                return $"the {LoginNoun} '{Login}' is in the login group '{group.Id}', whose members may come in over " +
+                       $"{LoginProtocols.AsText(group.Protocols)}, and not over {Use}";
+            }
+
+            return null;
 
         }
 

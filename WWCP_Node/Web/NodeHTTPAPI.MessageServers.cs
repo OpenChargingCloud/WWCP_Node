@@ -116,25 +116,38 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
         /// <summary>
         /// The given message server as GET of it says it: the section of the file,
-        /// the state, and who is connected.
+        /// the state, and who is connected - and, where it is hosted on the port
+        /// of another server, the protocol of that one ("hostedOn"); where
+        /// others are hosted on its port, theirs ("hosts").
         /// </summary>
         /// <param name="Server">A message server.</param>
         public static JObject MessageServerJSON(MessageServer Server)
+        {
 
-            => new (
-                   new JProperty("protocol",       Server.Protocol.Name),
-                   new JProperty("versions",       new JArray(Server.Protocol.Versions)),
-                   new JProperty("sshSubsystem",   Server.Protocol.SshSubsystem),
-                   new JProperty("section",        Server.Setup.SectionName),
-                   new JProperty("configuration",  Server.Settings.ToJSON()),
-                   new JProperty("state",          new JObject(
-                       new JProperty("running",    Server.Running),
-                       new JProperty("tls",        Server.TLS),
-                       new JProperty("ssh",        Server.OverSSHServed),
-                       new JProperty("sshPort",    Server.SSHPort?.ToUInt16())
-                   )),
-                   new JProperty("connected",      new JArray(Server.ConnectedIn))
-               );
+            var json = new JObject(
+                           new JProperty("protocol",       Server.Protocol.Name),
+                           new JProperty("versions",       new JArray(Server.Protocol.Versions)),
+                           new JProperty("sshSubsystem",   Server.Protocol.SshSubsystem),
+                           new JProperty("section",        Server.Setup.SectionName),
+                           new JProperty("configuration",  Server.Settings.ToJSON()),
+                           new JProperty("state",          new JObject(
+                               new JProperty("running",    Server.Running),
+                               new JProperty("tls",        Server.TLS),
+                               new JProperty("ssh",        Server.OverSSHServed),
+                               new JProperty("sshPort",    Server.SSHPort?.ToUInt16())
+                           )),
+                           new JProperty("connected",      new JArray(Server.ConnectedIn))
+                       );
+
+            if (Server.Host is InboundServer host)
+                json.Add("hostedOn", host.Name);
+
+            if (Server.Hosted is { Count: > 0 } hosted)
+                json.Add("hosts", new JArray(hosted.Select(hostedServer => hostedServer.Name)));
+
+            return json;
+
+        }
 
         #endregion
 

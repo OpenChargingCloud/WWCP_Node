@@ -96,6 +96,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         private readonly Func<AWebSocketEndpoint, String, ConnectionEntry?>        inboundConnectionOf;
         private readonly Action<IMessageConnection, ConnectionEntry>               letInAsInbound;
         private readonly LetInOthersDelegate                                       letInOthers;
+        private readonly Func<Object, ConnectionUse?>?                             protocolOf;
 
         #endregion
 
@@ -170,6 +171,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         /// <param name="LetInAsInbound">Take what came in over a connection as the given connection the other end makes.</param>
         /// <param name="LetInOthers">Let in a login that is no connection the other end makes, or say why not.</param>
         /// <param name="Words">What the port and who comes to it are called; generic words where null.</param>
+        /// <param name="ProtocolOf">The protocol of the given server of the port, where the port hosts more than one: a login is let in over the protocols it may come in over only - see <see cref="WebSocketLogins.WhyMayNotComeInOver"/>. Nothing is asked where null.</param>
         public WebSocketSignIns(WebSocketLogins                                     Logins,
                                 ClientTrustStore                                    ClientTrust,
                                 SignInBrake                                         SignInBrake,
@@ -181,7 +183,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                                 Func<AWebSocketEndpoint, String, ConnectionEntry?>  InboundConnectionOf,
                                 Action<IMessageConnection, ConnectionEntry>         LetInAsInbound,
                                 LetInOthersDelegate                                 LetInOthers,
-                                WebSocketSignInWords?                               Words   = null)
+                                WebSocketSignInWords?                               Words        = null,
+                                Func<Object, ConnectionUse?>?                       ProtocolOf   = null)
         {
 
             this.Logins               = Logins;
@@ -196,6 +199,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             this.letInAsInbound       = LetInAsInbound;
             this.letInOthers          = LetInOthers;
             this.Words                = Words ?? new WebSocketSignInWords();
+            this.protocolOf           = ProtocolOf;
 
         }
 
@@ -701,6 +705,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                                       X509Certificate2?  ByCertificate = null)
             {
 
+                // Over the protocols the login may come in over, and no other:
+                // a port that hosts OCPP and OCPI lets an OCPI partner in over
+                // OCPI only, where its login or its group says so.
+                if (protocolOf?.Invoke(Server) is ConnectionUse protocol &&
+                    Logins.WhyMayNotComeInOver(WebSocketLogins.LoginOf(LoginId), protocol) is String notOver)
+                {
+                    return Refuse(Connection, notOver);
+                }
+
                 var path     = NameOfPath(Connection.HTTPRequest);
                 var backEnd  = inboundConnectionOf(Server, LoginId) ??
                                (path is not null ? inboundConnectionOf(Server, path) : null);
@@ -928,6 +941,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             if (!group.Enabled)
                 return $"its WebSocket login '{Name}' is in the login group '{group.Id}', which is switched off.";
+
+            if (protocolOf?.Invoke(Server) is ConnectionUse protocol &&
+                Logins.WhyMayNotComeInOver(login.Login, protocol) is String notOver)
+                return $"{notOver}.";
 
             // Bound to the TLS session: checked with keying material only the
             // TLS of HTTP/3 exports.

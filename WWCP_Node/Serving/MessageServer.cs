@@ -92,7 +92,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// other.
     /// </para>
     /// <para>
-    /// Made by <see cref="WWCPNode.AddMessageServer"/>.
+    /// <b>Hosted on the port of another server</b> - OCPI on the station port
+    /// of a CSMS -, none of its servers listens: each is handed its WebSockets
+    /// by the host's listening server, by the subprotocol a client asks for.
+    /// </para>
+    /// <para>
+    /// Made by <see cref="WWCPNode.AddMessageServer"/>, or by
+    /// <see cref="WWCPNode.HostMessageServer"/> on the port of another.
     /// </para>
     /// </remarks>
     public class MessageServer : InboundServer
@@ -161,12 +167,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <param name="Logins">The logins of a door this server shares; its own where null.</param>
         /// <param name="ClientTrust">The accepted chains of that door; its own where null.</param>
         /// <param name="SignIns">The sign-ins of that door; its own where null.</param>
+        /// <param name="Host">The server on whose port it is hosted, or null for a port of its own.</param>
         protected internal MessageServer(WWCPNode               Node,
                                          MessageServerProtocol  Protocol,
                                          MessageServerSetup     Setup,
                                          WebSocketLogins?       Logins        = null,
                                          ClientTrustStore?      ClientTrust   = null,
-                                         WebSocketSignIns?      SignIns       = null)
+                                         WebSocketSignIns?      SignIns       = null,
+                                         InboundServer?         Host          = null)
 
             : base(Node,
                    Protocol.Name,
@@ -175,7 +183,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                    Setup,
                    Logins,
                    ClientTrust,
-                   SignIns)
+                   SignIns,
+                   Host)
 
         {
 
@@ -231,7 +240,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
                 var networkingNode = Protocol.NodeOf(version);
 
-                var listens = servers.Count == 0;
+                // Hosted, none listens: the host's listener hands on.
+                var listens = servers.Count == 0 && Host is null;
 
                 var server  = Protocol.AttachWebSocketServer(
                                   version,
@@ -259,7 +269,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 lock (servers)
                 {
 
-                    if (!listens)
+                    if (Host is not null)
+                        Host.Listener?.RouteBySubprotocol(server);
+
+                    else if (!listens)
                         servers[0].Server.RouteBySubprotocol(server);
 
                     servers.Add((version, server, networkingNode));
@@ -308,6 +321,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 sshServers.Clear();
             }
 
+            // Handed nothing more by the host's listener, where it is hosted.
+            if (Host?.Listener is AWebSocketServer hostListener)
+                foreach (var (_, server, _) in oldServers)
+                    hostListener.StopRouting(server);
+
             foreach (var (_, server, networkingNode) in oldServers)
                 networkingNode.DetachWebSocketServer(server);
 
@@ -315,6 +333,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 networkingNode.DetachSshServer(server);
 
             BuildServers();
+
+            // What is hosted on the port is handed on by the new listener.
+            if (Listener is AWebSocketServer listener)
+                foreach (var hostedServer in Hosted)
+                    hostedServer.RouteOnto(oldServers.Length > 0 ? oldServers[0].Server : null, listener);
 
             foreach (var (version, _, before) in oldServers)
             {

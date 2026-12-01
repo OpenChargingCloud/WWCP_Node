@@ -70,6 +70,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// does, before the node calls itself started, and stops after the kind
     /// stopped what it holds open.
     /// </para>
+    /// <para>
+    /// <b>A port may host more than one protocol</b>: a message server hosted
+    /// on the port of another server (<see cref="Host"/>, made by
+    /// <see cref="WWCPNode.HostMessageServer"/>) has no port of its own. Its
+    /// WebSocket servers are handed their WebSockets by the host's listening
+    /// one, by the subprotocol a client asks for; it has the host's door - its
+    /// logins, accepted chains and sign-ins -, its TLS and its section, and
+    /// it listens and stops with the host. A login comes in over the protocols
+    /// it may come in over only (<see cref="WebSocketLogins.WhyMayNotComeInOver"/>),
+    /// and each protocol lets in whom it lets in: the host's
+    /// <see cref="LetInOthers"/> is never asked of another protocol's server.
+    /// </para>
     /// </remarks>
     public abstract class InboundServer
     {
@@ -87,6 +99,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         private   volatile Boolean      tls;
         private   volatile Boolean      overSSHServed;
         private            ITimer?      certificateCheckTimer;
+
+        private readonly   List<InboundServer>         hosted    = [];
+        private            MessageServerConfiguration  settings  = default!;
 
         /// <summary>
         /// How often the accepted chains are looked at for what is about to run
@@ -127,7 +142,35 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <summary>
         /// Its section of the configuration file, with every field filled in.
         /// </summary>
-        public MessageServerConfiguration  Settings             { get; private set; }
+        /// <remarks>
+        /// A server hosted on the port of another has the host's - all but the
+        /// subprotocols it offers, which are its own section's.
+        /// </remarks>
+        public MessageServerConfiguration  Settings
+        {
+            get => Host is InboundServer host
+                       ? host.Settings with { Subprotocols = settings.Subprotocols }
+                       : settings;
+            private set => settings = value;
+        }
+
+        /// <summary>
+        /// The server on whose port this one is hosted, or null where it has a
+        /// port of its own.
+        /// </summary>
+        public InboundServer?              Host                 { get; }
+
+        /// <summary>
+        /// The servers hosted on the port of this one, in the order they were added.
+        /// </summary>
+        public IReadOnlyList<InboundServer> Hosted
+        {
+            get
+            {
+                lock (hosted)
+                    return [.. hosted];
+            }
+        }
 
         /// <summary>
         /// The section as the file says it - without what the kind and the
@@ -231,6 +274,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <param name="Logins">The logins of a door this server shares - another server's, on whose port it is hosted; its own where null.</param>
         /// <param name="ClientTrust">The accepted chains of that door; its own where null.</param>
         /// <param name="SignIns">The sign-ins of that door; its own where null.</param>
+        /// <param name="Host">The server on whose port it is hosted - whose door, TLS and section it has -, or null for a port of its own.</param>
         protected InboundServer(WWCPNode            Node,
                                 String              Name,
                                 ConnectionUse       Use,
@@ -238,12 +282,36 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                 MessageServerSetup  Setup,
                                 WebSocketLogins?    Logins        = null,
                                 ClientTrustStore?   ClientTrust   = null,
-                                WebSocketSignIns?   SignIns       = null)
+                                WebSocketSignIns?   SignIns       = null,
+                                InboundServer?      Host          = null)
         {
 
             if ((Logins is null) != (ClientTrust is null) ||
                 (Logins is null) != (SignIns     is null))
                 throw new ArgumentException("A door is shared whole - its logins, its accepted chains and its sign-ins - or not at all.");
+
+            if (Host is not null)
+            {
+
+                if (Logins is not null)
+                    throw new ArgumentException("A server hosted on the port of another has the host's door, and no other.");
+
+                if (!ReferenceEquals(Host.Node, Node))
+                    throw new ArgumentException($"The server of {Host.Name} is another node's.", nameof(Host));
+
+                if (Host.Host is not null)
+                    throw new ArgumentException($"The server of {Host.Name} is hosted on the port of {Host.Host.Name} itself, and hosts nothing.", nameof(Host));
+
+                if (Host.Use == Use)
+                    throw new ArgumentException($"The server of {Host.Name} speaks {Name} itself.", nameof(Host));
+
+                Logins       = Host.Logins;
+                ClientTrust  = Host.ClientTrust;
+                SignIns      = Host.SignIns;
+
+            }
+
+            this.Host          = Host;
 
             this.node          = Node;
             this.Name          = Name;
@@ -252,7 +320,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             this.Setup         = Setup;
             this.Configured    = Setup.Configuration ?? new MessageServerConfiguration();
             this.Settings      = EffectiveOf(Configured, Setup);
-            this.Port          = Setup.Port ?? new NodePort($"The WebSocket server of {Name}");
+            this.Port          = Host?.Port ?? Setup.Port ?? new NodePort($"The WebSocket server of {Name}");
 
             var directory      = Path.GetDirectoryName(Path.GetFullPath(Node.ConfigFile.Path)) ?? ".";
 
@@ -261,8 +329,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             #region What it presents, out of the node's store
 
-            Node.ListenerCertificates.KeepServingLast(Setup.Listener);
-            ServerCertificate = Node.ListenerCertificates.For(Setup.Listener, PortText);
+            // The host's, where it is hosted: the TLS of the port is the listener's.
+            if (Host is not null)
+                ServerCertificate = Host.ServerCertificate;
+
+            else
+            {
+                Node.ListenerCertificates.KeepServingLast(Setup.Listener);
+                ServerCertificate = Node.ListenerCertificates.For(Setup.Listener, PortText);
+            }
 
             #endregion
 
@@ -321,10 +396,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                OverTLS:              () => tls,
                                ChecksRevocation:     () => Settings.CheckCertificateRevocation == true,
                                SaysSignIns:          () => Settings.Logging?.Authentication != false,
-                               InboundConnectionOf:  InboundConnectionOf,
+                               // The server a connection arrives at says who it is let in as,
+                               // where the port hosts more than one protocol.
+                               InboundConnectionOf:  (server, name) => ServerAt(server).InboundConnectionOf(server, name),
                                LetInAsInbound:       WWCPNode.LetInAsInboundOfMessageServer,
-                               LetInOthers:          LetInOthers,
-                               Words:                Setup.Words
+                               LetInOthers:          (connection, login, how, detail, certificate) => ServerAt(connection.WebSocketServer).LetInOthers(connection, login, how, detail, certificate),
+                               Words:                Setup.Words,
+                               ProtocolOf:           server => ServerAt(server).Use
                            );
 
             #endregion
@@ -337,7 +415,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                              () => overSSHServed,
                              Node.TimeProvider,
                              () => Node.SSHSubsystems.Select(subsystem => subsystem.Name),
-                             SSHSubsystemOfLogin
+                             SubsystemOfLogin
                          );
 
             // Said as the sign-ins over a WebSocket are: where the section
@@ -468,6 +546,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 if (!sshGroup.Enabled)
                     return $"its WebSocket login '{name}' is in the login group '{sshGroup.Id}', which is switched off.";
 
+                if (Logins.WhyMayNotComeInOver(sshLogin.Login, Use) is String notOver)
+                    return $"{notOver}.";
+
                 return null;
 
             }
@@ -486,6 +567,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// on: one port, and the SSH subsystem where the section says so.
         /// </summary>
         protected internal async Task Start()
+        {
+
+            if (Host is not null)
+            {
+                StartHosted();
+                return;
+            }
+
+            await StartThePort();
+
+            foreach (var hostedServer in Hosted)
+                hostedServer.StartHosted();
+
+        }
+
+        /// <summary>
+        /// Listen on the port of this server.
+        /// </summary>
+        private async Task StartThePort()
         {
 
             if (started)
@@ -639,6 +739,58 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         #endregion
 
+        #region (private) StartHosted()
+
+        /// <summary>
+        /// Listen on the port of the host, as it does: where it listens, and the
+        /// SSH subsystem where its section says so.
+        /// </summary>
+        private void StartHosted()
+        {
+
+            if (started || Host is null)
+                return;
+
+            if (node.Connections is null)
+                throw new InvalidOperationException($"A server of this {node.NodeNoun} others connect to writes down who connects in its connection store: call UseConnections first.");
+
+            // A port switched off, or not listening: nothing to listen on.
+            if (!Host.Running)
+            {
+                Started();
+                return;
+            }
+
+            if (WebSocketServers.Count == 0)
+            {
+                node.Log.Warning($"The WebSocket server of {Name} is hosted on {Host.PortText}, and this {node.NodeNoun} speaks no version of {Name} that goes over it.",
+                                 [.. Setup.LogTags]);
+                return;
+            }
+
+            tls      = Host.TLS;
+            started  = true;
+
+            Listening();
+            SayListening();
+
+            if (Settings.TakesSSH)
+                ServeOverSSH();
+
+            if (Setup.ServiceType is String serviceType)
+                node.AnnounceService(new MulticastDNSService(
+                                         serviceType,
+                                         ServiceInstance,
+                                         Settings.TCPPort ?? Setup.DefaultTCPPort,
+                                         [ $"tls={(tls ? 1 : 0)}", "path=/", .. ServiceText() ]
+                                     ));
+
+            Started();
+
+        }
+
+        #endregion
+
         #region (internal) Stop()
 
         /// <summary>
@@ -646,6 +798,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// </summary>
         protected internal async Task Stop()
         {
+
+            // What is hosted on the port stops first: it goes with it.
+            foreach (var hostedServer in Hosted)
+                await hostedServer.Stop();
 
             if (!started)
                 return;
@@ -749,6 +905,84 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         #endregion
 
+        #region (private) ServerAt(Server) / SubsystemOfLogin(Login)
+
+        /// <summary>
+        /// The server of the port the given WebSocket server is of: one hosted
+        /// here, or this one.
+        /// </summary>
+        private InboundServer ServerAt(Object? Server)
+        {
+
+            foreach (var hostedServer in Hosted)
+                if (hostedServer.WebSocketServers.Any(server => ReferenceEquals(server, Server)))
+                    return hostedServer;
+
+            return this;
+
+        }
+
+        /// <summary>
+        /// The SSH subsystem the given login is let in to - or none, where it may
+        /// come in over none of the protocols of the port: that of a protocol
+        /// hosted here, where the login is written down as a connection of it
+        /// over SSH, and what the kind says otherwise (<see cref="SSHSubsystemOfLogin"/>).
+        /// </summary>
+        private String? SubsystemOfLogin(User_Id Login)
+        {
+
+            var name = Login.ToString();
+
+            foreach (var hostedServer in Hosted)
+                if (hostedServer.OverSSHServed &&
+                    Logins.WhyMayNotComeInOver(Login, hostedServer.Use) is null &&
+                    node.Connections?.Connections.Any(entry => entry.Inbound &&
+                                                               entry.IsSSH &&
+                                                               entry.Use == hostedServer.Use &&
+                                                               entry.InboundName == name) == true)
+                {
+                    return hostedServer.SshSubsystem;
+                }
+
+            var subsystem = SSHSubsystemOfLogin(Login);
+
+            // The kind's own protocol, as far as the login may come in over it;
+            // what the kind says of another is the kind's.
+            return subsystem != SshSubsystem || Logins.WhyMayNotComeInOver(Login, Use) is null
+                       ? subsystem
+                       : null;
+
+        }
+
+        #endregion
+
+        #region (internal) RouteOnto(Before, Listener)
+
+        /// <summary>
+        /// Have the WebSocket servers of this hosted server handed their
+        /// WebSockets by the given listener of the host - and no longer by the
+        /// one before, where its networking nodes were replaced.
+        /// </summary>
+        /// <param name="Before">The listener of the host before, or null.</param>
+        /// <param name="Listener">The listener of the host now.</param>
+        internal void RouteOnto(AWebSocketServer?  Before,
+                                AWebSocketServer   Listener)
+        {
+            foreach (var server in WebSocketServers)
+            {
+                Before?.StopRouting(server);
+                Listener.RouteBySubprotocol(server);
+            }
+        }
+
+        /// <summary>
+        /// The WebSocket server of the port that listens: the first.
+        /// </summary>
+        internal AWebSocketServer? Listener
+            => WebSocketServers.Count > 0 ? WebSocketServers[0] : null;
+
+        #endregion
+
         #region (internal) Register() / (protected virtual) Registered()
 
         private volatile Boolean registered;
@@ -766,7 +1000,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             registered = true;
 
-            node.AddSSHSignIns(sshSignIns);
+            // A hosted server is the host's over SSH as well: a node has one
+            // kind of SSH logins, and the host's give its subsystem.
+            if (Host is not null)
+            {
+                lock (Host.hosted)
+                    Host.hosted.Add(this);
+            }
+
+            else
+                node.AddSSHSignIns(sshSignIns);
 
             Registered();
 
@@ -972,6 +1215,31 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         public async Task ApplySettings()
         {
 
+            // Hosted: as the host's port is now.
+            if (Host is not null)
+            {
+
+                if (!Settings.IsEnabled || !Host.Running)
+                {
+                    await Stop();
+                    return;
+                }
+
+                if (!started)
+                {
+                    StartHosted();
+                    return;
+                }
+
+                if (Settings.TakesSSH)
+                    ServeOverSSH();
+                else
+                    StopServingOverSSH($"{Name} over SSH was switched off");
+
+                return;
+
+            }
+
             if (!Settings.IsEnabled)
             {
                 await Stop();
@@ -996,6 +1264,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 return;
 
             }
+
+            foreach (var hostedServer in Hosted)
+                await hostedServer.ApplySettings();
 
             if (Settings.TakesSSH)
                 ServeOverSSH();

@@ -120,7 +120,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
             get
             {
                 lock (otherServers)
-                    return [.. InboundServers.Where(server => !startedByTheKind.Contains(server))];
+                    return [.. InboundServers.Where(server => !startedByTheKind.Contains(server) &&
+                                                              server.Host is null)];
             }
         }
 
@@ -220,6 +221,39 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (protected) HostMessageServer(Host, Protocol, Setup)
+
+        /// <summary>
+        /// Give this node a message server of the given protocol hosted on the
+        /// port of the given server - OCPI on the station port of a CSMS: one
+        /// WebSocket server per version, each handed its WebSockets by the
+        /// host's listener by the subprotocol a client asks for; the host's
+        /// door, TLS and section; listening and stopping with the host.
+        /// </summary>
+        /// <remarks>
+        /// Of its own section only the subprotocols it offers count; its setup
+        /// says what is said of it and of who signs in at it.
+        /// </remarks>
+        /// <param name="Host">A server of this node with a port of its own.</param>
+        /// <param name="Protocol">The protocol it speaks.</param>
+        /// <param name="Setup">What it is made with beside its protocol.</param>
+        protected MessageServer HostMessageServer(InboundServer          Host,
+                                                  MessageServerProtocol  Protocol,
+                                                  MessageServerSetup     Setup)
+        {
+
+            if (!InboundServers.Contains(Host))
+                throw new InvalidOperationException($"The server of {Host.Name} is none this {NodeNoun} keeps.");
+
+            if (InboundServers.Any(server => server.Use == Protocol.Use))
+                throw new InvalidOperationException($"This {NodeNoun} has a server of {Protocol.Name} already.");
+
+            return AddInboundServer(new MessageServer(this, Protocol, Setup, Host: Host));
+
+        }
+
+        #endregion
+
         #region (protected) AddStreamServer(Protocol, Setup)
 
         /// <summary>
@@ -281,6 +315,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!ReferenceEquals(Server.Node, this))
                 throw new InvalidOperationException($"The server of {Server.Name} is another node's.");
 
+            if (Server.Host is InboundServer host && !InboundServers.Contains(host))
+                throw new InvalidOperationException($"The server of {Server.Name} is hosted on the server of {host.Name}, which is none this {NodeNoun} keeps.");
+
             lock (otherServers)
             {
 
@@ -312,6 +349,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
             }
 
             Server.Register();
+
+            // Hosted on a port that listens already: it listens with it.
+            if (Server.Host is { Running: true })
+                Server.Start().GetAwaiter().GetResult();
 
             return Server;
 

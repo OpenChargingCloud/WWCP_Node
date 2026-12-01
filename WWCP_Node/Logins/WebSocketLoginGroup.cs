@@ -156,6 +156,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
     /// <param name="AddedAt">When the group was made.</param>
     /// <param name="Description">What it is for, for whoever reads the list later - in as many languages as it is said in.</param>
     /// <param name="SSHChannels">What its members have over their SSH connection besides OCPP, of <see cref="KnownSSHChannels"/>: their time, their names. Null or none: OCPP alone.</param>
+    /// <param name="Protocols">The protocols its members may come in over, where their port hosts more than one - see <see cref="LoginProtocols"/>; null for every one.</param>
     public sealed record WebSocketLoginGroup(String                                       Id,
                                              String                                       Name,
                                              Boolean                                      Enabled,
@@ -163,7 +164,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                                              IReadOnlySet<WebSocketClientAuthentication>  ClientAuthentication,
                                              DateTimeOffset                               AddedAt,
                                              I18NString?                                  Description,
-                                             IReadOnlySet<String>?                        SSHChannels = null)
+                                             IReadOnlySet<String>?                        SSHChannels = null,
+                                             IReadOnlySet<ConnectionUse>?                 Protocols   = null)
     {
 
         #region Data
@@ -502,6 +504,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             }
 
+            // The same: a file written before says nothing of it, and its
+            // members come in over every protocol of their port.
+            if (!LoginProtocols.TryParse(JSON, $"the login group '{Group.Id}'", out var protocols, out Error))
+            {
+                Group = null;
+                return false;
+            }
+
+            Group = Group with { Protocols = protocols };
+
             return true;
 
         }
@@ -546,6 +558,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                            new JProperty("sshChannels",       new JArray(Channels.Order(StringComparer.Ordinal)))
                        );
 
+            if (Protocols is not null)
+                json.Add("protocols", LoginProtocols.ToJSON(Protocols));
+
             if (Description.IsNotNullOrEmpty())
                 json.Add("description", Description.ToJSON());
 
@@ -565,7 +580,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             => $"{Id} ({(Enabled ? "on" : "off")}): " +
                $"{(AuthMethods.Count == 0 ? "nothing" : String.Join(", ", AuthMethods.Select(method => method.AsText()).Order()))}, " +
                $"client authentication {(ClientAuthentication.Count == 0 ? "none" : String.Join(", ", ClientAuthentication.Order().Select(authentication => authentication.ToText())))}" +
-               (Channels.Count > 0 ? $", over SSH besides OCPP {String.Join(", ", Channels.Order(StringComparer.Ordinal))}" : "");
+               (Channels.Count > 0 ? $", over SSH besides OCPP {String.Join(", ", Channels.Order(StringComparer.Ordinal))}" : "") +
+               (Protocols is not null ? $", over {LoginProtocols.AsText(Protocols)}" : "");
 
         #endregion
 

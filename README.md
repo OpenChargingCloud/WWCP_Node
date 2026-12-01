@@ -854,6 +854,39 @@ Everything else is the same for every protocol and the node's:
 Whether the login of an inbound connection lets it in, and why it can not
 sign in, is its message server's to say, where the kind says nothing else.
 
+### Several protocols on one port
+
+A port may host more than one protocol - OCPP and OCPI on the port of a
+CSMS. The second has no port of its own: it is hosted on the server of the
+first, as round 2 of Node-Connections-Concept.md has it:
+
+```csharp
+OCPIServer = HostMessageServer(StationPort, ocpiProtocol,
+                               new MessageServerSetup(null, IPPort.Parse(2357), "ocpi",
+                                                      "roaming partner", PartnerWords, [ "ocpi", "partner" ]));
+```
+
+* **One port, one door**: its WebSocket servers - one per version - are
+  handed their WebSockets by the host's listening server, by the subprotocol
+  a client asks for. It has the host's logins, accepted chains, sign-ins,
+  TLS and section; of a section of its own only the subprotocols it offers
+  count. It listens, stops and is opened anew with the host, and is handed
+  on by the new listener where the host serves by new networking nodes.
+* **Each protocol lets in whom it lets in**: the door asks the server a
+  connection arrives at who it is let in as. What the host lets in without a
+  connection written down - OCPP its charging stations - is never let in
+  over OCPI by that.
+* **Over the protocols a login may come in over**: `"protocols"` of a login
+  and of a login group (`OCPP`, `OCPI`, `Modbus`, `OpenADR`, `PKI`), both
+  narrowing; none said is every protocol of the port, as before, and an empty
+  list is none (`TrySetProtocols`, `TrySetGroupProtocols`,
+  `WhyMayNotComeInOver`).
+* **Over SSH**, a node has one kind of SSH logins, the host's: a login is let
+  in to the subsystem of a hosted protocol where it is written down as a
+  connection of it over SSH, and to the host's otherwise - each only where
+  it may come in over that protocol.
+* GET of a server says `"hostedOn"` of a hosted one, and `"hosts"` of its host.
+
 ### Stream servers
 
 A protocol that goes as a stream of bytes rather than as messages - Modbus,
