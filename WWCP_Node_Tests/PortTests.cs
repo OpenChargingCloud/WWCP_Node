@@ -26,6 +26,7 @@ using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 
 #endregion
@@ -315,6 +316,61 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                             "It said it was listening.");
 
             });
+
+        }
+
+        #endregion
+
+
+        #region APrivilegedPortThatIsRefused_SaysWhatIsMissing(Service, Port, Says)
+
+        /// <summary>
+        /// A port below 1024 that Linux refuses says that the capability
+        /// CAP_NET_BIND_SERVICE is missing, and what helps - under systemd, that
+        /// the unit grants it for the ports on its command line only; a port
+        /// above, or anywhere but Linux, says what it said before.
+        /// </summary>
+        [TestCase(false, 443,  "given only to root, or to a process with the capability CAP_NET_BIND_SERVICE")]
+        [TestCase(true,  443,  "this service has it not")]
+        [TestCase(true,  443,  "not for one that only the configuration file names")]
+        [TestCase(true,  443,  "one more ListenStream= in the .socket unit")]
+        [TestCase(true,  2357, "the operating system would not give it out")]
+        public void APrivilegedPortThatIsRefused_SaysWhatIsMissing(Boolean  Service,
+                                                                   Int32    Port,
+                                                                   String   Says)
+        {
+
+            var systemd = SystemdEnvironment.Of(Service
+                                                    ? new Dictionary<String, String> { ["INVOCATION_ID"] = "0123456789abcdef" }
+                                                    : new Dictionary<String, String>());
+
+            var problem = new PortUnavailableException(IPPort.Parse((UInt16) Port),
+                                                       new SocketException((Int32) SocketError.AccessDenied),
+                                                       NodePort.WebInterface,
+                                                       systemd);
+
+            Assert.Multiple(() => {
+                Assert.That(problem.Message,  Does.Contain(Says));
+                Assert.That(problem.Message,  Does.StartWith($"The web interface could not be given port {Port}: "));
+                Assert.That(problem.Because,  Is.EqualTo(SocketError.AccessDenied));
+            });
+
+        }
+
+        /// <summary>
+        /// Anywhere but Linux, a refused port is no question of a capability:
+        /// on Windows it is a range kept for Hyper-V or WSL, most often.
+        /// </summary>
+        [Test]
+        public void ARefusedPort_IsNoCapabilityAnywhereButLinux()
+        {
+
+            var problem = new PortUnavailableException(IPPort.Parse(443),
+                                                       new SocketException((Int32) SocketError.AccessDenied),
+                                                       NodePort.WebInterface,
+                                                       SystemdEnvironment.None);
+
+            Assert.That(problem.Message, Does.Contain("the operating system would not give it out").And.Not.Contain("CAP_NET_BIND_SERVICE"));
 
         }
 

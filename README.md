@@ -1641,6 +1641,15 @@ an absolute path, a log server's `--uploads /srv/logs`, is writable behind
 the user systemd makes up for the service; a relative one is beside the
 configuration, in the state directory, and needs nothing.
 
+The unit is written from the command line, before any file is read: a port
+below 1024 that only the configuration file names - the WebSocket port of a
+message server, say - is not granted. The node says so where it can not have
+it (`PortUnavailableException`, on Linux): that a port below 1024 needs
+`CAP_NET_BIND_SERVICE`, that the unit grants it for the ports on its command
+line only, and that socket activation needs none - see below - or a port
+above 1023. On Windows a refused port is most often one of a range kept for
+Hyper-V or WSL, and it says only that.
+
 ### Reloading
 
 `systemctl reload <name>` sends the node SIGHUP (`ExecReload=` of the unit).

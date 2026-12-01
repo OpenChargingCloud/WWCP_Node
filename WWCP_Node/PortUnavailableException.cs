@@ -21,6 +21,8 @@ using System.Net.Sockets;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
+
 #endregion
 
 namespace cloud.charging.open.protocols.WWCP.Node
@@ -110,11 +112,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="Port">The port.</param>
         /// <param name="Problem">What the socket layer said.</param>
         /// <param name="Whose">What it was to listen for; the web interface unless a kind of node says otherwise.</param>
-        public PortUnavailableException(IPPort           Port,
-                                        SocketException  Problem,
-                                        NodePort?        Whose   = null)
+        /// <param name="Systemd">What the environment says of systemd; this process's where null.</param>
+        public PortUnavailableException(IPPort               Port,
+                                        SocketException      Problem,
+                                        NodePort?            Whose     = null,
+                                        SystemdEnvironment?  Systemd   = null)
 
-            : base($"{(Whose ?? NodePort.WebInterface).Name} could not be given port {Port}: {Why(Problem.SocketErrorCode)}",
+            : base($"{(Whose ?? NodePort.WebInterface).Name} could not be given port {Port}: {Why(Problem.SocketErrorCode, Port, Systemd ?? SystemdEnvironment.Current)}",
                    Problem)
 
         {
@@ -128,17 +132,36 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #endregion
 
 
-        #region (static) Why(Problem)
+        #region (static) Why(Problem, Port, Systemd)
 
         /// <summary>
         /// What happened, in a clause rather than in a number.
         /// </summary>
-        private static String Why(SocketError Problem)
+        private static String Why(SocketError         Problem,
+                                  IPPort              Port,
+                                  SystemdEnvironment  Systemd)
 
             => Problem switch {
 
                    SocketError.AddressAlreadyInUse
                        => "something else is already listening on it",
+
+                   // Linux gives a port below 1024 to root, and to a process
+                   // with the capability, and to nobody else - which is all
+                   // there is to say, and what to do about it. A unit written
+                   // by --systemd-unit grants the capability for the ports on
+                   // its command line: it is written before any file is read,
+                   // so a port that only the configuration file names is one it
+                   // never heard of.
+                   SocketError.AccessDenied when Systemd.OnLinux && Port.ToUInt16() is > 0 and < 1024
+                       => Systemd.IsService
+                              ? "a port below 1024 is given only to a process with the capability CAP_NET_BIND_SERVICE, and this service has it not. " +
+                                "A unit written by --systemd-unit grants it for the ports named on its command line, and not for one that only the " +
+                                "configuration file names: let systemd open it instead - one more ListenStream= in the .socket unit --systemd-socket " +
+                                "writes, which needs no capability -, or choose a port above 1023"
+                              : "a port below 1024 is given only to root, or to a process with the capability CAP_NET_BIND_SERVICE. " +
+                                "Choose a port above 1023, or run it as a systemd service that is handed the port by socket activation " +
+                                "(--systemd-unit and --systemd-socket)",
 
                    // Windows keeps whole ranges to itself for Hyper-V and for
                    // WSL, and a port inside one of them is refused rather than
