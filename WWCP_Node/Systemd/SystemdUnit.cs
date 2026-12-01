@@ -74,7 +74,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
 
         #endregion
 
-        #region (static) Of(Usage, Arguments, Program = null, MorePorts = null)
+        #region (static) Of(Usage, Arguments, Program = null, MorePorts = null, MoreDirectories = null)
 
         /// <summary>
         /// The unit of the given node, started with the given command line.
@@ -83,10 +83,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
         /// <param name="Arguments">The command line the unit starts it with, which --systemd-unit was given beside.</param>
         /// <param name="Program">The published program the unit starts; /opt/&lt;name&gt;/&lt;this program's assembly&gt; by default.</param>
         /// <param name="MorePorts">The ports of the node's own switches the unit starts it with, beside the web, SSH and redirect ports every node has - a download server's --download-port: one below 1024 needs the capability as well.</param>
+        /// <param name="MoreDirectories">The directories of the node's own switches it writes into - a log server's --uploads: one given as an absolute path is writable behind ProtectSystem=strict (ReadWritePaths=); a relative one is beside the configuration, in the state directory, and needs nothing.</param>
         public static String Of(NodeUsage                Usage,
                                 NodeArguments            Arguments,
-                                String?                  Program     = null,
-                                IEnumerable<IPPort?>?    MorePorts   = null)
+                                String?                  Program          = null,
+                                IEnumerable<IPPort?>?    MorePorts        = null,
+                                IEnumerable<String?>?    MoreDirectories  = null)
         {
 
             var name     = NameOf(Usage);
@@ -96,6 +98,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             var sshPort  = Arguments.NoSSH ? null : Arguments.SSHPort ?? SSHSettings.DefaultPortFor(webPort);
 
             IPPort?[] ports = [ webPort, sshPort, Arguments.RedirectPort, .. MorePorts ?? [] ];
+
+            // Absolute paths only, each once. A path is one of the machine the
+            // unit is for, so '/' begins it, whatever this machine would say.
+            var writable = (MoreDirectories ?? []).Where   (path => path is not null && path.StartsWith('/')).
+                                                   Select  (path => path!.Length > 1 ? path.TrimEnd('/') : path!).
+                                                   Distinct(StringComparer.Ordinal).
+                                                   ToArray ();
 
             var privileged = ports.Where (port => port is not null && port.Value.ToUInt16() < 1024).
                                    Select(port => port!.Value.ToString()).
@@ -165,6 +174,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line("# it then runs.");
             Line("DynamicUser=yes");
             Line("ProtectSystem=strict");
+            if (writable.Length > 0)
+            {
+                Line("# Directories outside the state directory the node writes into: made");
+                Line("# before the start, and writable by the user systemd makes up for it");
+                Line("# (DynamicUser=yes) - by a group it is put in with SupplementaryGroups=.");
+                foreach (var path in writable)
+                    Line($"ReadWritePaths={Quote(path)}");
+            }
             Line("ProtectHome=yes");
             Line("PrivateTmp=yes");
             Line("PrivateDevices=yes");

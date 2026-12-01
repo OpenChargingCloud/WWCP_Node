@@ -648,10 +648,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// <param name="Out">Where the usage goes; the console by default.</param>
         /// <param name="Error">Where the problem goes; the console's error stream by default.</param>
         /// <param name="MorePorts">The ports of the node's own switches, for the unit --systemd-unit writes: a download server's --download-port.</param>
+        /// <param name="MoreDirectories">The directories of the node's own switches it writes into, for the unit --systemd-unit writes: a log server's --uploads.</param>
         public Int32? Refused(NodeUsage               Usage,
-                              TextWriter?             Out        = null,
-                              TextWriter?             Error      = null,
-                              IEnumerable<IPPort?>?   MorePorts  = null)
+                              TextWriter?             Out              = null,
+                              TextWriter?             Error            = null,
+                              IEnumerable<IPPort?>?   MorePorts        = null,
+                              IEnumerable<String?>?   MoreDirectories  = null)
         {
 
             if (WantsHelp)
@@ -675,7 +677,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             // written on.
             if (WantsSystemdUnit)
             {
-                (Out ?? Console.Out).Write(SystemdUnit.Of(Usage, this, MorePorts: MorePorts));
+                (Out ?? Console.Out).Write(SystemdUnit.Of(Usage, this, MorePorts: MorePorts, MoreDirectories: MoreDirectories));
                 return 0;
             }
 

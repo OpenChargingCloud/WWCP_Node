@@ -1543,6 +1543,15 @@ which the unit of every other node refuses. A name systemd would not read -
 `af_packet`, `NET_RAW` - is refused when the program is written, not when
 the unit is loaded.
 
+A node with switches of its own names their ports and directories to
+`Refused` - `MorePorts`, `MoreDirectories` - for the unit it writes. A port
+below 1024, a download server's `--download-port 443`, needs
+`CAP_NET_BIND_SERVICE` as much as the web interface's. A directory given as
+an absolute path, a log server's `--uploads /srv/logs`, is writable behind
+`ProtectSystem=strict` (`ReadWritePaths=`) - made beforehand, and writable by
+the user systemd makes up for the service; a relative one is beside the
+configuration, in the state directory, and needs nothing.
+
 
 ## Files over SFTP
 

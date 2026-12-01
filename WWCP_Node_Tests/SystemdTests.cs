@@ -380,6 +380,43 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ADirectoryOfTheNodesOwnOutsideTheStateDirectoryIsWritable()
+
+        /// <summary>
+        /// A directory of the node's own switches it writes into - a log
+        /// server's --uploads /srv/logs - is writable behind
+        /// ProtectSystem=strict, each once; a relative one is beside the
+        /// configuration, in the state directory, and needs nothing.
+        /// </summary>
+        [Test]
+        public void ADirectoryOfTheNodesOwnOutsideTheStateDirectoryIsWritable()
+        {
+
+            var unit      = SystemdUnit.Of(Usage, NodeArguments.Parse([ "--any" ]), Program: "/opt/x/X",
+                                           MoreDirectories: [ "/srv/my uploads/", "uploads", null, "/srv/my uploads", "/var/log/x" ]);
+            var none      = SystemdUnit.Of(Usage, NodeArguments.Parse([ "--any" ]), Program: "/opt/x/X",
+                                           MoreDirectories: [ "uploads", null ]);
+
+            var output    = new StringWriter();
+
+            Assert.Multiple(() => {
+
+                Assert.That(unit, Does.Contain("\nReadWritePaths=\"/srv/my uploads\"\n"));
+                Assert.That(unit, Does.Contain("\nReadWritePaths=/var/log/x\n"));
+                Assert.That(unit.Split("ReadWritePaths=").Length - 1,     Is.EqualTo(2), "each once, a relative one not at all");
+                Assert.That(unit.IndexOf("\nProtectSystem=strict\n"),     Is.LessThan(unit.IndexOf("\nReadWritePaths=")));
+
+                Assert.That(none, Does.Not.Contain("ReadWritePaths="));
+
+                Assert.That(NodeArguments.Parse([ "--systemd-unit", "--uploads", "/srv/logs" ]).Refused(Usage, output, new StringWriter(), MoreDirectories: [ "/srv/logs" ]), Is.EqualTo(0));
+                Assert.That(output.ToString(), Does.Contain("\nReadWritePaths=/srv/logs\n"));
+
+            });
+
+        }
+
+        #endregion
+
         #region WhatAKindNeedsBeyondEveryNodeIsGrantedAndSaidWhy()
 
         /// <summary>
