@@ -72,7 +72,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
 
         #endregion
 
-        #region (static) Of(Usage, Arguments, Program = null)
+        #region (static) Of(Usage, Arguments, Program = null, MorePorts = null)
 
         /// <summary>
         /// The unit of the given node, started with the given command line.
@@ -80,9 +80,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
         /// <param name="Usage">What -h shows of the node: its program, its kind and its default port.</param>
         /// <param name="Arguments">The command line the unit starts it with, which --systemd-unit was given beside.</param>
         /// <param name="Program">The published program the unit starts; /opt/&lt;name&gt;/&lt;this program's assembly&gt; by default.</param>
-        public static String Of(NodeUsage      Usage,
-                                NodeArguments  Arguments,
-                                String?        Program   = null)
+        /// <param name="MorePorts">The ports of the node's own switches the unit starts it with, beside the web, SSH and redirect ports every node has - a download server's --download-port: one below 1024 needs the capability as well.</param>
+        public static String Of(NodeUsage                Usage,
+                                NodeArguments            Arguments,
+                                String?                  Program     = null,
+                                IEnumerable<IPPort?>?    MorePorts   = null)
         {
 
             var name     = NameOf(Usage);
@@ -91,10 +93,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             var webPort  = Arguments.Port ?? Usage.DefaultPort;
             var sshPort  = Arguments.NoSSH ? null : Arguments.SSHPort ?? SSHSettings.DefaultPortFor(webPort);
 
-            IPPort?[] ports = [ webPort, sshPort, Arguments.RedirectPort ];
+            IPPort?[] ports = [ webPort, sshPort, Arguments.RedirectPort, .. MorePorts ?? [] ];
 
             var privileged = ports.Where (port => port is not null && port.Value.ToUInt16() < 1024).
                                    Select(port => port!.Value.ToString()).
+                                   Distinct().
                                    ToArray();
 
             var unit = new StringBuilder();
@@ -180,7 +183,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
 
             if (privileged.Length > 0)
             {
-                Line($"# Port {String.Join(" and ", privileged)} is below 1024.");
+                Line(privileged.Length == 1
+                         ? $"# Port {privileged[0]} is below 1024."
+                         : $"# Ports {String.Join(" and ", privileged)} are below 1024.");
                 Line("AmbientCapabilities=CAP_NET_BIND_SERVICE");
                 Line("CapabilityBoundingSet=CAP_NET_BIND_SERVICE");
             }

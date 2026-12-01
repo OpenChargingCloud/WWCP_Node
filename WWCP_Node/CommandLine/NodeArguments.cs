@@ -647,9 +647,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// <param name="Usage">What -h shows, with the kinds of certificate the node keeps.</param>
         /// <param name="Out">Where the usage goes; the console by default.</param>
         /// <param name="Error">Where the problem goes; the console's error stream by default.</param>
-        public Int32? Refused(NodeUsage    Usage,
-                              TextWriter?  Out    = null,
-                              TextWriter?  Error  = null)
+        /// <param name="MorePorts">The ports of the node's own switches, for the unit --systemd-unit writes: a download server's --download-port.</param>
+        public Int32? Refused(NodeUsage               Usage,
+                              TextWriter?             Out        = null,
+                              TextWriter?             Error      = null,
+                              IEnumerable<IPPort?>?   MorePorts  = null)
         {
 
             if (WantsHelp)
@@ -673,7 +675,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             // written on.
             if (WantsSystemdUnit)
             {
-                (Out ?? Console.Out).Write(SystemdUnit.Of(Usage, this));
+                (Out ?? Console.Out).Write(SystemdUnit.Of(Usage, this, MorePorts: MorePorts));
                 return 0;
             }
 

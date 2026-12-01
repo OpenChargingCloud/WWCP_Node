@@ -345,6 +345,41 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region APortOfTheNodesOwnBelow1024IsGivenTheCapabilityAsWell()
+
+        /// <summary>
+        /// A port of the node's own switches - a download server's --download-port
+        /// 443 - below 1024 needs the capability as well; the unit says each such
+        /// port once, and one above 1024 needs none.
+        /// </summary>
+        [Test]
+        public void APortOfTheNodesOwnBelow1024IsGivenTheCapabilityAsWell()
+        {
+
+            var arguments = NodeArguments.Parse([ "--port", "443", "--download-port", "80" ]);
+            var unit      = SystemdUnit.Of(Usage, arguments, Program: "/opt/x/X", MorePorts: [ IPPort.Parse(80), IPPort.Parse(443), null ]);
+            var none      = SystemdUnit.Of(Usage, NodeArguments.Parse([ "--download-port", "8365" ]), Program: "/opt/x/X", MorePorts: [ IPPort.Parse(8365) ]);
+
+            var output    = new StringWriter();
+
+            Assert.Multiple(() => {
+
+                Assert.That(unit, Does.Contain("\nExecStart=/opt/x/X --port 443 --download-port 80\n"));
+                Assert.That(unit, Does.Contain("\n# Ports 443 and 80 are below 1024.\n"));
+                Assert.That(unit, Does.Contain("\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n"));
+
+                Assert.That(none, Does.Contain("\nCapabilityBoundingSet=\n"));
+                Assert.That(none, Does.Not.Contain("AmbientCapabilities"));
+
+                Assert.That(NodeArguments.Parse([ "--systemd-unit", "--download-port", "80" ]).Refused(Usage, output, new StringWriter(), MorePorts: [ IPPort.Parse(80) ]), Is.EqualTo(0));
+                Assert.That(output.ToString(), Does.Contain("\n# Port 80 is below 1024.\n"));
+
+            });
+
+        }
+
+        #endregion
+
         #region AWordOfExecStartIsQuotedAsSystemdReadsIt()
 
         /// <summary>
