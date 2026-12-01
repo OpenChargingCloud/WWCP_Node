@@ -1347,7 +1347,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (this.Frontend.TryGet(IndexFile, out _))
             {
 
-                this.WebInterface = this.HTTPServer.AddHTTPAPI(this.BasePath);
+                this.WebInterface = AddHTTPAPIOf(this.HTTPServer, this.BasePath);
 
                 this.WebInterfaceHandler = this.WebInterface.MapSinglePageApplication(
                     this.Frontend,

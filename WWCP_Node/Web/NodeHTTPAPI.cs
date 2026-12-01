@@ -177,9 +177,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                            HTTPPath?   APIPath   = null,
                            String?     Version   = null)
 
+            // The directory of its log files the node's own, not below the
+            // program: see WWCPNode.AddHTTPAPIOf.
             : base(HTTPServer,
                    RootPath:     APIPath ?? Node.HTTPRootPath,
-                   Description:  I18NString.Create($"The JSON API of this {Node.Kind.Name}"))
+                   Description:  I18NString.Create($"The JSON API of this {Node.Kind.Name}"),
+                   LoggingPath:  Node.AccountsPath)
 
         {
 

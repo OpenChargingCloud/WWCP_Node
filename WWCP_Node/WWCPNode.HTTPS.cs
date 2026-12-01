@@ -308,6 +308,39 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (private) AddHTTPAPIOf(Server, Path)
+
+        /// <summary>
+        /// An HTTP API of the given server at the given path - as
+        /// HTTPServer.AddHTTPAPI makes one, but with the directory of its log
+        /// files the node's own.
+        /// </summary>
+        /// <remarks>
+        /// Hermod's HTTP API makes that directory at once, and without one
+        /// given below the program itself: AppContext.BaseDirectory +
+        /// "default". Under systemd the program lies read-only below /opt
+        /// (ProtectSystem=strict), and the node could not be set up at all:
+        /// "Read-only file system: '/opt/evcli/default/'". The accounts
+        /// directory is the node's own, the state directory's under systemd,
+        /// and the HTTPExt API's already.
+        /// </remarks>
+        /// <param name="Server">The HTTP server.</param>
+        /// <param name="Path">The path of the API.</param>
+        private HTTPAPI AddHTTPAPIOf(HTTPServer  Server,
+                                     HTTPPath    Path)
+
+            => Server.AddHTTPAPI(
+                   Path,
+                   HTTPAPICreator: (server, path) => new HTTPAPI(
+                                                         server,
+                                                         RootPath:                  path,
+                                                         LoggingPath:               AccountsPath,
+                                                         RegisterWithinHTTPServer:  false
+                                                     )
+               );
+
+        #endregion
+
         #region (private) NewRedirectServer(Address, RedirectPort, HTTPSPort, Product)
 
         /// <summary>
@@ -343,7 +376,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                              DNSClient:       dnsClient
                          );
 
-            var api    = server.AddHTTPAPI(HTTPPath.Root);
+            var api    = AddHTTPAPIOf(server, HTTPPath.Root);
 
             Task<HTTPResponse> Redirect(HTTPRequest Request)
             {

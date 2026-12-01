@@ -23,12 +23,14 @@ using System.Text;
 using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 using cloud.charging.open.protocols.WWCP.Node.CommandLine;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.Logging;
 using cloud.charging.open.protocols.WWCP.Node.Systemd;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
+using cloud.charging.open.protocols.WWCP.Node.Web;
 
 #endregion
 
@@ -410,6 +412,57 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 Assert.That(NodeArguments.Parse([ "--systemd-unit", "--uploads", "/srv/logs" ]).Refused(Usage, output, new StringWriter(), MoreDirectories: [ "/srv/logs" ]), Is.EqualTo(0));
                 Assert.That(output.ToString(), Does.Contain("\nReadWritePaths=/srv/logs\n"));
+
+            });
+
+        }
+
+        #endregion
+
+        #region NothingOfTheNodeIsMadeBelowTheProgram()
+
+        /// <summary>
+        /// The web interface and the JSON API of a node keep the directory of
+        /// their log files where the node keeps its accounts - the state
+        /// directory under systemd - and not below the program, where Hermod's
+        /// HTTP API makes one without being told: under systemd the program lies
+        /// read-only below /opt, and the node could not be set up at all.
+        /// </summary>
+        [Test]
+        public async Task NothingOfTheNodeIsMadeBelowTheProgram()
+        {
+
+            var bundle = Path.Combine(directory, "bundle");
+            Directory.CreateDirectory(bundle);
+            File.WriteAllText(Path.Combine(bundle, "index.html"), "<!doctype html><title>node</title>");
+
+            var configuration = Path.Combine(directory, WWCPConfigFile.DefaultFileName);
+            File.WriteAllText(configuration, """{ "dns": { "enabled": false }, "nts": { "groups": { "legal": { "enabled": false } } } }""");
+
+            var accounts = Path.Combine(directory, "accounts");
+
+            await using var node = new WWCPNode(
+                                       HTTPPort:          TestPorts.Free(),
+                                       AccountsPath:      accounts,
+                                       ConfigFile:        new WWCPConfigFile(configuration),
+                                       Frontend:          new FileSystemContentSource(bundle),
+                                       CertificatesPath:  Path.Combine(directory, "certificates"),
+                                       LogToConsole:      false,
+                                       BridgeDebugLog:    false
+                                   );
+
+            var api = new NodeHTTPAPI(node.HTTPServer, node, node.ExtAPI, node.Log);
+
+            var below = (String Path) => System.IO.Path.GetFullPath(Path).StartsWith(System.IO.Path.GetFullPath(accounts), StringComparison.Ordinal);
+
+            Assert.Multiple(() => {
+
+                Assert.That(node.WebInterface,                 Is.Not.Null, "a bundle with an index.html is a web interface");
+                Assert.That(below(node.WebInterface!.LoggingPath), Is.True,  node.WebInterface.LoggingPath);
+                Assert.That(below(api.LoggingPath),             Is.True,  api.LoggingPath);
+
+                Assert.That(node.WebInterface.LoggingPath,      Does.Not.StartWith(AppContext.BaseDirectory));
+                Assert.That(api.LoggingPath,                    Does.Not.StartWith(AppContext.BaseDirectory));
 
             });
 
