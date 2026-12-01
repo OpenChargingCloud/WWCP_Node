@@ -186,7 +186,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
 
                 Log.Notice($"'{entry.Description.FirstText()}': the signed pin set of version {Version}, signed by '{Signer}', holds its server to the root " +
-                           $"{String.Join(" or ", entry.Pins?.Roots ?? [])}.", "ocpp", "connections", "pins", "security");
+                           $"{String.Join(" or ", entry.Pins?.Roots ?? [])}.", TagsOf(entry, "connections", "pins", "security"));
 
                 KeyPinSecurityEvent(entry, "ReconfigurationOfSecurityParameters",
                                     $"Root pins of endpoint '{entry.Id}' ({entry.URL}) set by a signed pin set of version {Version}");

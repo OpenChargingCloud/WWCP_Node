@@ -430,6 +430,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         public const String OCPIVersionKey       = "ocpiVersion";
 
         /// <summary>
+        /// The key the protocol of a connection and its version stand under, as
+        /// <see cref="ProtocolVersion.AsText"/> writes them: "OCPP 2.1",
+        /// "OCPI 2.2.1". Written beside "ocppVersion", "ocpiVersion" and
+        /// "openADRBinding", which a node of before reads; where those are not
+        /// there, it says what they would.
+        /// </summary>
+        public const String ProtocolKey          = "protocol";
+
+        /// <summary>
         /// The key the binding of a connection of OpenADR stands under:
         /// "messages" or "rest". A connection of anything else has none.
         /// </summary>
@@ -2297,10 +2306,34 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 return false;
             }
 
+            // What "protocol" says, where it is there: what the fields of
+            // before say where they are not, and has to agree with them where
+            // they are - checked once the connection is read.
+            ProtocolVersion? said = null;
+
+            if (JSON[ProtocolKey] is JToken protocolJSON && protocolJSON.Type != JTokenType.Null)
+            {
+
+                if (protocolJSON.Type != JTokenType.String || !ProtocolVersion.TryParse(protocolJSON.Value<String>(), out var protocol))
+                {
+                    Error = $"connection '{id}': '{protocolJSON}' is no protocol known here, as '{ProtocolKey}' says it: \"OCPP 2.1\", \"OCPI 2.2.1\", \"Modbus\".";
+                    return false;
+                }
+
+                said = protocol;
+
+            }
+
+            // Only for what the connection carries by its type: "protocol"
+            // saying another one is said so below, and not as a version it
+            // may not have.
+            String? SaidOr(String Key, ConnectionUse Use, ConnectionType? Type = null)
+                => JSON.Value<String>(Key) ?? (said is { } protocol && protocol.Use == Use && (Type is null || UseOf(Type.Value) == Use) ? protocol.Version : null);
+
             if (!Validate(DescriptionOf(JSON),
                           JSON.Value<String>("url"),
                           JSON.Value<String>("connectionType"),
-                          JSON.Value<String>("ocppVersion"),
+                          SaidOr("ocppVersion", ConnectionUse.OCPP),
                           out var url,
                           out var type,
                           out var version,
@@ -2421,13 +2454,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 return false;
             }
 
-            if (!ValidateOCPIVersion(type, JSON.Value<String>(OCPIVersionKey), out var ocpiVersion, out var wrongOCPIVersion, NodeNoun))
+            if (!ValidateOCPIVersion(type, SaidOr(OCPIVersionKey, ConnectionUse.OCPI, type), out var ocpiVersion, out var wrongOCPIVersion, NodeNoun))
             {
                 Error = $"connection '{id}': {wrongOCPIVersion}";
                 return false;
             }
 
-            if (!ValidateOpenADR(type, inbound, JSON.Value<String>(OpenADRBindingKey), JSON.Value<String>(VENKey), out var openADRBinding, out var ven, out var wrongOpenADR))
+            if (!ValidateOpenADR(type, inbound, SaidOr(OpenADRBindingKey, ConnectionUse.OpenADR, type), JSON.Value<String>(VENKey), out var openADRBinding, out var ven, out var wrongOpenADR))
             {
                 Error = $"connection '{id}': {wrongOpenADR}";
                 return false;
@@ -2485,6 +2518,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             if (JSON["identities"] is not null)
                 Entry.Identities = identities;
 
+            if (said is { } saidProtocol && saidProtocol != Entry.Protocol)
+            {
+                Error = $"connection '{id}' carries {saidProtocol.AsText()} as '{ProtocolKey}' says, and {Entry.Protocol.AsText()} as its type and its version say.";
+                Entry = null;
+                return false;
+            }
+
             Error = null;
             return true;
 
@@ -2510,6 +2550,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                            new JProperty("description",         Description.ToJSON()),
                            new JProperty("url",                 URL.ToString()),
                            new JProperty("connectionType",      ConnectionType.ToString()),
+                           new JProperty(ProtocolKey,           Protocol.AsText()),
                            Use == ConnectionUse.OCPI
                                ? new JProperty(OCPIVersionKey,  OCPIVersion)
                                : new JProperty("ocppVersion",   AsText(OCPPVersion)),

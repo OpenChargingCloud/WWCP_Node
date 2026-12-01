@@ -77,8 +77,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             => new (Connections,
                     probations,
-                    Notice:         text                       => Log.Notice (text, "ocpp", "connections", "keypins", "security"),
-                    Warning:        text                       => Log.Warning(text, "ocpp", "connections", "keypins", "security"),
+                    Notice:         text                       => Log.Notice (text, "connections", "keypins", "security"),
+                    Warning:        text                       => Log.Warning(text, "connections", "keypins", "security"),
                     SecurityEvent:  (endpoint, type, techInfo) => KeyPinSecurityEvent(EntryOf(endpoint), type, techInfo),
                     Failed:         (endpoint, status, what)   => Fail(EntryOf(endpoint),
                                                                        status == PinnedConnectionStatus.Trying ? ConnectionStatus.Trying : ConnectionStatus.Lost,

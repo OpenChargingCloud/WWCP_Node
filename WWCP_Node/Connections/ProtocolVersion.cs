@@ -102,6 +102,94 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
+        #region AsText()
+
+        /// <summary>
+        /// The protocol and its version as the files of a node write them,
+        /// under "protocol": "OCPP 2.1", "OCPI 2.2.1", "OpenADR messages",
+        /// "Modbus" - the protocol's name, and its version behind it where it
+        /// has one.
+        /// </summary>
+        public String AsText()
+
+            => Version.Length > 0
+                   ? $"{Use} {Version}"
+                   : Use.ToString();
+
+        #endregion
+
+        #region (static) TryParse(Text, out Protocol)
+
+        /// <summary>
+        /// A protocol and its version as <see cref="AsText"/> writes them - and
+        /// a version of OCPP as it is written beside, "OCPP2.1".
+        /// </summary>
+        /// <remarks>
+        /// Only what a node knows: a version of OCPP it speaks, a version of
+        /// OCPI it labels, a binding of OpenADR; no version for Modbus and a PKI,
+        /// which have none.
+        /// </remarks>
+        /// <param name="Text">The text.</param>
+        /// <param name="Protocol">The protocol and its version, where it is one.</param>
+        public static Boolean TryParse(String?              Text,
+                                       out ProtocolVersion  Protocol)
+        {
+
+            Protocol = default;
+
+            var text = Text?.Trim();
+
+            if (String.IsNullOrEmpty(text) || !Char.IsLetter(text[0]))
+                return false;
+
+            var space    = text.IndexOf(' ');
+            var name     = space < 0 ? text : text[..space];
+            var version  = space < 0 ? ""   : text[(space + 1)..].Trim();
+
+            // "OCPP2.1", as a version of OCPP is written in "ocppVersion".
+            if (space < 0 && name.Length > 4 && name.StartsWith("OCPP", StringComparison.OrdinalIgnoreCase) && Char.IsDigit(name[4]))
+            {
+                version  = name[4..];
+                name     = "OCPP";
+            }
+
+            if (!Enum.TryParse<ConnectionUse>(name, ignoreCase: true, out var use) || !Enum.IsDefined(use))
+                return false;
+
+            switch (use)
+            {
+
+                case ConnectionUse.OCPP:
+                    if (version.Length == 0 || !ConnectionEntry.TryParseVersion(version, out var ocppVersion))
+                        return false;
+                    Protocol = ocppVersion;
+                    return true;
+
+                case ConnectionUse.OCPI:
+                    if (!ConnectionEntry.OCPIVersions.Contains(version))
+                        return false;
+                    Protocol = OCPI(version);
+                    return true;
+
+                case ConnectionUse.OpenADR:
+                    var binding = version.ToLowerInvariant();
+                    if (binding != ConnectionEntry.AsText(OpenADRBinding.Messages) && binding != ConnectionEntry.AsText(OpenADRBinding.REST))
+                        return false;
+                    Protocol = new (ConnectionUse.OpenADR, binding);
+                    return true;
+
+                default:
+                    if (version.Length > 0)
+                        return false;
+                    Protocol = new (use, "");
+                    return true;
+
+            }
+
+        }
+
+        #endregion
+
         #region (override) ToString()
 
         /// <summary>

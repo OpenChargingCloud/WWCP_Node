@@ -268,6 +268,46 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region Probe(Connection)
+
+        /// <summary>
+        /// What a connection test asks over the given connection once it is
+        /// connected, to see whether the protocol is spoken there - or null,
+        /// where the protocol asks nothing and the test ends at the handshake.
+        /// </summary>
+        /// <remarks>
+        /// A Heartbeat over a connection of OCPP, until the connecting of OCPP
+        /// says its own; nothing over any other.
+        /// </remarks>
+        /// <param name="Connection">The connection tested.</param>
+        public virtual ConnectionProbe? Probe(ConnectionEntry Connection)
+
+            => Connection.Use == ConnectionUse.OCPP
+                   ? new HeartbeatProbe()
+                   : null;
+
+        #endregion
+
+        #region ReadyOnceConnected(Connection)
+
+        /// <summary>
+        /// Whether the peer of the given connection may be sent what waits for
+        /// it as soon as the connection is up - or only once it has accepted this
+        /// node, which the protocol then says by <see cref="WWCPNode.ReadyToSend(ConnectionEntry)"/>.
+        /// </summary>
+        /// <remarks>
+        /// OCPP registers first: until its back end accepted a BootNotification,
+        /// nothing but the BootNotification is sent to it (section 11.4.1 of
+        /// EVQI Transport). Every other protocol, until it says otherwise, is
+        /// ready once it is connected.
+        /// </remarks>
+        /// <param name="Connection">The connection that is up.</param>
+        public virtual Boolean ReadyOnceConnected(ConnectionEntry Connection)
+
+            => Connection.Use != ConnectionUse.OCPP;
+
+        #endregion
+
     }
 
 }

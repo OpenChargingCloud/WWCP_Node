@@ -122,7 +122,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             }
             catch (Exception e)
             {
-                Log.Debug($"The SSH connection to {peer.Host.Trimmed} did not close cleanly: {e.Message}", "ocpp", "connections", "ssh");
+                Log.Debug($"The SSH connection to {peer.Host.Trimmed} did not close cleanly: {e.Message}", "connections", "ssh");
             }
 
         }
@@ -162,7 +162,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             }
             catch (Exception e)
             {
-                Log.Debug($"The SSH connection to {Peer.Host.Trimmed} did not close cleanly: {e.Message}", "ocpp", "connections", "ssh");
+                Log.Debug($"The SSH connection to {Peer.Host.Trimmed} did not close cleanly: {e.Message}", "connections", "ssh");
             }
 
         }

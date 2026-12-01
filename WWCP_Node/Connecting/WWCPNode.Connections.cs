@@ -95,8 +95,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public static TimeSpan TestAnswerWithin { get; set; } = TimeSpan.FromSeconds(10);
 
         /// <summary>
-        /// What a connection test asks in OCPP once it is connected, where it
-        /// is not told: a Heartbeat.
+        /// What a connection test asks once it is connected, where it is not
+        /// told: what the protocol of the connection asks to see whether it is
+        /// spoken there - see <see cref="ConnectingProtocol.Probe(ConnectionEntry)"/>.
+        /// </summary>
+        public const String TestAsksProbe     = "probe";
+
+        /// <summary>
+        /// What a connection test of OCPP asks: a Heartbeat - what the protocol
+        /// asks, as <see cref="TestAsksProbe"/> is, and the word the page has
+        /// always sent.
         /// </summary>
         public const String TestAsksHeartbeat = "heartbeat";
 
@@ -262,9 +270,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// Peer by peer, each on its own, in the order they were written down,
         /// and none of them affected by how another went: one endpoint of each,
         /// and the next one where that cannot be reached (see
-        /// WWCPNode.Peers.cs). The oldest of each OCPP version is the
-        /// primary, the back end in charge, which is told what the station says
-        /// by itself; every other one is registered with and answered, and told
+        /// WWCPNode.Peers.cs). The primary of OCPP - the peer whose role says so,
+        /// and for a version it does not speak the oldest of that version - is
+        /// the back end in charge, which is told what the station says by
+        /// itself; every other one is registered with and answered, and told
         /// nothing by itself (see IsPrimary).
         /// </remarks>
         protected Task ConnectConfiguredConnections(CancellationToken CancellationToken = default)
@@ -583,7 +592,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                          $"{Connection.ConnectionType}" +
                          (keyPins is not null ? $"; {WhatItBelieves(keyPins)}" : "") +
                          (keyPins is null && Connection.Pins?.Text is String heldTo ? $"; its server is held to {heldTo}" : "") +
-                         ".", "ocpp", "connections");
+                         ".", TagsOf(Connection, "connections"));
 
                 // Under a name of its own, and the primary under the name of the
                 // CSMS as well - see NextHopOf and CSMSNamesOf -, and in the frame
@@ -613,7 +622,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (response.HTTPStatusCode == HTTPStatusCode.SwitchingProtocols && client?.HTTPVersionInUse is HTTPVersion over)
                     Log.Info($"The WebSocket to {where} was opened over HTTP/{ConnectionEntry.AsText(over)}" +
                              (Connection.HTTPVersion == WebSocketHTTPVersion.Auto ? ", which its server chose" : "") +
-                             ".", "ocpp", "connections");
+                             ".", TagsOf(Connection, "connections"));
 
                 // How its messages are written: where the back end chose, this
                 // is the only place that says.
@@ -624,7 +633,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     Log.Info($"The connection to {where} agreed on {agreed}: its messages are " +
                              (IsCBORSubprotocol(Connection, agreed) ? "CBOR" : "JSON") +
                              (Connection.Encoding == cloud.charging.open.protocols.WWCP.WebSockets.MessageEncodings.Auto ? ", which its back end chose" : "") +
-                             ".", "ocpp", "connections");
+                             ".", TagsOf(Connection, "connections"));
                 }
 
                 if (keyPins is not null && client is not null)
@@ -706,11 +715,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 else
                     Log.Warning($"'{Connection.Description.FirstText()}' connected, but the client that did it could not be found again, " +
-                                 "so nothing could be said about what becomes of it.", "ocpp", "connections");
+                                 "so nothing could be said about what becomes of it.", TagsOf(Connection, "connections"));
 
                 Note(Connection, "Connected, and will come back by itself if it drops.");
 
-                ConnectionIsUp(Connection);
+                ItIsUp(Connection);
 
             }
             catch (Exception e)
@@ -804,25 +813,41 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #region (internal) IsPrimary(Connection)
 
         /// <summary>
-        /// Whether the connection leads to the back end in charge of its OCPP
-        /// node: the oldest connection of its version that connects by itself, or
-        /// another endpoint of the peer it belongs to - the one connected to where
-        /// that cannot be reached.
+        /// Whether the connection leads to the primary of its protocol: an
+        /// endpoint of the peer whose role says so (round 3 of
+        /// Node-Connections-Concept.md) - one per protocol.
         /// </summary>
         /// <remarks>
-        /// The oldest, because that is the one this station has always connected to
-        /// first. Every other connection of the version leads to a back end the
-        /// station registers with as well and answers, and tells nothing by
-        /// itself. Which one is in charge is to be said by a switchover later;
-        /// until then it is this one.
-        ///
-        /// A connection of OCPI leads to no back end in charge of anything, and
-        /// is never the primary - nor is one of OCPP passed over for it.
+        /// <para>
+        /// The role, and no longer the oldest connection: a switchover makes
+        /// another peer the primary, and from then on its endpoints lead to the
+        /// back end in charge (section 11.3 of EVQI Transport).
+        /// </para>
+        /// <para>
+        /// A node of OCPP has a node per version, and each has a CSMS. The
+        /// primary speaks one version; the node of a version the primary does
+        /// not speak is in charge of as it was before there were roles: by the
+        /// oldest connection of its version that connects by itself, or another
+        /// endpoint of the peer it belongs to - the one connected to where that
+        /// cannot be reached.
+        /// </para>
+        /// <para>
+        /// A connection of any other protocol leads to its primary only where
+        /// somebody made its peer one; nor is one of OCPP passed over for it.
+        /// </para>
         /// </remarks>
         public Boolean IsPrimary(ConnectionEntry Connection)
         {
 
+            if (Connections.PeerOf(Connection.Id) is PeerEntry own && own.Role == PeerRole.Primary)
+                return true;
+
             if (Connection.Use != ConnectionUse.OCPP)
+                return false;
+
+            // The version of OCPP the primary speaks: in charge of by the primary alone.
+            if (Connections.Primaries.TryGetValue(ConnectionUse.OCPP, out var primary) &&
+                primary.OCPPVersion == Connection.OCPPVersion)
                 return false;
 
             var oldest = Connections.Connections.
@@ -857,7 +882,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </remarks>
         protected internal virtual NetworkingNode_Id[] CSMSNamesOf(ConnectionEntry Connection)
 
-            => !Connection.Inbound && Connection.RemoteNodeId is not null
+            => Connection.Use != ConnectionUse.OCPP || (!Connection.Inbound && Connection.RemoteNodeId is not null)
                    ? []
                    : IsPrimary(Connection)
                          ? [ Connection.OCPPVersion == OCPPVersion.OCPP1_6
@@ -1284,7 +1309,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             Log.Info($"Connecting to {Where} as {Connection.Protocol} {Connection.ConnectionType} over SSH, " +
                      $"signing in with {says}; {WhatItBelieves(trust)}.",
-                     "ocpp", "connections");
+                     TagsOf(Connection, "connections"));
 
             sshTrusts[Connection.Id] = trust;
 
@@ -1296,12 +1321,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     return;
 
                 if (!Connections.TryAwaitHostKey(Connection.Id, connectedURL, shown, out var notWritten) && notWritten is not null)
-                    Log.Warning($"{Where}: the host key {shown} its server showed could not be written down: {notWritten}.", "ocpp", "connections", "ssh", "security");
+                    Log.Warning($"{Where}: the host key {shown} its server showed could not be written down: {notWritten}.", "connections", "ssh", "security");
 
                 Log.Warning($"{Where}: its server showed the host key {shown}" +
                             (before is not null ? $", in place of {before}, which waited before" : "") +
                             ". It waits for an admin to confirm it on the Connections page; nothing goes over the connection until then.",
-                            "ocpp", "connections", "ssh", "security");
+                            "connections", "ssh", "security");
 
                 SshSecurityEvent(Connection, "CsmsHostKeyAwaitingConfirmation",
                                  $"Host key {shown} of '{Connection.Id}' waits for an admin's confirmation" + (before is not null ? $", in place of {before}" : ""));
@@ -1309,7 +1334,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             };
 
             trust.OnMismatchTolerated += why => {
-                Log.Warning($"{Where}: {why}.", "ocpp", "connections", "ssh", "security");
+                Log.Warning($"{Where}: {why}.", "connections", "ssh", "security");
                 if (Connection.SshOnPinMismatch == SshOnPinMismatch.Record)
                     SshSecurityEvent(Connection, "InvalidCsmsHostKey", $"Host key {trust.Shown} of '{Connection.Id}' matches no pin; went ahead (Record)");
             };
@@ -1410,7 +1435,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 Log.Info($"The connection to {Where} agreed on {agreed}: its messages are " +
                          (IsCBORSubprotocol(Connection, agreed) ? "CBOR" : "JSON") +
                          (Connection.Encoding == cloud.charging.open.protocols.WWCP.WebSockets.MessageEncodings.Auto ? ", which its server chose" : "") +
-                         ".", "ocpp", "connections");
+                         ".", TagsOf(Connection, "connections"));
             }
 
             // As over a WebSocket: which signatures the messages for this connection get.
@@ -1425,11 +1450,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             else
                 Log.Warning($"'{Connection.Description.FirstText()}' connected, but the client that did it could not be found again, " +
-                             "so nothing could be said about what becomes of it.", "ocpp", "connections");
+                             "so nothing could be said about what becomes of it.", TagsOf(Connection, "connections"));
 
             Note(Connection, "Connected, and will come back by itself if it drops.");
 
-            ConnectionIsUp(Connection);
+            ItIsUp(Connection);
 
         }
 
@@ -1557,7 +1582,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 connectedBefore = true;
 
-                ConnectionIsUp(Connection);
+                ItIsUp(Connection);
 
                 return Task.CompletedTask;
 
@@ -1615,7 +1640,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 else if (nextAttemptIn is TimeSpan delay)
                 {
-                    Log.Debug($"'{Connection.Description.FirstText()}': trying again in {delay.TotalSeconds:F1} s (attempt {attempt + 1}).", "ocpp", "connections");
+                    Log.Debug($"'{Connection.Description.FirstText()}': trying again in {delay.TotalSeconds:F1} s (attempt {attempt + 1}).", TagsOf(Connection, "connections"));
                     NextAttempt(Connection, attempt + 1, delay);
                 }
 
@@ -1663,12 +1688,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 Log.Warning($"'{Connection.Description.FirstText()}' learned the host key {learned} on its first connection. It is on probation for " +
                             $"{Connection.SshProbationTime.TotalMinutes:0.#} minute(s): until a signed pin set confirms it, this {NodeNoun} " +
                              "executes nothing its server asks but such a pin set.",
-                            "ocpp", "connections", "ssh", "security");
+                            TagsOf(Connection, "connections", "ssh", "security"));
 
             else if (notWritten is not null)
                 Log.Warning($"'{Connection.Description.FirstText()}' learned the host key {learned} on its first connection, and it could not be " +
                             $"written down: {notWritten}. It is on probation all the same.",
-                            "ocpp", "connections", "ssh", "security");
+                            TagsOf(Connection, "connections", "ssh", "security"));
 
             StartProbationClock(Connection, Trust, Client, learned);
 
@@ -1765,7 +1790,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 Log.Warning($"'{Connection.Description.FirstText()}': no signed pin set confirmed the host key {Learned} within " +
                             $"{Connection.SshProbationTime.TotalMinutes:0.#} minute(s), so it is forgotten, and the connection is made anew.",
-                            "ocpp", "connections", "ssh", "security");
+                            TagsOf(Connection, "connections", "ssh", "security"));
 
                 foreach (var probation in onIt)
                 {
@@ -1890,7 +1915,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             }
             catch (Exception e)
             {
-                Log.Debug($"A connection to {Client.TransportDescription} did not close cleanly: {e.Message}", "ocpp", "connections");
+                Log.Debug($"A connection to {Client.TransportDescription} did not close cleanly: {e.Message}", "connections");
             }
 
             // And the SSH peer it was a channel of, with its connection.
@@ -2008,7 +2033,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (Client.ReconnectPolicy is null)
                     return Task.CompletedTask;
 
-                Log.Debug($"'{Connection.Description.FirstText()}': trying again in {delay.TotalSeconds:F1} s (attempt {attempt}).", "ocpp", "connections");
+                Log.Debug($"'{Connection.Description.FirstText()}': trying again in {delay.TotalSeconds:F1} s (attempt {attempt}).", TagsOf(Connection, "connections"));
 
                 NextAttempt(Connection, attempt, delay);
 
@@ -2050,7 +2075,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 connectedBefore = true;
 
-                ConnectionIsUp(Connection);
+                ItIsUp(Connection);
 
                 return Task.CompletedTask;
 
@@ -2060,23 +2085,32 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) SendWhatWaits(Connection)
+        #region (protected) SendWhatWaits(Connection)
 
         /// <summary>
-        /// Send what waits in the queue of the connection's version of OCPP,
-        /// now that the CSMS can be reached and has accepted this station: what
-        /// was said before is not left until the next thing there is to say.
+        /// Send what waits for the peer of the given connection, now that it
+        /// can be reached and is ready to be sent to - see <see cref="ReadyToSend(ConnectionEntry)"/>:
+        /// what was said before is not left until the next thing there is to say.
         /// </summary>
         /// <remarks>
-        /// Not waited for. A CSMS slow to answer holds up the queue and not the
+        /// Not waited for. A peer slow to answer holds up its queue and not the
         /// connection, and what it does not take stays in the queue.
         /// </remarks>
         protected void SendWhatWaits(ConnectionEntry Connection)
         {
 
-            var sending = FlushOfflineQueueOf(Connection.OCPPVersion);
+            Task sending;
 
-            _ = sending.ContinueWith(task => Log.Warning($"Sending what waited for '{Connection.Description.FirstText()}' failed: {task.Exception?.GetBaseException().Message}", "ocpp", "connections"),
+            try
+            {
+                sending = ReadyToSend(Connection);
+            }
+            catch (Exception e)
+            {
+                sending = Task.FromException(e);
+            }
+
+            _ = sending.ContinueWith(task => Log.Warning($"Sending what waited for '{Connection.Description.FirstText()}' failed: {task.Exception?.GetBaseException().Message}", TagsOf(Connection, "connections")),
                                      TaskContinuationOptions.OnlyOnFaulted);
 
         }
@@ -2096,13 +2130,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // connected, and what is said of it stays that it is waited for.
             if (Connection.Inbound && !IsUp(Connection))
             {
-                Log.Debug($"'{Connection.Description.FirstText()}': {What} - said after it went, and so not of how it stands.", "ocpp", "connections", "inbound");
+                Log.Debug($"'{Connection.Description.FirstText()}': {What} - said after it went, and so not of how it stands.", TagsOf(Connection, "connections", "inbound"));
                 return;
             }
 
             Record(Connection, ConnectionStatus.Connected, What);
 
-            Log.Info($"'{Connection.Description.FirstText()}': {What}", "ocpp", "connections");
+            Log.Info($"'{Connection.Description.FirstText()}': {What}", TagsOf(Connection, "connections"));
 
         }
 
@@ -2152,7 +2186,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // A warning and not an error: the station is doing what it can,
             // and the thing that is wrong is normally somewhere else and
             // normally fixable from the page this message is visible on.
-            Log.Warning(What, "ocpp", "connections");
+            Log.Warning(What, "connections");
 
         }
 
@@ -2276,8 +2310,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
             var steps  = new List<JObject>();
             var done   = false;
 
-            // What is asked in OCPP once it is connected, and what came of it.
-            TestRequest? asked = null;
+            // What is asked in the protocol of the connection once it is
+            // connected, and what came of it.
+            ConnectionProbe? asked = null;
+            var askTheProtocol = false;
 
             // The key pin of the key the server of a wss:// connection showed,
             // whether it was believed or not: what somebody commissioning the
@@ -2321,8 +2357,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (shownKeyPin is not null)
                     result.Add(new JProperty("serverKeyPin", shownKeyPin.ToHex()));
 
+                // Under the name of the protocol it was asked in: "ocpp".
                 if (asked is not null && asked.WasSent)
-                    result.Add(new JProperty("ocpp", asked.ToJSON()));
+                    result.Add(new JProperty((Connection?.Use ?? ConnectionUse.OCPP).ToString().ToLowerInvariant(), asked.ToJSON()));
 
                 return result;
 
@@ -2357,22 +2394,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 case "":
                 case TestAsksHeartbeat:
-                    asked = new TestRequest("Heartbeat", clock, TimeProvider, NodeNoun);
+                case TestAsksProbe:
+                    askTheProtocol = true;
                     break;
 
                 case TestAsksNothing:
                     break;
 
                 default:
-                    Step("error", $"'{OCPPRequest!.Trim()}' is nothing a connection test asks in OCPP: it is '{TestAsksHeartbeat}', " +
-                                  $"which it is where nothing is said, or '{TestAsksNothing}'.");
+                    Step("error", $"'{OCPPRequest!.Trim()}' is nothing a connection test asks: it is '{TestAsksProbe}' - what the protocol of the " +
+                                  $"connection asks, the Heartbeat of OCPP -, which it is where nothing is said, or '{TestAsksNothing}'.");
                     return Done(null, false);
 
             }
-
-            // Nothing is asked in OCPP over a connection that carries OCPI.
-            if (ConnectionEntry.UseOf(type) != ConnectionUse.OCPP)
-                asked = null;
 
             // A throwaway, so that everything below reads one shape whether it
             // came from the store or from a form. Nothing writes it anywhere.
@@ -2398,6 +2432,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  Encoding:                   encoding    ?? cloud.charging.open.protocols.WWCP.WebSockets.MessageEncodings.JSON,
                                  OCPIVersion:                ocpiVersion
                              );
+
+            // What the protocol of the connection asks, to see whether it is
+            // spoken there: OCPP a Heartbeat. Nothing, where it asks nothing.
+            if (askTheProtocol)
+                asked = ConnectingOf(connection).Probe(connection)?.Start(clock, TimeProvider, connection.Use.ToString(), NodeNoun);
 
             // What it names as a list goes before the one certificate.
             if (Identities is not null)
@@ -2430,7 +2469,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             }
 
-            Log.Info($"Testing the connection to '{connection.Description.FirstText()}' ({connection.URL}) ...", "ocpp", "connections", "test");
+            Log.Info($"Testing the connection to '{connection.Description.FirstText()}' ({connection.URL}) ...", TagsOf(connection, "connections", "test"));
 
             #region What is going to be tried
 
@@ -2459,7 +2498,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (!SshLoginOf(connection, key, out sshLogin, out sshTrust, out var signsIn, out var notSSH, ForTest: true))
                 {
                     Step("error", $"Not tried: {notSSH}.");
-                    Log.Warning($"The connection test for '{connection.Description.FirstText()}' was not run: {notSSH}.", "ocpp", "connections", "test");
+                    Log.Warning($"The connection test for '{connection.Description.FirstText()}' was not run: {notSSH}.", TagsOf(connection, "connections", "test"));
                     return Done(connection, false);
                 }
 
@@ -2517,7 +2556,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (!WhatItProvesItselfWith(connection, out basic, out totp, out totpLogin, out certificates, out var proves, out var wrong))
                 {
                     Step("error", $"Not tried: {wrong}.");
-                    Log.Warning($"The connection test for '{connection.Description.FirstText()}' was not run: {wrong}.", "ocpp", "connections", "test");
+                    Log.Warning($"The connection test for '{connection.Description.FirstText()}' was not run: {wrong}.", TagsOf(connection, "connections", "test"));
                     return Done(connection, false);
                 }
 
@@ -2563,7 +2602,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                               "Nothing else is asked, so the rest was not tried.");
 
                 Log.Warning($"The connection test for '{connection.Description.FirstText()}' could not look up '{host}': {e.Message}",
-                            "ocpp", "connections", "test");
+                            TagsOf(connection, "connections", "test"));
 
                 return Done(connection, false);
 
@@ -2615,7 +2654,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                               $"There is nothing to speak {(connection.IsSSH ? "SSH" : "WebSocket")} to, so the rest was not tried.");
 
                 Log.Warning($"The connection test for '{connection.Description.FirstText()}' found nothing at {host}:{port}: {why}.",
-                            "ocpp", "connections", "test");
+                            TagsOf(connection, "connections", "test"));
 
                 return Done(connection, false);
 
@@ -2797,7 +2836,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  "or went away before saying anything.");
 
                     Log.Warning($"The connection test for '{connection.Description.FirstText()}' did not get through: {response.HTTPStatusCode}.",
-                                "ocpp", "connections", "test");
+                                TagsOf(connection, "connections", "test"));
 
                     return Done(connection, false);
 
@@ -2835,7 +2874,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                   $"{connection.Use} as CBOR, and a connection that says \"cbor\" speaks nothing else. The {NodeNoun} would let go of it again.");
 
                     Log.Warning($"The connection test for '{connection.Description.FirstText()}' got through, and its back end does not speak CBOR.",
-                                "ocpp", "connections", "test");
+                                TagsOf(connection, "connections", "test"));
 
                     return Done(connection, false);
 
@@ -2880,7 +2919,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     Step("error", $"Closed. The connection can be made, and what the {NodeNoun} asked on it was not answered.");
 
                     Log.Warning($"The connection test for '{connection.Description.FirstText()}' got through, and its {asked!.Action} was not answered.",
-                                "ocpp", "connections", "test");
+                                TagsOf(connection, "connections", "test"));
 
                     return Done(connection, false);
 
@@ -2890,7 +2929,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 #endregion
 
-                Log.Notice($"The connection test for '{connection.Description.FirstText()}' got through.", "ocpp", "connections", "test");
+                Log.Notice($"The connection test for '{connection.Description.FirstText()}' got through.", TagsOf(connection, "connections", "test"));
 
                 return Done(connection, true);
 
@@ -2905,7 +2944,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 Step("error", $"{e.GetType().Name}: {e.Message}");
 
-                Log.Warning($"The connection test for '{connection.Description.FirstText()}' failed: {e.Message}", "ocpp", "connections", "test");
+                Log.Warning($"The connection test for '{connection.Description.FirstText()}' failed: {e.Message}", TagsOf(connection, "connections", "test"));
 
                 return Done(connection, false);
 
@@ -2923,188 +2962,6 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     catch
                     { }
                 }
-            }
-
-        }
-
-        #endregion
-
-        #region (private class) TestRequest
-
-        /// <summary>
-        /// What a connection test asks in OCPP once it is connected, and what
-        /// came of it: the request as it was sent, the answer as it came, and
-        /// how long that took.
-        /// </summary>
-        /// <remarks>
-        /// A Heartbeat, and written by hand: it is the one request that is the
-        /// same in OCPP 1.6 and 2.x, asks nothing of the back end but the time,
-        /// and changes nothing there - a BootNotification would register a
-        /// station that is only being tried. It does not go through the OCPP
-        /// nodes, as the test's connection does not: nothing of a test reaches
-        /// them.
-        ///
-        /// An error is an answer. A back end that has not accepted a
-        /// BootNotification of this station may answer anything else with a
-        /// CALLERROR (OCPP 2.x: SecurityError), and it has then read a
-        /// request and answered it in OCPP, which is what was asked.
-        /// </remarks>
-        protected sealed class TestRequest(String Action, Stopwatch Clock, TimeProvider TimeProvider, String NodeNoun)
-        {
-
-            private readonly TaskCompletionSource<JArray> answer = new (TaskCreationOptions.RunContinuationsAsynchronously);
-
-            private Int64?           sentAt_ms;
-            private Int64?           answeredAt_ms;
-            private DateTimeOffset?  answeredAt;
-            private JArray?          answered;
-
-            /// <summary>The action of the request: "Heartbeat".</summary>
-            public String   Action   { get; } = Action;
-
-            /// <summary>What its answer is known by.</summary>
-            public String   Id       { get; } = "test-" + Guid.NewGuid().ToString("N")[..12];
-
-            /// <summary>The request as it is sent: an OCPP CALL.</summary>
-            public JArray   Message
-                => new (2, Id, Action, new JObject());
-
-            /// <summary>Whether it was sent at all: not where the connection did not come that far.</summary>
-            public Boolean  WasSent
-                => sentAt_ms.HasValue;
-
-            /// <summary>
-            /// Whether the given text is the answer to this request - a
-            /// CALLRESULT or a CALLERROR with its id - which is then kept.
-            /// </summary>
-            public Boolean IsAnsweredBy(String Text)
-            {
-
-                try
-                {
-
-                    if (JToken.Parse(Text) is JArray { Count: >= 2 } message &&
-                        message[0].Type == JTokenType.Integer &&
-                        message[0].Value<Int32>() is 3 or 4   &&
-                        message[1].Type == JTokenType.String  &&
-                        message[1].Value<String>() == Id)
-                    {
-
-                        answeredAt_ms ??= Clock.ElapsedMilliseconds;
-                        answeredAt    ??= TimeProvider.GetUtcNow();
-
-                        return answer.TrySetResult(message);
-
-                    }
-
-                }
-                catch (Newtonsoft.Json.JsonException)
-                { }
-
-                return false;
-
-            }
-
-            /// <summary>
-            /// Send it, wait for its answer, and say what came of it.
-            /// </summary>
-            /// <param name="Send">Sends a text over the connection, and says whether it left.</param>
-            /// <param name="Step">Writes down what happened.</param>
-            /// <param name="Within">How long the answer is waited for.</param>
-            /// <returns>Whether it was answered, by a result or by an error.</returns>
-            public async Task<Boolean> Ask(Func<String, Task<Boolean>>  Send,
-                                           Action<String, String>       Step,
-                                           TimeSpan                     Within,
-                                           CancellationToken            CancellationToken)
-            {
-
-                var text = Message.ToString(Newtonsoft.Json.Formatting.None);
-
-                Step("info", $"Asking in OCPP, to see whether it is spoken here: {text}");
-
-                sentAt_ms = Clock.ElapsedMilliseconds;
-
-                if (!await Send(text))
-                {
-                    Step("error", $"The {Action} could not be sent: the connection was gone.");
-                    return false;
-                }
-
-                try
-                {
-                    answered = await answer.Task.WaitAsync(Within, CancellationToken);
-                }
-                catch (TimeoutException)
-                {
-                    Step("error", $"No answer to the {Action} within {Within.TotalSeconds.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} second(s). Whatever is there took the " +
-                                   "connection, and does not answer OCPP on it.");
-                    return false;
-                }
-
-                var took = answeredAt_ms!.Value - sentAt_ms.Value;
-                var said = answered.ToString(Newtonsoft.Json.Formatting.None);
-
-                if (said.Length > 400)
-                    said = said[..400] + " ...";
-
-                if (answered[0].Value<Int32>() == 3)
-                {
-
-                    // What a Heartbeat is answered with: the time of the back
-                    // end, which says how far this station's clock is from it.
-                    var theirs = answered.Count > 2 && answered[2] is JObject payload &&
-                                 payload["currentTime"] is JValue { Value: not null } currentTime
-                                     ? currentTime.Type == JTokenType.Date
-                                           ? new DateTimeOffset(currentTime.Value<DateTime>().ToUniversalTime())
-                                           : DateTimeOffset.TryParse(currentTime.Value<String>(),
-                                                                     System.Globalization.CultureInfo.InvariantCulture,
-                                                                     System.Globalization.DateTimeStyles.AssumeUniversal |
-                                                                     System.Globalization.DateTimeStyles.AdjustToUniversal,
-                                                                     out var parsed)
-                                                 ? parsed
-                                                 : (DateTimeOffset?) null
-                                     : null;
-
-                    Step("notice", $"Answered after {took} ms: {said}" +
-                                   (theirs is { } time
-                                        ? $" Its clock says {time.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fffZ}, " +
-                                          $"{Math.Abs((Int64) (time - answeredAt!.Value).TotalMilliseconds)} ms " +
-                                          $"{(time >= answeredAt.Value ? "ahead of" : "behind")} this {NodeNoun}'s."
-                                        : ""));
-
-                }
-
-                else
-                    Step("warning", $"Answered after {took} ms, with an error: {said} OCPP is spoken here. A back end answers so " +
-                                     "where it does not take the request - one that has not accepted a BootNotification of this " +
-                                     $"{NodeNoun} yet may.");
-
-                return true;
-
-            }
-
-            /// <summary>
-            /// What was asked and what came of it, for the answer of the test.
-            /// </summary>
-            public JObject ToJSON()
-            {
-
-                var json = new JObject(
-                               new JProperty("request",   Action),
-                               new JProperty("sent",      Message),
-                               new JProperty("sentAt_ms", sentAt_ms),
-                               new JProperty("answered",  answered is not null)
-                           );
-
-                if (answered is not null)
-                {
-                    json.Add(new JProperty("answer",        answered));
-                    json.Add(new JProperty("error",         answered[0].Value<Int32>() == 4));
-                    json.Add(new JProperty("roundTrip_ms",  answeredAt_ms!.Value - sentAt_ms!.Value));
-                }
-
-                return json;
-
             }
 
         }
@@ -3162,7 +3019,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         protected async Task<JObject> TestOverSSH(ConnectionEntry                      Connection,
                                                 SSHClientOptions                     Login,
                                                 SshHostKeyTrust                      Trust,
-                                                TestRequest?                         Asked,
+                                                ConnectionProbe?                     Asked,
                                                 Action<String, String>               Step,
                                                 Func<ConnectionEntry?, Boolean, JObject>  Done,
                                                 CancellationToken                    CancellationToken)
@@ -3234,7 +3091,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                   $"connection that says \"cbor\" speaks nothing else. The {NodeNoun} would let go of it again.");
 
                     Log.Warning($"The connection test for '{Connection.Description.FirstText()}' got through, and its back end does not speak CBOR.",
-                                "ocpp", "connections", "test");
+                                TagsOf(Connection, "connections", "test"));
 
                     return Done(Connection, false);
 
@@ -3285,7 +3142,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     Step("error", $"Closed. The connection can be made, and what the {NodeNoun} asked on it was not answered.");
 
                     Log.Warning($"The connection test for '{Connection.Description.FirstText()}' got through, and its {Asked!.Action} was not answered.",
-                                "ocpp", "connections", "test");
+                                TagsOf(Connection, "connections", "test"));
 
                     return Done(Connection, false);
 
@@ -3293,7 +3150,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 Step("notice", "Closed. The connection can be made.");
 
-                Log.Notice($"The connection test for '{Connection.Description.FirstText()}' got through.", "ocpp", "connections", "test");
+                Log.Notice($"The connection test for '{Connection.Description.FirstText()}' got through.", TagsOf(Connection, "connections", "test"));
 
                 return Done(Connection, true);
 
@@ -3328,7 +3185,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 }
 
                 Log.Warning($"The connection test for '{Connection.Description.FirstText()}' failed: " +
-                            $"{(Trust.Refused ? Trust.WhyRefused() : ReasonOf(e.GetBaseException()))}", "ocpp", "connections", "test");
+                            $"{(Trust.Refused ? Trust.WhyRefused() : ReasonOf(e.GetBaseException()))}", TagsOf(Connection, "connections", "test"));
 
                 return Done(Connection, false);
 
@@ -3409,7 +3266,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     }
                     catch (Exception e)
                     {
-                        Log.Debug($"A connection to {client.RemoteURL} did not close cleanly: {e.Message}", "ocpp", "connections");
+                        Log.Debug($"A connection to {client.RemoteURL} did not close cleanly: {e.Message}", "connections");
                     }
                 }
 
@@ -3429,7 +3286,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 {
 
                     Log.Notice($"{Because}, so what the OCPP nodes it replaced were connected to was hung up " +
-                               $"({clients.Length + sshClients.Length} connection(s)); it is connected again.", "ocpp", "connections");
+                               $"({clients.Length + sshClients.Length} connection(s)); it is connected again.", "connections");
 
                     await ConnectConfiguredConnections();
 
@@ -3475,7 +3332,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 }
                 catch (Exception e)
                 {
-                    Log.Debug($"A connection to {client.RemoteURL} did not close cleanly: {e.Message}", "ocpp", "connections");
+                    Log.Debug($"A connection to {client.RemoteURL} did not close cleanly: {e.Message}", "connections");
                 }
             }
 

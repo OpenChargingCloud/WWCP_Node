@@ -143,7 +143,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                                 return Task.FromResult<String[]>([ error ]);
 
                             cli.Node.Log.Notice($"{cli.Caller.Asker} confirmed the key {confirmed} of connection '{id}' at the command line.",
-                                                cli.Caller.Tags("ocpp", "connections", "security"));
+                                                cli.Caller.Tags("connections", "security"));
 
                             return Task.FromResult<String[]>([ $"Confirmed {confirmed} for '{id}': it is pinned from now on, and the connection is made again with it." ]);
 
@@ -156,7 +156,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                                 return Task.FromResult<String[]>([ error ]);
 
                             cli.Node.Log.Notice($"{cli.Caller.Asker} turned down the key {rejected} of connection '{id}' at the command line.",
-                                                cli.Caller.Tags("ocpp", "connections", "security"));
+                                                cli.Caller.Tags("connections", "security"));
 
                             return Task.FromResult<String[]>([ $"Turned down {rejected} for '{id}': the connection is not made until somebody saves it again or confirms a key." ]);
 

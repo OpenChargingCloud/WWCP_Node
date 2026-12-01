@@ -406,9 +406,37 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 return false;
             }
 
-            if (!ConnectionEntry.TryParseVersion(JSON.Value<String>("ocppVersion"), out var version))
+            // What its endpoints carry, as a node writes it beside its OCPP
+            // version: read for what it says of that version, where that is
+            // not there - a file of a node that writes it no more.
+            ProtocolVersion? protocol = null;
+
+            if (JSON[ConnectionEntry.ProtocolKey] is JToken protocolJSON && protocolJSON.Type != JTokenType.Null)
+            {
+
+                if (protocolJSON.Type != JTokenType.String || !ProtocolVersion.TryParse(protocolJSON.Value<String>(), out var said))
+                {
+                    Error = $"Peer '{id}' carries no protocol known here: '{protocolJSON}'.";
+                    return false;
+                }
+
+                protocol = said;
+
+            }
+
+            var versionText = JSON.Value<String>("ocppVersion") ??
+                              (protocol is { Use: ConnectionUse.OCPP } ocpp ? ocpp.Version : null) ??
+                              (protocol is not null ? ConnectionEntry.AsText(OCPPVersion.OCPP2_1) : null);
+
+            if (!ConnectionEntry.TryParseVersion(versionText, out var version))
             {
                 Error = $"Peer '{id}' speaks no OCPP version known here: '{JSON.Value<String>("ocppVersion")}'.";
+                return false;
+            }
+
+            if (protocol is { Use: ConnectionUse.OCPP } ocppProtocol && ocppProtocol != (ProtocolVersion) version)
+            {
+                Error = $"Peer '{id}' carries {ocppProtocol.AsText()} as '{ConnectionEntry.ProtocolKey}' says, and {ConnectionEntry.AsText(version)} as 'ocppVersion' says.";
                 return false;
             }
 
@@ -440,6 +468,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
                 var copy = (JObject) endpointJSON.DeepClone();
                 copy["ocppVersion"] = ConnectionEntry.AsText(version);
+                copy.Remove(ConnectionEntry.ProtocolKey);
                 Endpoints.Add(copy);
 
             }
@@ -464,16 +493,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         /// <summary>
         /// The peer as peers.json holds it, with its endpoints in it; an
-        /// endpoint leaves its OCPP version to its peer.
+        /// endpoint leaves its OCPP version, and what it carries, to its peer.
         /// </summary>
         public JObject ToJSON(IEnumerable<ConnectionEntry> Endpoints)
         {
+
+            var endpoints = Endpoints.ToArray();
 
             var json = new JObject(
                            new JProperty("id",           Id),
                            new JProperty("description",  Description.ToJSON()),
                            new JProperty("kind",         Kind.ToString()),
                            new JProperty("role",         Role.ToString()),
+                           new JProperty(ConnectionEntry.ProtocolKey, ProtocolOf(endpoints).AsText()),
                            new JProperty("ocppVersion",  ConnectionEntry.AsText(OCPPVersion))
                        );
 
@@ -483,9 +515,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             json.Add(new JProperty("createdAt",  CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
 
             json.Add(new JProperty("endpoints",  new JArray(
-                Endpoints.Select(endpoint => {
+                endpoints.Select(endpoint => {
                     var endpointJSON = endpoint.ToJSON();
                     endpointJSON.Remove("ocppVersion");
+                    endpointJSON.Remove(ConnectionEntry.ProtocolKey);
                     endpointJSON.Remove("warnings");
                     return endpointJSON;
                 }))));
@@ -502,16 +535,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// The peer as the web interface is told of it: its endpoints by id,
         /// since the connections are listed beside it with their warnings.
         /// </summary>
-        public JObject ToAPIJSON()
+        /// <param name="Endpoints">Its endpoints, for what they carry; none to say only its OCPP version.</param>
+        public JObject ToAPIJSON(IEnumerable<ConnectionEntry>? Endpoints = null)
         {
 
             var json = new JObject(
                            new JProperty("id",           Id),
                            new JProperty("description",  Description.ToJSON()),
                            new JProperty("kind",         Kind.ToString()),
-                           new JProperty("role",         Role.ToString()),
-                           new JProperty("ocppVersion",  ConnectionEntry.AsText(OCPPVersion))
+                           new JProperty("role",         Role.ToString())
                        );
+
+            if (Endpoints is not null)
+                json.Add(new JProperty(ConnectionEntry.ProtocolKey, ProtocolOf([.. Endpoints]).AsText()));
+
+            json.Add(new JProperty("ocppVersion",  ConnectionEntry.AsText(OCPPVersion)));
 
             if (Identity is not null)  json.Add(new JProperty("identity",  Identity));
             if (Rights   is not null)  json.Add(new JProperty("rights",    Rights.ToJSON()));
@@ -522,6 +560,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             return json;
 
         }
+
+        #endregion
+
+        #region ProtocolOf(Endpoints)
+
+        /// <summary>
+        /// What a peer carries: what its first endpoint does - its endpoints are
+        /// alternatives of one another -, and its OCPP version where it has none.
+        /// </summary>
+        /// <param name="Endpoints">Its endpoints, in their order.</param>
+        public ProtocolVersion ProtocolOf(IReadOnlyList<ConnectionEntry> Endpoints)
+
+            => Endpoints.Count > 0
+                   ? Endpoints[0].Protocol
+                   : OCPPVersion;
 
         #endregion
 

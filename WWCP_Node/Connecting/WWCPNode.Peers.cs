@@ -106,6 +106,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         }
 
         protected readonly Dictionary<String, LiveEndpoint>  livePeers  = [];
+
+        /// <summary>
+        /// The primary of every protocol, by the id of its peer, as the node
+        /// last connected to them: what a switchover is told against - see
+        /// <see cref="AfterSwitch(ConnectionUse, PeerEntry, PeerEntry)"/>.
+        /// </summary>
+        private Dictionary<ConnectionUse, String> primaryPeerIds = [];
         protected readonly SemaphoreSlim                      liveLock   = new (1, 1);
 
         /// <summary>
@@ -169,13 +176,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 }
 
                 peersConnected = true;
+                primaryPeerIds = Connections.Primaries.ToDictionary(primary => primary.Key, primary => primary.Value.Id);
 
                 if (peers.Length == 0 && onDemand.Length == 0)
                 {
                     Log.Info(connections.Count == 0
                                  ? $"No connections are configured; this {NodeNoun} connects nowhere."
                                  : $"None of the {connections.Count} configured connection(s) is set to connect by itself.",
-                             "ocpp", "connections");
+                             "connections");
                     return;
                 }
 
@@ -376,7 +384,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                        : peer.EndpointIds[next.Value];
 
                     Log.Notice($"'{Live.Connection.Description.FirstText()}' of '{peer.Description.FirstText()}' could not be reached - {Why}; '{nextName}' is connected to instead.",
-                               "ocpp", "connections");
+                               TagsOf(Live.Connection, "connections"));
 
                     await HangUpEndpoint(Live, $"Failing over: {Why}.");
 
@@ -388,7 +396,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     {
 
                         Log.Notice($"None of the endpoints of '{peer.Description.FirstText()}' could be reached; they are tried again in " +
-                                   $"{FailoverPause.TotalSeconds:0} s.", "ocpp", "connections");
+                                   $"{FailoverPause.TotalSeconds:0} s.", "connections");
 
                         liveLock.Release();
 
@@ -418,7 +426,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 }
                 catch (Exception e)
                 {
-                    Log.Warning($"Going on to the next endpoint of '{peer.Description.FirstText()}' failed: {e.Message}", "ocpp", "connections");
+                    Log.Warning($"Going on to the next endpoint of '{peer.Description.FirstText()}' failed: {e.Message}", "connections");
                 }
                 finally
                 {
@@ -448,6 +456,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (!started || !peersConnected)
                 return;
+
+            // The protocols whose primary is another peer now: told once the
+            // connections are taken, and outside the lock - what a protocol
+            // does after a switch may take as long as its back end does.
+            var switched = new List<(ConnectionUse Use, PeerEntry? From, PeerEntry To)>();
 
             await liveLock.WaitAsync();
 
@@ -485,7 +498,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     else if (Connections.ConnectionRevisionOf(entry.Id) != live.Revision)
                         why = $"'{entry.Description.FirstText()}' was changed";
 
-                    else if (IsPrimary(entry) != live.Primary)
+                    // Connected anew, as the names it is reached by beside its
+                    // own - the CSMS's - go with it: OCPP's alone.
+                    else if (entry.Use == ConnectionUse.OCPP && IsPrimary(entry) != live.Primary)
                         why = $"which back end is in charge of OCPP {ConnectionEntry.AsText(entry.OCPPVersion)} changed";
 
                     else if (WhatItIsConnectedOn(entry) != live.ConnectedOn)
@@ -516,7 +531,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         livePeers.Remove(live.PeerId);
                     }
 
-                    Log.Notice($"{why}: it is hung up{(connectAgain.ContainsKey(live.PeerId) || connectAgainOnDemand.Contains(live.Connection.Id) ? " and connected again" : "")}.", "ocpp", "connections");
+                    Log.Notice($"{why}: it is hung up{(connectAgain.ContainsKey(live.PeerId) || connectAgainOnDemand.Contains(live.Connection.Id) ? " and connected again" : "")}.", TagsOf(live.Connection, "connections"));
 
                     await HangUpEndpoint(live, $"{why}.");
 
@@ -579,20 +594,47 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                     ? again
                                     : StartOf(peer, connections);
 
-                    Log.Info($"'{peer.Description.FirstText()}' is connected to{(connectAgain.ContainsKey(peer.Id) ? " again" : "")}, as written down now.", "ocpp", "connections");
+                    Log.Info($"'{peer.Description.FirstText()}' is connected to{(connectAgain.ContainsKey(peer.Id) ? " again" : "")}, as written down now.", "connections");
 
                     await ConnectToPeer(peer, index, null, default);
 
                 }
 
+                var primaries = Connections.Primaries;
+
+                foreach (var (use, now) in primaries)
+                    if (!primaryPeerIds.TryGetValue(use, out var before) || before != now.Id)
+                        switched.Add((use, before is not null ? peers.GetValueOrDefault(before) : null, now));
+
+                primaryPeerIds = primaries.ToDictionary(primary => primary.Key, primary => primary.Value.Id);
+
             }
             catch (Exception e)
             {
-                Log.Warning($"Taking the changed connections failed: {e.Message}", "ocpp", "connections");
+                Log.Warning($"Taking the changed connections failed: {e.Message}", "connections");
             }
             finally
             {
                 liveLock.Release();
+            }
+
+            foreach (var (use, from, to) in switched)
+            {
+
+                Log.Notice($"'{to.Description.FirstText()}' is the primary of {use} now" +
+                           (from is not null ? $", in place of '{from.Description.FirstText()}'." : "."),
+                           use.ToString().ToLowerInvariant(), "connections");
+
+                try
+                {
+                    await AfterSwitch(use, from, to);
+                }
+                catch (Exception e)
+                {
+                    Log.Warning($"What follows the switch to '{to.Description.FirstText()}' as the primary of {use} failed: {e.Message}",
+                                use.ToString().ToLowerInvariant(), "connections");
+                }
+
             }
 
         }
@@ -628,7 +670,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             }
             catch (Exception e)
             {
-                Log.Debug($"The connection to {Live.Connection.URL} did not close cleanly: {e.Message}", "ocpp", "connections");
+                Log.Debug($"The connection to {Live.Connection.URL} did not close cleanly: {e.Message}", TagsOf(Live.Connection, "connections"));
             }
 
             EndRegistrationOf(Live.Connection);
@@ -783,7 +825,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             }
 
-            Log.Info($"'{entry.Description.FirstText()}' of '{peer.Description.FirstText()}' is connected on demand.", "ocpp", "connections");
+            Log.Info($"'{entry.Description.FirstText()}' of '{peer.Description.FirstText()}' is connected on demand.", TagsOf(entry, "connections"));
 
             await ConnectToPeer(peer, peer.EndpointIds.ToList().IndexOf(entry.Id), null, CancellationToken, OnDemand: true);
 
@@ -838,7 +880,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     livePeers.Remove(live.PeerId);
                 }
 
-                Log.Info($"'{description}' is hung up on demand.", "ocpp", "connections");
+                Log.Info($"'{description}' is hung up on demand.", "connections");
 
                 await HangUpEndpoint(live, "Hung up on demand.");
 

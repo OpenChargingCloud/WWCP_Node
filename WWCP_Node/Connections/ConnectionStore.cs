@@ -103,7 +103,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// The directory beside the configuration file, when nobody says
         /// otherwise.
         /// </summary>
-        public const String  DefaultDirectoryName    = "ocpp-connections";
+        /// <remarks>
+        /// It was <see cref="OldDirectoryName"/> while the connections of a node
+        /// were OCPP's alone; a store made where that one is and this one is not
+        /// yet moves it here once - see the constructor.
+        /// </remarks>
+        public const String  DefaultDirectoryName    = "connections";
+
+        /// <summary>
+        /// The directory the connections lived in before round 3 of
+        /// Node-Connections-Concept.md: moved to <see cref="DefaultDirectoryName"/>
+        /// when a store is first made beside it.
+        /// </summary>
+        public const String  OldDirectoryName        = "ocpp-connections";
 
         /// <summary>
         /// The file the credentials live in - owner-readable only.
@@ -246,6 +258,34 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         }
 
         /// <summary>
+        /// What the endpoints of the given peer carry - OCPP for one without
+        /// endpoints.
+        /// </summary>
+        public ConnectionUse UseOf(PeerEntry Peer)
+        {
+            lock (updateLock)
+                return UseOfUnlocked(Peer);
+        }
+
+        /// <summary>
+        /// The primary of every protocol that has one: OCPP's - the back end in
+        /// charge of this node -, and that of any other protocol somebody made
+        /// one of (round 3 of Node-Connections-Concept.md).
+        /// </summary>
+        public IReadOnlyDictionary<ConnectionUse, PeerEntry> Primaries
+        {
+            get
+            {
+                lock (updateLock)
+                    return peers.Values.
+                               Where       (peer => peer.Role == PeerRole.Primary).
+                               GroupBy     (UseOfUnlocked).
+                               ToDictionary(sameUse => sameUse.Key,
+                                            sameUse => sameUse.First());
+            }
+        }
+
+        /// <summary>
         /// What became of connections.json when the peers were made of it, if
         /// they were.
         /// </summary>
@@ -337,16 +377,94 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// The connections and credentials in the given directory; it need not
         /// exist yet.
         /// </summary>
+        /// <remarks>
+        /// A directory named <see cref="DefaultDirectoryName"/> that is not there
+        /// yet, beside one named <see cref="OldDirectoryName"/>, is that one: it
+        /// is moved, once, as a whole - see <see cref="MoveTheOldDirectory"/>.
+        /// </remarks>
         public ConnectionStore(String?        Path           = null,
                                TimeProvider?  TimeProvider   = null,
                                String?        NodeNoun       = null)
         {
 
-            this.Path          = System.IO.Path.GetFullPath(Path ?? DefaultDirectoryName);
             this.TimeProvider  = TimeProvider ?? System.TimeProvider.System;
             this.nodeNoun      = NodeNoun;
+            this.Path          = MoveTheOldDirectory(System.IO.Path.GetFullPath(Path ?? DefaultDirectoryName));
 
             Reload();
+
+        }
+
+        #endregion
+
+
+        #region (private) MoveTheOldDirectory(Path)
+
+        /// <summary>
+        /// The directory the store is in: the given one, after the one it was
+        /// called before round 3 is moved to it where that is still there and
+        /// the given one is not yet.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Moved and not copied, as Achim decided: a move within one directory
+        /// is one step that either happens or does not, and every file in it -
+        /// the credentials, the private keys of the SSH client in their
+        /// directory - keeps who may read it. A copy would have to give each of
+        /// them its restriction again, and would leave two directories that
+        /// drift apart. A version of the node from before, started afterwards,
+        /// finds no connections where it looks.
+        /// </para>
+        /// <para>
+        /// Where it cannot be moved - something holds it open, the directory
+        /// above is not writable - the store stays in the old one, and says so:
+        /// a node that starts with its connections is worth more than one in a
+        /// directory with the right name. It is tried again at the next start.
+        /// </para>
+        /// <para>
+        /// Only where the given directory is named <see cref="DefaultDirectoryName"/>:
+        /// a store somebody put elsewhere on purpose is left where it was put.
+        /// </para>
+        /// </remarks>
+        /// <param name="Path">The directory the store was given, in full.</param>
+        private String MoveTheOldDirectory(String Path)
+        {
+
+            var given = Path.TrimEnd(System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar);
+
+            if (System.IO.Path.GetFileName(given) != DefaultDirectoryName ||
+                Directory.Exists(given) ||
+                File.     Exists(given) ||
+                System.IO.Path.GetDirectoryName(given) is not String parent)
+            {
+                return Path;
+            }
+
+            var old = System.IO.Path.Combine(parent, OldDirectoryName);
+
+            if (!Directory.Exists(old))
+                return Path;
+
+            try
+            {
+
+                Directory.Move(old, given);
+
+                Notice(LogLevel.Info, $"The connections are in '{given}' now: '{old}' was moved there, as a {NodeNoun}'s connections are no longer OCPP's alone. " +
+                                      $"A version of this {NodeNoun} from before would look for them where they were.");
+
+                return given;
+
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+
+                Notice(LogLevel.Warning, $"The connections could not be moved from '{old}' to '{given}' ({e.Message}), and are read where they are. " +
+                                         "It is tried again at the next start.");
+
+                return old;
+
+            }
 
         }
 
@@ -1607,13 +1725,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 connections[entry.Id] = entry;
 
                 // A peer of its own, with this one endpoint: the primary if it
-                // connects by itself and nothing else is in charge, an observer if
-                // it connects by itself, a service if not. A connection of OCPI
-                // is in charge of nothing: an observer.
+                // connects by itself and nothing else of OCPP is in charge, an
+                // observer if it connects by itself, a service if not. A
+                // connection of any other protocol is the primary of it only
+                // where somebody makes it one: an observer.
                 var peer = NewPeerOf(entry);
                 peer.Role = !entry.AutoConnect
                                 ? PeerRole.Service
-                                : entry.Use != ConnectionUse.OCPP || peers.Values.Any(other => other.Role == PeerRole.Primary)
+                                : entry.Use != ConnectionUse.OCPP || peers.Values.Any(other => other.Role == PeerRole.Primary && UseOfUnlocked(other) == ConnectionUse.OCPP)
                                       ? PeerRole.Observer
                                       : PeerRole.Primary;
                 peers[peer.Id] = peer;
@@ -3368,15 +3487,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             }
 
-            var primaries = peers.Values.Where(peer => peer.Role == PeerRole.Primary).OrderBy(FirstConnectedAt).ToArray();
-
-            foreach (var extra in primaries.Skip(1))
+            // One primary per protocol (round 3 of Node-Connections-Concept.md):
+            // the paper's one per station, for OCPP, and one for every other
+            // protocol where somebody made one.
+            foreach (var primaries in peers.Values.
+                                          Where  (peer => peer.Role == PeerRole.Primary).
+                                          GroupBy(UseOfUnlocked).
+                                          Select (sameUse => sameUse.OrderBy(FirstConnectedAt).ToArray()))
             {
-                extra.Role = PeerRole.Successor;
-                notes.Add($"Peer {extra.Id} '{extra.Description.FirstText()}' was a second primary and is a Successor now: one back end is in charge.");
+                foreach (var extra in primaries.Skip(1))
+                {
+                    extra.Role = PeerRole.Successor;
+                    notes.Add($"Peer {extra.Id} '{extra.Description.FirstText()}' was a second primary of {UseOfUnlocked(extra)} and is a Successor now: one back end is in charge.");
+                }
             }
 
-            if (primaries.Length == 0 && OldestConnected() is PeerEntry next)
+            // Only OCPP is given a primary by itself: the back end in charge of
+            // the station.
+            if (!peers.Values.Any(peer => peer.Role == PeerRole.Primary && UseOfUnlocked(peer) == ConnectionUse.OCPP) &&
+                OldestConnected() is PeerEntry next)
             {
                 notes.Add($"Switchover: peer {next.Id} '{next.Description.FirstText()}' is the primary now, as the oldest peer connected to by itself; it was a {next.Role}.");
                 next.Role = PeerRole.Primary;
@@ -3407,6 +3536,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             return peer;
 
         }
+
+        /// <summary>
+        /// What the endpoints of the given peer carry: what its first endpoint
+        /// does - they are alternatives of one another -, and OCPP for a peer
+        /// without endpoints. Called under the lock.
+        /// </summary>
+        private ConnectionUse UseOfUnlocked(PeerEntry Peer)
+
+            => Peer.EndpointIds.
+                   Select        (id => connections.GetValueOrDefault(id)).
+                   FirstOrDefault(entry => entry is not null)?.Use ?? ConnectionUse.OCPP;
 
         /// <summary>
         /// Whether one of the endpoints of the given peer connects by itself.
@@ -3610,7 +3750,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 if (newRole == PeerRole.Primary && peer.Role != PeerRole.Primary)
                 {
 
-                    foreach (var previous in peers.Values.Where(other => other.Role == PeerRole.Primary))
+                    foreach (var previous in peers.Values.Where(other => other.Role == PeerRole.Primary && UseOfUnlocked(other) == UseOfUnlocked(peer)))
                     {
                         previous.Role = PeerRole.Successor;
                         notes.Add($"Switchover: peer {peer.Id} '{peer.Description.FirstText()}' is the primary now, in place of peer {previous.Id} " +
@@ -4123,7 +4263,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                    Select(entry => entry.ToJSON()))),
 
                            new JProperty("peers",                  new JArray(
-                               OrderedPeers().Select(peer => peer.ToAPIJSON()))),
+                               OrderedPeers().Select(peer => peer.ToAPIJSON(peer.EndpointIds.
+                                                                                Where (connections.ContainsKey).
+                                                                                Select(id => connections[id]))))),
 
                            new JProperty("peerKinds",              new JArray(Enum.GetNames<PeerKind>())),
                            new JProperty("peerRoles",              new JArray(Enum.GetNames<PeerRole>())),

@@ -80,7 +80,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                TimeProvider
                            );
 
-                keys.OnNotice += (level, message) => Log.Log(level, message, "ocpp", "connections", "ssh", "security");
+                keys.OnNotice += (level, message) => Log.Log(level, message, "connections", "ssh", "security");
 
                 if (Interlocked.CompareExchange(ref sshKeys, keys, null) is SshClientKeys before)
                     return before;
@@ -99,31 +99,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #region (internal) SshSecurityEvent(Connection, Type, TechInfo)
 
         /// <summary>
-        /// Report a security event of the white paper "OCPP-over-SSH" (section 9.4) through the networking node
-        /// of the connection's version - or of every one, where it is the node's own. Not of a connection of
-        /// OCPI: a security event is OCPP's, and told to the CSMS.
+        /// Report a security event of the white paper "OCPP-over-SSH" (section 9.4) in the protocol of the
+        /// connection - see ReportSecurityEvent: by OCPP through the networking node of the connection's
+        /// version, or of every one where it is the node's own; not at all over a connection of OCPI.
         /// </summary>
         public void SshSecurityEvent(ConnectionEntry?  Connection,
                                        String            Type,
                                        String            TechInfo)
         {
 
-            if (Connection is not null && Connection.Use != ConnectionUse.OCPP)
-                return;
-
             try
             {
-
-                if (Connection is null || Connection.OCPPVersion == OCPPVersion.OCPP2_1)
-                    QueueSecurityEvent(OCPPVersion.OCPP2_1, Type, TechInfo.Length > 255 ? TechInfo[..255] : TechInfo);
-
-                if (Connection is null || Connection.OCPPVersion == OCPPVersion.OCPP1_6)
-                    QueueSecurityEvent(OCPPVersion.OCPP1_6, Type, TechInfo.Length > 255 ? TechInfo[..255] : TechInfo);
-
+                ReportSecurityEvent(Connection, Type, TechInfo.Length > 255 ? TechInfo[..255] : TechInfo);
             }
             catch (Exception e)
             {
-                Log.Warning($"The security event '{Type}' could not be queued: {e.Message}", "ocpp", "ssh", "security");
+                Log.Warning($"The security event '{Type}' could not be queued: {e.Message}", TagsOf(Connection, "ssh", "security"));
             }
 
         }

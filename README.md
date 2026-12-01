@@ -968,6 +968,62 @@ connections page says of an inbound connection - waited for, connected while
 it is in, or why nothing can come - is the stream server's.
 
 
+## Connections to peers, whatever they carry
+
+Round 3 of Node-Connections-Concept.md: what a node connects to - its peers,
+each reached by one endpoint of several - is the node's, and what is OCPP's
+in it is asked of the protocol.
+
+* **The directory** is `connections` beside the configuration file. A node
+  that finds `ocpp-connections` there and no `connections` moves it, once and
+  as a whole: the credentials and the keys of the SSH client in it keep who
+  may read them. Where it cannot be moved, the node reads it where it is and
+  says so in the log. A version of before, started afterwards, finds no
+  connections where it looks.
+* **What a connection carries** stands under `"protocol"` - `"OCPP 2.1"`,
+  `"OCPI 2.2.1"`, `"Modbus"`, `"OpenADR rest"` -, beside `"ocppVersion"`,
+  `"ocpiVersion"` and `"openADRBinding"`, which are written as before for a
+  node of before; where those are not there, `"protocol"` says what they
+  would, and where they say something else the connection is not read. A peer
+  in `peers.json` says it for its endpoints.
+* **One primary per protocol** (section 11.3 of EVQI Transport, one per
+  station, for OCPP): a peer's role says it, and `IsPrimary` asks the role -
+  after a switchover the new primary's connection is the one in charge, no
+  longer the oldest. OCPP keeps a primary by itself; any other protocol has
+  one where somebody made a peer one. The node of an OCPP version the primary
+  does not speak keeps its CSMS as before: the oldest connection of that
+  version.
+* **The protocol's hooks**, each said by OCPP until OCPP says its own:
+
+```csharp
+// What a connection test asks once it is connected: OCPP a Heartbeat.
+public override ConnectionProbe? Probe(ConnectionEntry Connection);
+
+// Whether a peer is sent what waits as soon as it is connected - OCPP not
+// before its BootNotification is accepted, and then says ReadyToSend.
+public override Boolean ReadyOnceConnected(ConnectionEntry Connection);
+
+protected internal override Task ReadyToSend(ConnectionEntry Connection);
+protected internal override Task AfterSwitch(ConnectionUse Use, PeerEntry? From, PeerEntry To);
+protected internal override void ReportSecurityEvent(ConnectionEntry? Connection, String Type, String TechInfo);
+```
+
+  `Probe` and `ReadyOnceConnected` are the protocol's (`ConnectingProtocol`),
+  the rest the node's. `AfterSwitch` is told once the node took a switch,
+  outside its lock; the connections of OCPP are connected anew before, as
+  the names they are reached by - the CSMS's - go with the primary.
+* **What waits for a peer** - WWCP_Core's `MessageQueue` and `PeerQueues`:
+  a queue per peer, never sent to another one, held until the peer is ready
+  and released then. A full queue lets go of the oldest message of the lowest
+  class, ordinary before evidence before transaction messages (question 19 of
+  EVQI Transport); a secondary's holds at most 10,000 messages or 7 days, and
+  its peer is told how many were let go. A queue's file is the one OCPP's
+  offline queue wrote, one message to a line; a line says its `"class"` and,
+  for a node of before, `"evidence"`.
+* **The log** tags a line about a connection with its protocol - `"ocpp"`,
+  `"ocpi"` - beside `"connections"`; a line about none with no protocol.
+
+
 ## Who may sign in
 
 The accounts are Hermod's HTTPExt API, at `/ext` beside the JSON API rather

@@ -479,7 +479,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                 return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error, false));
 
             Log.Notice($"'{user.Id}' confirmed the key {confirmed} of connection '{id}' from {Node.ClientAddressOf(Request)?.ToString() ?? Request.RemoteSocket.ToString()}.",
-                       "ocpp", "connections", "web", "security");
+                       "connections", "web", "security");
 
             return Task.FromResult(JSONResponse(Request, HTTPStatusCode.OK, ConnectionsJSON()));
 
@@ -506,7 +506,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                 return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error, false));
 
             Log.Notice($"'{user.Id}' turned down the key {rejected} of connection '{id}' from {Node.ClientAddressOf(Request)?.ToString() ?? Request.RemoteSocket.ToString()}.",
-                       "ocpp", "connections", "web", "security");
+                       "connections", "web", "security");
 
             return Task.FromResult(JSONResponse(Request, HTTPStatusCode.OK, ConnectionsJSON()));
 
@@ -536,7 +536,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                                                                     new JProperty("services",   new JArray())
                                                                 ));
 
-            Log.Info($"'{user.Id}' asked this node which back ends the link announces.", "ocpp", "connections", "mdns", "web");
+            Log.Info($"'{user.Id}' asked this node which back ends the link announces.", "connections", "mdns", "web");
 
             var overWebSockets  = Node.DiscoverAsync("_ocpp._tcp",     CancellationToken: Request.CancellationToken);
             var overSSH         = Node.DiscoverAsync("_ocpp-ssh._tcp", CancellationToken: Request.CancellationToken);
@@ -600,7 +600,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             if (!TryParseJSONObject(Request, out var json, out var errorResponse))
                 return errorResponse;
 
-            Log.Info($"'{user.Id}' asked this node to test a connection.", "ocpp", "connections", "test", "web");
+            Log.Info($"'{user.Id}' asked this node to test a connection.", "connections", "test", "web");
 
             // With "ocppRequest" for what is asked in OCPP once it is
             // connected: "heartbeat", which it is where nothing is said, or "none".
@@ -893,7 +893,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             if (entry is null)
                 return ErrorJSON(Request, HTTPStatusCode.BadRequest, error ?? "The key could not be made.");
 
-            Log.Info($"'{user.Id}' made the SSH key '{entry.Label}' ({entry.Key.Fingerprint}).", "ocpp", "connections", "ssh", "web");
+            Log.Info($"'{user.Id}' made the SSH key '{entry.Label}' ({entry.Key.Fingerprint}).", "connections", "ssh", "web");
 
             return JSONResponse(Request, HTTPStatusCode.Created,
                                 new JObject(
@@ -937,7 +937,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             if (!Node.SshKeys.TryRemove(id, out var error))
                 return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.BadRequest, error));
 
-            Log.Info($"'{user.Id}' removed the SSH key '{id}'.", "ocpp", "connections", "ssh", "web");
+            Log.Info($"'{user.Id}' removed the SSH key '{id}'.", "connections", "ssh", "web");
 
             return Task.FromResult(
                        JSONResponse(Request, HTTPStatusCode.OK, ConnectionsJSON())
@@ -968,7 +968,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             }
             catch (Exception e)
             {
-                Log.Warning($"The key this node signs in with over SSH could not be made: {e.Message}", "ocpp", "connections", "ssh");
+                Log.Warning($"The key this node signs in with over SSH could not be made: {e.Message}", "connections", "ssh");
             }
 
         }

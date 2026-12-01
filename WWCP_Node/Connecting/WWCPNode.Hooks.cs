@@ -395,6 +395,123 @@ namespace cloud.charging.open.protocols.WWCP.Node
         protected internal virtual void ConnectionIsUp(ConnectionEntry Connection)
         { }
 
+        /// <summary>
+        /// The given connection is up, now or again: the kind of node is told,
+        /// and where the protocol is ready once it is connected, what waits for
+        /// the peer is sent - see <see cref="ConnectingProtocol.ReadyOnceConnected(ConnectionEntry)"/>.
+        /// </summary>
+        private void ItIsUp(ConnectionEntry Connection)
+        {
+
+            ConnectionIsUp(Connection);
+
+            if (ConnectingOf(Connection).ReadyOnceConnected(Connection))
+                SendWhatWaits(Connection);
+
+        }
+
+        #endregion
+
+        #region (protected internal static) TagsOf(Connection, More)
+
+        /// <summary>
+        /// The tags a line of the log about the given connection is found by:
+        /// the protocol it carries - "ocpp", "ocpi" - before the given ones;
+        /// only those, where it is of no connection.
+        /// </summary>
+        /// <param name="Connection">The connection the line is about, if one.</param>
+        /// <param name="More">The tags beside: "connections", "ssh".</param>
+        protected internal static String[] TagsOf(ConnectionEntry?  Connection,
+                                                  params String[]   More)
+
+            => Connection is null
+                   ? More
+                   : [ Connection.Use.ToString().ToLowerInvariant(), .. More ];
+
+        #endregion
+
+        #region (protected internal virtual) ReadyToSend(Connection)
+
+        /// <summary>
+        /// The peer of the given connection may be sent to now: send what
+        /// waited for it while it could not be reached, or had not accepted
+        /// this node yet.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Asked by <see cref="SendWhatWaits(ConnectionEntry)"/>: once the
+        /// connection is up, where its protocol is ready then, and where it
+        /// registers first - OCPP - once the protocol says it is accepted.
+        /// </para>
+        /// <para>
+        /// Over a connection of OCPP it sends the queue of the node of its
+        /// version, as <see cref="FlushOfflineQueueOf(OCPPVersion)"/> says, until
+        /// the queues of OCPP are the generic ones of every peer; over any other
+        /// nothing waits yet.
+        /// </para>
+        /// </remarks>
+        /// <param name="Connection">The connection whose peer is ready.</param>
+        protected internal virtual Task ReadyToSend(ConnectionEntry Connection)
+
+            => Connection.Use == ConnectionUse.OCPP
+                   ? FlushOfflineQueueOf(Connection.OCPPVersion)
+                   : Task.CompletedTask;
+
+        #endregion
+
+        #region (protected internal virtual) AfterSwitch(Use, From, To)
+
+        /// <summary>
+        /// Another peer is the primary of the given protocol now: it was
+        /// switched over to, explicitly (section 11.3 of EVQI Transport). The
+        /// connections were connected anew as the switch asks; what the
+        /// protocol does beyond - OCPP tells its new back end how everything
+        /// stands - is done here.
+        /// </summary>
+        /// <param name="Use">The protocol whose primary changed.</param>
+        /// <param name="From">The primary before, if there was one and it is still a peer.</param>
+        /// <param name="To">The primary now.</param>
+        protected internal virtual Task AfterSwitch(ConnectionUse  Use,
+                                                    PeerEntry?     From,
+                                                    PeerEntry      To)
+
+            => Task.CompletedTask;
+
+        #endregion
+
+        #region (protected internal virtual) ReportSecurityEvent(Connection, Type, TechInfo)
+
+        /// <summary>
+        /// Tell of a security event of the given connection - or of the node
+        /// itself, where none is given - in the protocol of the connection, now
+        /// or once its peer is in reach.
+        /// </summary>
+        /// <remarks>
+        /// A security event is OCPP's, told to the CSMS by the node of the
+        /// connection's version, or by every one where it is the node's own - see
+        /// <see cref="QueueSecurityEvent(OCPPVersion, String, String)"/>. Over a
+        /// connection of any other protocol it is not told, until the protocol
+        /// says how.
+        /// </remarks>
+        /// <param name="Connection">The connection it happened on; null for the node's own.</param>
+        /// <param name="Type">What happened, as OCPP names it.</param>
+        /// <param name="TechInfo">What else is known of it; at most 255 characters.</param>
+        protected internal virtual void ReportSecurityEvent(ConnectionEntry?  Connection,
+                                                            String            Type,
+                                                            String            TechInfo)
+        {
+
+            if (Connection is not null && Connection.Use != ConnectionUse.OCPP)
+                return;
+
+            if (Connection is null || Connection.OCPPVersion == OCPPVersion.OCPP2_1)
+                QueueSecurityEvent(OCPPVersion.OCPP2_1, Type, TechInfo);
+
+            if (Connection is null || Connection.OCPPVersion == OCPPVersion.OCPP1_6)
+                QueueSecurityEvent(OCPPVersion.OCPP1_6, Type, TechInfo);
+
+        }
+
         #endregion
 
         #region (protected internal virtual) EndRegistrations(Nodes)
@@ -414,6 +531,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// Send what the node of the given version kept for its CSMS while it
         /// was out of reach.
         /// </summary>
+        /// <remarks>
+        /// Asked by <see cref="ReadyToSend(ConnectionEntry)"/> for a connection
+        /// of OCPP; superseded by it, once OCPP's queues are the generic ones
+        /// (round 3 of Node-Connections-Concept.md, step B).
+        /// </remarks>
         protected internal virtual Task FlushOfflineQueueOf(OCPPVersion Version)
 
             => Task.CompletedTask;
@@ -426,6 +548,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// Tell the CSMS of a security event, by the node of the given
         /// version, now or once it is in reach.
         /// </summary>
+        /// <remarks>
+        /// Asked by <see cref="ReportSecurityEvent(ConnectionEntry, String, String)"/>
+        /// for a connection of OCPP; superseded by it, once OCPP says its own
+        /// (round 3 of Node-Connections-Concept.md, step B).
+        /// </remarks>
         protected internal virtual void QueueSecurityEvent(OCPPVersion  Version,
                                                            String       Type,
                                                            String       TechInfo)
