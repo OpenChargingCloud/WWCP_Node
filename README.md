@@ -1614,6 +1614,12 @@ Paths on its command line are paths on the machine the unit is for, and are
 not looked at when it is written; a word of it with a space, `%` or `$` is
 quoted as systemd reads it back.
 
+A node whose command line is its own rather than `NodeArguments`' - the
+Modbus/TLS energy meter's, whose `--port` is its Modbus/TLS port, 802 -
+writes its unit with `SystemdUnit.Of(Usage, ServiceArguments, Ports,
+SSHPort)`: what the unit starts it with, and every port it listens on, so
+that one below 1024 among them is given the capability.
+
 A kind of node that needs more of the machine than every node says so in its
 `NodeUsage` (`ServiceNeeds`): the address families beside `AF_INET`,
 `AF_INET6`, `AF_UNIX` and `AF_NETLINK`, the capabilities beside

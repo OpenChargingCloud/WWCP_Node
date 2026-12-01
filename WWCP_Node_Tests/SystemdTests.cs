@@ -553,6 +553,46 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ANodeWithACommandLineOfItsOwnSaysItsPorts()
+
+        /// <summary>
+        /// A node whose command line is not NodeArguments' - the Modbus/TLS
+        /// energy meter's, whose --port is 802 - says what the unit starts it
+        /// with and which ports it listens on: one below 1024 among them is the
+        /// capability, said once however often it is given.
+        /// </summary>
+        [Test]
+        public void ANodeWithACommandLineOfItsOwnSaysItsPorts()
+        {
+
+            var unit   = SystemdUnit.Of(Usage,
+                                        [ "--any", "--http-port", "8080" ],
+                                        [ IPPort.Parse(802), IPPort.Parse(8080), null, IPPort.Parse(802) ],
+                                        IPPort.Parse(28080),
+                                        Program: "/opt/testnodecli/TestNodeCLI");
+
+            var noSSH  = SystemdUnit.Of(Usage,
+                                        [ "--port", "5020", "--no-ssh" ],
+                                        [ IPPort.Parse(5020), IPPort.Parse(8080) ],
+                                        null,
+                                        Program: "/opt/testnodecli/TestNodeCLI");
+
+            Assert.Multiple(() => {
+
+                Assert.That(unit,  Does.Contain("\nExecStart=/opt/testnodecli/TestNodeCLI --any --http-port 8080\n"));
+                Assert.That(unit,  Does.Contain("\n# Port 802 is below 1024.\n"));
+                Assert.That(unit,  Does.Contain("\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n"));
+                Assert.That(unit,  Does.Contain("on port 28080"),                 "where the command line is");
+
+                Assert.That(noSSH, Does.Contain("\nCapabilityBoundingSet=\n"),    "5020 and 8080 need no capability");
+                Assert.That(noSSH, Does.Contain("--no-ssh was given"));
+
+            });
+
+        }
+
+        #endregion
+
         #region AWordOfExecStartIsQuotedAsSystemdReadsIt()
 
         /// <summary>

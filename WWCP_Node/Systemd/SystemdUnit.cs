@@ -91,13 +91,48 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
                                 IEnumerable<String?>?    MoreDirectories  = null)
         {
 
-            var name     = NameOf(Usage);
-            Program    ??= $"/opt/{name}/{Assembly.GetEntryAssembly()?.GetName().Name ?? Usage.Program}";
-
             var webPort  = Arguments.Port ?? Usage.DefaultPort;
             var sshPort  = Arguments.NoSSH ? null : Arguments.SSHPort ?? SSHSettings.DefaultPortFor(webPort);
 
-            IPPort?[] ports = [ webPort, sshPort, Arguments.RedirectPort, .. MorePorts ?? [] ];
+            return Of(Usage,
+                      Arguments.ServiceArguments,
+                      [ webPort, sshPort, Arguments.RedirectPort, .. MorePorts ?? [] ],
+                      sshPort,
+                      Program,
+                      MoreDirectories);
+
+        }
+
+        #endregion
+
+        #region (static) Of(Usage, ServiceArguments, Ports, SSHPort, Program = null, MoreDirectories = null)
+
+        /// <summary>
+        /// The unit of a node whose command line is its own rather than
+        /// <see cref="NodeArguments"/>' - the Modbus/TLS energy meter's, whose
+        /// --port is its Modbus/TLS port, 802 by default -, told which ports it
+        /// listens on, so that one below 1024 among them is given the
+        /// capability to bind it.
+        /// </summary>
+        /// <param name="Usage">What -h shows of the node: its program, its kind and what it needs of the machine.</param>
+        /// <param name="ServiceArguments">The command line the unit starts it with, without --systemd-unit.</param>
+        /// <param name="Ports">Every port it listens on; null where one is switched off.</param>
+        /// <param name="SSHPort">The port of its command line over SSH; null where SSH is switched off.</param>
+        /// <param name="Program">The published program the unit starts; /opt/&lt;name&gt;/&lt;this program's assembly&gt; by default.</param>
+        /// <param name="MoreDirectories">The directories it writes into beside the state and logs directories: an absolute one is writable behind ProtectSystem=strict (ReadWritePaths=).</param>
+        public static String Of(NodeUsage                Usage,
+                                IEnumerable<String>      ServiceArguments,
+                                IEnumerable<IPPort?>     Ports,
+                                IPPort?                  SSHPort,
+                                String?                  Program          = null,
+                                IEnumerable<String?>?    MoreDirectories  = null)
+        {
+
+            var name     = NameOf(Usage);
+            Program    ??= $"/opt/{name}/{Assembly.GetEntryAssembly()?.GetName().Name ?? Usage.Program}";
+
+            var sshPort  = SSHPort;
+            var ports    = Ports.ToArray();
 
             // Absolute paths only, each once. A path is one of the machine the
             // unit is for, so '/' begins it, whatever this machine would say.
@@ -153,7 +188,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line("[Service]");
             Line("Type=notify");
             Line("NotifyAccess=main");
-            Line($"ExecStart={String.Join(" ", [ Quote(Program), .. Arguments.ServiceArguments.Select(Quote) ])}");
+            Line($"ExecStart={String.Join(" ", [ Quote(Program), .. ServiceArguments.Select(Quote) ])}");
             Line();
             Line("# A crash is restarted. Exit codes 1 and 2 are not: a configuration or a");
             Line("# command line the node refused, or a port somebody else holds - starting");
