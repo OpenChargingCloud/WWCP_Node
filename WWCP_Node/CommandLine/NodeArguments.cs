@@ -667,12 +667,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// <param name="MorePorts">The ports of the node's own switches, for the unit --systemd-unit writes: a download server's --download-port.</param>
         /// <param name="MoreDirectories">The directories of the node's own switches it writes into, for the unit --systemd-unit writes: a log server's --uploads.</param>
         /// <param name="MoreListens">The sockets of the node's own switches, for the .socket unit --systemd-socket writes, as its lines: a name server's "ListenDatagram=53".</param>
+        /// <param name="MoreNeeds">What the node needs for its own switches, for the unit --systemd-unit writes: a charging station's AF_PACKET and CAP_NET_RAW for --v2g.</param>
         public Int32? Refused(NodeUsage               Usage,
                               TextWriter?             Out              = null,
                               TextWriter?             Error            = null,
                               IEnumerable<IPPort?>?   MorePorts        = null,
                               IEnumerable<String?>?   MoreDirectories  = null,
-                              IEnumerable<String>?    MoreListens      = null)
+                              IEnumerable<String>?    MoreListens      = null,
+                              ServiceNeeds?           MoreNeeds        = null)
         {
 
             if (WantsHelp)
@@ -696,7 +698,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             // written on.
             if (WantsSystemdUnit)
             {
-                (Out ?? Console.Out).Write(SystemdUnit.Of(Usage, this, MorePorts: MorePorts, MoreDirectories: MoreDirectories));
+                (Out ?? Console.Out).Write(SystemdUnit.Of(Usage, this, MorePorts: MorePorts, MoreDirectories: MoreDirectories, MoreNeeds: MoreNeeds));
                 return 0;
             }
 

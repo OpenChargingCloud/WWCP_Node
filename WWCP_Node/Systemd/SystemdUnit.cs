@@ -74,7 +74,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
 
         #endregion
 
-        #region (static) Of(Usage, Arguments, Program = null, MorePorts = null, MoreDirectories = null)
+        #region (static) Of(Usage, Arguments, Program = null, MorePorts = null, MoreDirectories = null, MoreNeeds = null)
 
         /// <summary>
         /// The unit of the given node, started with the given command line.
@@ -84,11 +84,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
         /// <param name="Program">The published program the unit starts; /opt/&lt;name&gt;/&lt;this program's assembly&gt; by default.</param>
         /// <param name="MorePorts">The ports of the node's own switches the unit starts it with, beside the web, SSH and redirect ports every node has - a download server's --download-port: one below 1024 needs the capability as well.</param>
         /// <param name="MoreDirectories">The directories of the node's own switches it writes into - a log server's --uploads: one given as an absolute path is writable behind ProtectSystem=strict (ReadWritePaths=); a relative one is beside the configuration, in the state directory, and needs nothing.</param>
+        /// <param name="MoreNeeds">What the node needs for the switches the unit starts it with, beside what its kind always needs (<see cref="NodeUsage.ServiceNeeds"/>) - a charging station's SLAC for --v2g: AF_PACKET and CAP_NET_RAW.</param>
         public static String Of(NodeUsage                Usage,
                                 NodeArguments            Arguments,
                                 String?                  Program          = null,
                                 IEnumerable<IPPort?>?    MorePorts        = null,
-                                IEnumerable<String?>?    MoreDirectories  = null)
+                                IEnumerable<String?>?    MoreDirectories  = null,
+                                ServiceNeeds?            MoreNeeds        = null)
         {
 
             var webPort  = Arguments.Port ?? Usage.DefaultPort;
@@ -99,13 +101,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
                       [ webPort, sshPort, Arguments.RedirectPort, .. MorePorts ?? [] ],
                       sshPort,
                       Program,
-                      MoreDirectories);
+                      MoreDirectories,
+                      MoreNeeds);
 
         }
 
         #endregion
 
-        #region (static) Of(Usage, ServiceArguments, Ports, SSHPort, Program = null, MoreDirectories = null)
+        #region (static) Of(Usage, ServiceArguments, Ports, SSHPort, Program = null, MoreDirectories = null, MoreNeeds = null)
 
         /// <summary>
         /// The unit of a node whose command line is its own rather than
@@ -120,12 +123,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
         /// <param name="SSHPort">The port of its command line over SSH; null where SSH is switched off.</param>
         /// <param name="Program">The published program the unit starts; /opt/&lt;name&gt;/&lt;this program's assembly&gt; by default.</param>
         /// <param name="MoreDirectories">The directories it writes into beside the state and logs directories: an absolute one is writable behind ProtectSystem=strict (ReadWritePaths=).</param>
+        /// <param name="MoreNeeds">What it needs for the switches the unit starts it with, beside what its kind always needs (<see cref="NodeUsage.ServiceNeeds"/>).</param>
         public static String Of(NodeUsage                Usage,
                                 IEnumerable<String>      ServiceArguments,
                                 IEnumerable<IPPort?>     Ports,
                                 IPPort?                  SSHPort,
                                 String?                  Program          = null,
-                                IEnumerable<String?>?    MoreDirectories  = null)
+                                IEnumerable<String?>?    MoreDirectories  = null,
+                                ServiceNeeds?            MoreNeeds        = null)
         {
 
             var name     = NameOf(Usage);
@@ -242,15 +247,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line("# AF_UNIX for the notification socket and the journal, AF_NETLINK for .NET");
             Line("# asking the kernel about network interfaces.");
 
-            var needs         = Usage.ServiceNeeds;
-            var families      = (IEnumerable<String>) [ "AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK" ];
-            var capabilities  = new List<String>();
+            // What the kind always needs, and what it needs for these switches.
+            ServiceNeeds[] needs  = [ .. new[] { Usage.ServiceNeeds, MoreNeeds }.OfType<ServiceNeeds>() ];
+            var families          = (IEnumerable<String>) [ "AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK" ];
+            var capabilities      = new List<String>();
 
-            if (needs is not null)
+            foreach (var need in needs)
             {
-                foreach (var line in Comment(needs.Why))
+                foreach (var line in Comment(need.Why))
                     Line(line);
-                families = families.Concat(needs.AddressFamilies).Distinct(StringComparer.Ordinal);
+                families = families.Concat(need.AddressFamilies).Distinct(StringComparer.Ordinal);
             }
 
             Line($"RestrictAddressFamilies={String.Join(" ", families)}");
@@ -263,8 +269,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
                 capabilities.Add("CAP_NET_BIND_SERVICE");
             }
 
-            if (needs is not null)
-                capabilities.AddRange(needs.Capabilities.Where(capability => !capabilities.Contains(capability)));
+            foreach (var need in needs)
+                capabilities.AddRange(need.Capabilities.Where(capability => !capabilities.Contains(capability)));
 
             if (capabilities.Count > 0)
             {

@@ -518,6 +518,70 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region WhatTheSwitchesNeedIsGrantedBesideWhatTheKindAlwaysNeeds()
+
+        /// <summary>
+        /// What a node needs for the switches its unit starts it with - a
+        /// charging station's SLAC for --v2g - is granted beside what its kind
+        /// always needs, each with its reason, each address family and each
+        /// capability once; without such switches the unit is the kind's.
+        /// </summary>
+        [Test]
+        public void WhatTheSwitchesNeedIsGrantedBesideWhatTheKindAlwaysNeeds()
+        {
+
+            var kind     = new NodeUsage("TestStationCLI", NodeKind.Default, IPPort.Parse(2593), "libs/x",
+                                         ServiceNeeds: new ServiceNeeds("The kind reads its clock's adjustments.", Capabilities: [ "CAP_SYS_TIME" ]));
+
+            var slac     = new ServiceNeeds("SLAC (--v2g) reads and writes raw Ethernet frames.", [ "AF_PACKET" ], [ "CAP_NET_RAW", "CAP_SYS_TIME" ]);
+
+            var withV2G  = SystemdUnit.Of(kind,  NodeArguments.Parse([ "--port", "443" ]), Program: "/opt/x/X", MoreNeeds: slac);
+            var without  = SystemdUnit.Of(kind,  NodeArguments.Parse([ ]),                  Program: "/opt/x/X");
+            var plain    = SystemdUnit.Of(Usage, NodeArguments.Parse([ ]),                  Program: "/opt/x/X", MoreNeeds: slac);
+
+            Assert.Multiple(() => {
+
+                Assert.That(withV2G,  Does.Contain("\n# The kind reads its clock's adjustments.\n# SLAC (--v2g) reads and writes raw Ethernet frames.\n" +
+                                                   "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET\n"));
+                Assert.That(withV2G,  Does.Contain("\nAmbientCapabilities=CAP_NET_BIND_SERVICE CAP_SYS_TIME CAP_NET_RAW\n"));
+                Assert.That(withV2G,  Does.Contain("\nCapabilityBoundingSet=CAP_NET_BIND_SERVICE CAP_SYS_TIME CAP_NET_RAW\n"));
+
+                Assert.That(without,  Does.Not.Contain("SLAC"));
+                Assert.That(without,  Does.Contain("\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\n"));
+                Assert.That(without,  Does.Contain("\nCapabilityBoundingSet=CAP_SYS_TIME\n"));
+
+                Assert.That(plain,    Does.Contain("\nAmbientCapabilities=CAP_NET_RAW CAP_SYS_TIME\n"),   "a kind that needs nothing always: the switches' needs alone");
+
+            });
+
+        }
+
+        #endregion
+
+        #region TheSwitchesNeedsReachTheUnitThroughRefused()
+
+        /// <summary>
+        /// What the node needs for its own switches reaches the unit
+        /// --systemd-unit writes, as its own ports and directories do.
+        /// </summary>
+        [Test]
+        public void TheSwitchesNeedsReachTheUnitThroughRefused()
+        {
+
+            var output = new StringWriter();
+
+            Assert.Multiple(() => {
+                Assert.That(NodeArguments.Parse([ "--systemd-unit", "--any" ]).Refused(Usage, output, new StringWriter(),
+                                                                                        MoreNeeds: new ServiceNeeds("SLAC.", [ "AF_PACKET" ], [ "CAP_NET_RAW" ])),
+                            Is.EqualTo(0));
+                Assert.That(output.ToString(), Does.Contain("\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK AF_PACKET\n"));
+                Assert.That(output.ToString(), Does.Contain("\nAmbientCapabilities=CAP_NET_RAW\n"));
+            });
+
+        }
+
+        #endregion
+
         #region ANeedIsWrittenAsSystemdReadsItOrRefused()
 
         /// <summary>
