@@ -437,6 +437,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (RedirectServer is null)
                 return;
 
+            // The socket of its port, where systemd handed one over.
+            if (HandedOverSocketFor(RedirectPort!.Value, "The redirect to HTTPS") is Socket handedOver)
+                RedirectServer.ListenOn(handedOver);
+
             try
             {
                 await RedirectServer.Start();

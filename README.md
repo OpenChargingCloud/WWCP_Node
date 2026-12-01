@@ -1505,6 +1505,7 @@ SSH alone.
 ```
 dotnet publish PKICLI --configuration Release --runtime linux-x64 --output /opt/pkicli
 /opt/pkicli/PKICLI --systemd-unit --any --authorize-ssh-key root=/etc/pkicli/you.pub > /etc/systemd/system/pkicli.service
+/opt/pkicli/PKICLI --systemd-socket --any > /etc/systemd/system/pkicli.socket
 mkdir -p /etc/pkicli; cp you.pub /etc/pkicli/
 systemctl daemon-reload
 systemctl enable --now pkicli
@@ -1584,6 +1585,55 @@ an absolute path, a log server's `--uploads /srv/logs`, is writable behind
 `ProtectSystem=strict` (`ReadWritePaths=`) - made beforehand, and writable by
 the user systemd makes up for the service; a relative one is beside the
 configuration, in the state directory, and needs nothing.
+
+### Reloading
+
+`systemctl reload <name>` sends the node SIGHUP (`ExecReload=` of the unit).
+The node tells systemd `RELOADING=1`, reads again what it keeps in files and
+may change while it runs, and tells it `READY=1` once it has
+(`WWCPNode.Reload()`):
+
+- **the log file**, opened anew by its name - for logrotate, which renames
+  the file the node is writing;
+- **the certificate store**, read again as `certificates reload` reads it, and
+  every listener then shows the certificate it is to show now - a renewed TLS
+  identity is served without a restart;
+- **the connections**, read again, and those that changed made again;
+- **the chains each message server accepts** for TLS client certificates.
+
+A kind of node reads what is its own in `OnReload()`. Not reloaded is the
+configuration file: its ports and addresses are had by the sockets that
+listen, and take a restart. What cannot be read is said in the journal, and
+the rest is read all the same. SIGHUP means reload under systemd alone;
+anywhere else it is a terminal that went away, which ends the program as it
+always did.
+
+### Socket activation
+
+`--systemd-socket` writes the `.socket` unit of the node beside its service:
+the ports of its command line - the web interface, SSH and the redirect to
+HTTPS - on `127.0.0.1`, or on every address with `--any`.
+
+```
+/opt/pkicli/PKICLI --systemd-socket --any > /etc/systemd/system/pkicli.socket
+systemctl daemon-reload
+systemctl enable --now pkicli.socket pkicli.service
+```
+
+systemd then holds the ports itself and hands them over when it starts the
+node (`LISTEN_FDS`, `SystemdSockets`). They are open before the node is and
+stay open while it restarts: a client connecting meanwhile waits rather than
+being refused, and the first one starts the node where it is not running. A
+port below 1024 wants no capability of the service this way.
+
+Each socket handed over is taken by the listener of the node on the same port:
+the web interface, the redirect, SSH and every message and stream server - so
+a port of the configuration file, the `webSocketServer` of a message server
+say, goes into the `.socket` unit as one more `ListenStream=`. A socket no
+listener takes, or that is no TCP socket, is said as a warning in the journal.
+A listener a kind of node opens itself in `OnListening()` takes its socket
+with `HandedOverSocketFor(Port, What)`. The sockets are the unit's: a listener
+that stops leaves them open, and one started again accepts on them again.
 
 
 ## Files over SFTP

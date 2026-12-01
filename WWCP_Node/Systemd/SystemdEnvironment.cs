@@ -148,6 +148,38 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             }
         }
 
+        /// <summary>
+        /// The descriptors systemd handed over to this process, where a .socket
+        /// unit started it (LISTEN_FDS, from descriptor 3 on), with what each is
+        /// called (LISTEN_FDNAMES, "unknown" where it says nothing) - none where
+        /// LISTEN_PID names another process, which inherited them.
+        /// </summary>
+        public IReadOnlyList<(Int32 Descriptor, String Name)> ListenDescriptors
+        {
+            get
+            {
+
+                if (!OnLinux ||
+                    !Int32.TryParse(variables("LISTEN_PID"), out var forProcess) ||
+                    forProcess != ProcessId ||
+                    !Int32.TryParse(variables("LISTEN_FDS"), out var count) ||
+                    count <= 0)
+                {
+                    return [];
+                }
+
+                var names = NonEmpty(variables("LISTEN_FDNAMES"))?.Split(':') ?? [];
+
+                if (names.Length != count)
+                    names = [.. Enumerable.Repeat("unknown", count)];
+
+                return [.. Enumerable.Range(0, count).
+                               Select(index => (SystemdSockets.FirstDescriptor + index,
+                                                String.IsNullOrEmpty(names[index]) ? "unknown" : names[index]))];
+
+            }
+        }
+
         #endregion
 
         #region Constructor(s)

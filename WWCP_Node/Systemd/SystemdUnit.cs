@@ -124,6 +124,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line($"#   systemctl enable --now {name}");
             Line($"#   journalctl -u {name} -f");
             Line( "#");
+            Line($"# With {Usage.Program} --systemd-socket ... > /etc/systemd/system/{name}.socket beside it,");
+            Line($"# systemd holds the ports instead, and hands them over at the start:");
+            Line($"#   systemctl enable --now {name}.socket");
+            Line( "#");
             Line($"# There is no command line at the console here - systemd gives the {Usage.Kind.Name}");
             Line(  sshPort is not null
                        ? $"# no terminal - only the one over SSH, on port {sshPort}. Bring your key at the first"
@@ -154,6 +158,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line("# A crash is restarted. Exit codes 1 and 2 are not: a configuration or a");
             Line("# command line the node refused, or a port somebody else holds - starting");
             Line("# again changes none of them, and the reason is in the journal.");
+            Line("# 'systemctl reload': the log file opened anew, and the certificates, the");
+            Line("# connections and the accepted chains read again - not the ports.");
+            Line("ExecReload=/bin/kill -HUP $MAINPID");
+            Line();
             Line("Restart=on-failure");
             Line("RestartSec=5s");
             Line("RestartPreventExitStatus=1 2");
@@ -266,6 +274,84 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
 
             if (line.Length > 1)
                 yield return line;
+
+        }
+
+        #endregion
+
+        #region (static) SocketOf(Usage, Arguments)
+
+        /// <summary>
+        /// The .socket unit of the given node, started with the given command
+        /// line: its ports, held by systemd and handed over when it starts the
+        /// node (socket activation) - see <see cref="Systemd.SystemdSockets"/>.
+        /// </summary>
+        /// <remarks>
+        /// The ports the command line says - the web interface, SSH and the
+        /// redirect to HTTPS - where the node listens: on 127.0.0.1, or on
+        /// every address with --any. A port the configuration file says is not
+        /// known here; the comment at its top says to add it.
+        /// </remarks>
+        /// <param name="Usage">What -h shows of the node: its program, its kind and its default port.</param>
+        /// <param name="Arguments">The command line the unit starts it with, which --systemd-socket was given beside.</param>
+        public static String SocketOf(NodeUsage      Usage,
+                                      NodeArguments  Arguments)
+        {
+
+            var name     = NameOf(Usage);
+
+            var webPort  = Arguments.Port ?? Usage.DefaultPort;
+            var sshPort  = Arguments.NoSSH ? null : Arguments.SSHPort ?? SSHSettings.DefaultPortFor(webPort);
+
+            var unit     = new StringBuilder();
+
+            void Line(String Text = "")
+                => unit.Append(Text).Append('\n');
+
+            String Listen(IPPort Port)
+                => Arguments.AnyAddress
+                       ? $"ListenStream={Port}"
+                       : $"ListenStream=127.0.0.1:{Port}";
+
+            Line($"# The ports of {Usage.Program} - the {Usage.Kind.Name} - held by systemd, and handed over");
+            Line($"# when it starts the {Usage.Kind.Name} (socket activation).");
+            Line( "#");
+            Line($"#   {Usage.Program} --systemd-socket ... > /etc/systemd/system/{name}.socket");
+            Line($"#   {Usage.Program} --systemd-unit   ... > /etc/systemd/system/{name}.service");
+            Line( "#   systemctl daemon-reload");
+            Line($"#   systemctl enable --now {name}.socket {name}.service");
+            Line( "#");
+            Line($"# The ports are open before the {Usage.Kind.Name} is, and stay open while it restarts:");
+            Line( "# a client that connects meanwhile waits rather than being refused, and the first");
+            Line($"# one starts the {Usage.Kind.Name} where it is not running. A port below 1024 wants no");
+            Line( "# capability of the service this way.");
+            Line( "#");
+            Line($"# Each socket is taken by the listener of the {Usage.Kind.Name} on the same port. A port");
+            Line( "# of the configuration file - that of a message server, say - goes here as well,");
+            Line( "# one ListenStream= each; a socket no listener takes is said in the journal.");
+            Line();
+
+            Line("[Unit]");
+            Line($"Description=OpenChargingCloud {Usage.Program}: the ports of the {Usage.Kind.Name}");
+            Line();
+
+            Line("[Socket]");
+            Line(Listen(webPort));
+
+            if (sshPort is IPPort ssh)
+                Line(Listen(ssh));
+
+            if (Arguments.RedirectPort is IPPort redirect)
+                Line(Listen(redirect));
+
+            if (Arguments.AnyAddress)
+                Line("BindIPv6Only=both");
+
+            Line();
+            Line("[Install]");
+            Line("WantedBy=sockets.target");
+
+            return unit.ToString();
 
         }
 

@@ -196,7 +196,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                                              "[--verbose | --quiet]", "[--no-trace]",
                                              "[--log-file <dir>]", "[--no-log-file]",
                                              "[--certificates <dir>]", "[--import-certificate <kind>=<file>]",
-                                             "[--certificate-password <pw>]", "[--list-certificates]", "[--systemd-unit]",
+                                             "[--certificate-password <pw>]", "[--list-certificates]", "[--systemd-unit]", "[--systemd-socket]",
                                              .. synopsis ],
                                            usage,
                                            new String(' ', usage.Length)))
@@ -426,7 +426,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
             foreach (var line in Switch("--systemd-unit",    $"write a systemd unit that starts this {Kind.Name} with the rest of this command line, " +
                                                               "and exit: Type=notify, hardened, with what it keeps in /var/lib/<name> and its log " +
-                                                              "files in /var/log/<name>"))
+                                                              "files in /var/log/<name>; 'systemctl reload' reads the certificates, the connections " +
+                                                              "and the accepted chains again and opens the log file anew"))
+                yield return line;
+
+            foreach (var line in Switch("--systemd-socket",  $"write the systemd .socket unit of the ports of this {Kind.Name} on this command line, " +
+                                                              "and exit: systemd holds them and hands them over when it starts it, and each is taken " +
+                                                              "by the listener on the same port"))
                 yield return line;
 
             yield return "";

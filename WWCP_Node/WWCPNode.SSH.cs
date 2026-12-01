@@ -503,7 +503,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             try
             {
-                await server.StartAsync(new IPSocket(listenAddress, Port));
+                // The socket of its port, where systemd handed one over.
+                if (HandedOverSocketFor(Port, "The SSH server") is Socket handedOver)
+                    await server.StartAsync(handedOver);
+
+                else
+                    await server.StartAsync(new IPSocket(listenAddress, Port));
             }
             catch (SocketException problem)
             {

@@ -3461,6 +3461,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (OwnsHTTPServer)
             {
+
+                // The socket of its port, where systemd handed one over.
+                if (HandedOverSocketFor(HTTPPort, "The web interface") is Socket handedOver)
+                    HTTPServer.ListenOn(handedOver);
+
                 try
                 {
                     await HTTPServer.Start();
@@ -3514,6 +3519,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 throw;
 
             }
+
+            // Every port is had: a socket systemd handed over that none of
+            // them took is said now.
+            SayWhatSystemdHandedOver();
 
             foreach (var group in ntsGroups)
                 StartCheckingTheClock(group);

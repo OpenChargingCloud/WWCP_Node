@@ -672,6 +672,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             // not ask. And never without TLS.
             TakeHTTP3OrNot();
 
+            // The socket of its port, where systemd handed one over.
+            if (node.HandedOverSocketFor(Settings.TCPPort ?? Setup.DefaultTCPPort, $"The WebSocket server of {Name}") is Socket handedOver)
+                listening.TCPListener.ListenOn(handedOver);
+
             try
             {
                 await listening.Start();

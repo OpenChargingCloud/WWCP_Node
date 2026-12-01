@@ -309,6 +309,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logging
 
         #endregion
 
+        #region Reopen()
+
+        /// <summary>
+        /// Close the file, and open it anew by its name with the next entry -
+        /// for logrotate, which renames a file this would otherwise go on
+        /// writing into under its new name.
+        /// </summary>
+        public void Reopen()
+        {
+            lock (padlock)
+                Close();
+        }
+
+        #endregion
+
         #region Dispose()
 
         /// <summary>

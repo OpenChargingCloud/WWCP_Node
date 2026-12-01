@@ -150,7 +150,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         public Boolean   WantsSystemdUnit     { get; private set; }
 
         /// <summary>
-        /// The command line as it was typed, without --systemd-unit: what the
+        /// Whether the systemd .socket unit for this node is asked for
+        /// (--systemd-socket): its ports, written instead of starting the node.
+        /// </summary>
+        public Boolean   WantsSystemdSocket   { get; private set; }
+
+        /// <summary>
+        /// The command line as it was typed, without --systemd-unit and --systemd-socket: what the
         /// unit starts the node with.
         /// </summary>
         public IReadOnlyList<String> ServiceArguments
@@ -308,7 +314,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
             var parsed = new NodeArguments();
 
-            parsed.serviceArgs.AddRange(Arguments.Where(argument => argument != "--systemd-unit"));
+            parsed.serviceArgs.AddRange(Arguments.Where(argument => argument is not "--systemd-unit" and not "--systemd-socket"));
+
+            // A unit is written for the machine it is for, rarely the one it is
+            // written on, and a path on its command line may not be there yet
+            // at all - certbot's certificate handed over with LoadCredential=,
+            // in /run/credentials/<unit>.service/ while the service runs and
+            // nowhere before: then no file of it is looked at (found by the CSMS).
+            var forAUnit = Arguments.Any(argument => argument is "--systemd-unit" or "--systemd-socket");
 
             for (var i = 0; i < Arguments.Count; i++)
             {
@@ -340,7 +353,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                         if (!TryTakeValue(Arguments, ref i, out var httpsCertificate))
                             return parsed.Refusing("Missing PEM file after --https-cert!");
                         parsed.HTTPSCertificate = Path.GetFullPath(httpsCertificate);
-                        if (!File.Exists(parsed.HTTPSCertificate))
+                        if (!forAUnit && !File.Exists(parsed.HTTPSCertificate))
                             return parsed.Refusing($"--https-cert: there is no file '{httpsCertificate}'.");
                         break;
 
@@ -348,7 +361,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                         if (!TryTakeValue(Arguments, ref i, out var httpsKey))
                             return parsed.Refusing("Missing PEM file after --https-key!");
                         parsed.HTTPSKey = Path.GetFullPath(httpsKey);
-                        if (!File.Exists(parsed.HTTPSKey))
+                        if (!forAUnit && !File.Exists(parsed.HTTPSKey))
                             return parsed.Refusing($"--https-key: there is no file '{httpsKey}'.");
                         break;
 
@@ -471,6 +484,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                         parsed.WantsSystemdUnit = true;
                         break;
 
+                    case "--systemd-socket":
+                        parsed.WantsSystemdSocket = true;
+                        break;
+
                     // Whether this kind of node keeps that kind of certificate
                     // is the kind's to say, which the command line does not
                     // know yet - see Refused(Usage). Here only whether it is
@@ -510,7 +527,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             if (parsed.Verbose && parsed.Quiet)
                 return parsed.Refusing("--verbose and --quiet ask for opposite things!");
 
-            if (parsed.FrontendDirectory is not null && !Directory.Exists(parsed.FrontendDirectory))
+            if (!forAUnit && parsed.FrontendDirectory is not null && !Directory.Exists(parsed.FrontendDirectory))
                 return parsed.Refusing($"The frontend directory '{parsed.FrontendDirectory}' does not exist!");
 
             if (parsed.NoSSH && parsed.SSHPort is not null)
@@ -524,7 +541,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
             // A certificate without its key, and no file of the key named: the
             // node started, and refused every connection (found by the gateway).
-            if (parsed.HTTPSCertificate is not null && parsed.HTTPSKey is null && !HoldsPrivateKey(parsed.HTTPSCertificate))
+            if (!forAUnit && parsed.HTTPSCertificate is not null && parsed.HTTPSKey is null && !HoldsPrivateKey(parsed.HTTPSCertificate))
                 return parsed.Refusing($"--https-cert: '{parsed.HTTPSCertificate}' holds no private key. Give the file of its key with --https-key.");
 
             if (parsed.RedirectPort is not null && !parsed.HTTPS && parsed.HTTPSCertificate is null)
@@ -678,6 +695,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             if (WantsSystemdUnit)
             {
                 (Out ?? Console.Out).Write(SystemdUnit.Of(Usage, this, MorePorts: MorePorts, MoreDirectories: MoreDirectories));
+                return 0;
+            }
+
+            if (WantsSystemdSocket)
+            {
+                (Out ?? Console.Out).Write(SystemdUnit.SocketOf(Usage, this));
                 return 0;
             }
 

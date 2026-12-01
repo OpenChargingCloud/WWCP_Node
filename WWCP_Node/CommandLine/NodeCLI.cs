@@ -511,6 +511,24 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                 // Where there is no SIGTERM there is nothing that sends one.
             }
 
+            // SIGHUP is 'systemctl reload' (ExecReload= of the unit) - under
+            // systemd alone. Anywhere else it is the terminal going away,
+            // which ends a program as it always did.
+            PosixSignalRegistration? hungUp = null;
+
+            if (Systemd.IsService)
+            {
+                try
+                {
+                    hungUp = PosixSignalRegistration.Create(PosixSignal.SIGHUP, context => {
+                                 context.Cancel = true;
+                                 _ = ReloadFor(Notifier);
+                             });
+                }
+                catch (PlatformNotSupportedException)
+                { }
+            }
+
             _ = AlsoStoppedBy?.ContinueWith(_ => stopped.TrySetResult(), TaskScheduler.Default);
 
             var promptLeft = false;
@@ -559,10 +577,60 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
                 Console.CancelKeyPress -= OnCancelKeyPress;
                 terminated?.Dispose();
+                hungUp?.Dispose();
 
             }
 
         }
+
+        #endregion
+
+        #region ReloadFor(Notifier)
+
+        private readonly SemaphoreSlim reloading = new (1, 1);
+
+        /// <summary>
+        /// Reload the node (<see cref="WWCPNode.Reload"/>), telling systemd that
+        /// it does - RELOADING=1, with the time of the monotonic clock that
+        /// Type=notify-reload asks for - and that it is ready again once it
+        /// has. One reload at a time: a SIGHUP during one waits for it.
+        /// </summary>
+        /// <param name="Notifier">What tells systemd how the node is.</param>
+        public async Task ReloadFor(ISystemdNotifier Notifier)
+        {
+
+            await reloading.WaitAsync();
+
+            try
+            {
+
+                Notifier.Notify($"RELOADING=1\nMONOTONIC_USEC={MonotonicMicroseconds()}\nSTATUS=Reloading.");
+
+                try
+                {
+                    await Node.Reload();
+                }
+                catch (Exception e)
+                {
+                    Node.Log.Warning($"Reloading failed: {e.Message}", Node.Kind.Tag, "systemd");
+                }
+
+                Notifier.Notify($"READY=1\nSTATUS={StatusOf(Node)}");
+
+            }
+            finally
+            {
+                reloading.Release();
+            }
+
+        }
+
+        /// <summary>
+        /// CLOCK_MONOTONIC in microseconds, which the stopwatch reads on Linux.
+        /// </summary>
+        private static Int64 MonotonicMicroseconds()
+
+            => (Int64) ((Int128) System.Diagnostics.Stopwatch.GetTimestamp() * 1_000_000 / System.Diagnostics.Stopwatch.Frequency);
 
         #endregion
 
