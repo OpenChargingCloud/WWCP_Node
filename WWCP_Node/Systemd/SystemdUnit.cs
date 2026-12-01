@@ -341,10 +341,41 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
                                       IEnumerable<String>?  MoreListens  = null)
         {
 
-            var name     = NameOf(Usage);
-
             var webPort  = Arguments.Port ?? Usage.DefaultPort;
             var sshPort  = Arguments.NoSSH ? null : Arguments.SSHPort ?? SSHSettings.DefaultPortFor(webPort);
+
+            return SocketOf(Usage,
+                            [ webPort, sshPort, Arguments.RedirectPort ],
+                            Arguments.AnyAddress,
+                            MoreListens);
+
+        }
+
+        #endregion
+
+        #region (static) SocketOf(Usage, Ports, AnyAddress, MoreListens = null)
+
+        /// <summary>
+        /// The .socket unit of a node with a command line of its own: the given
+        /// ports, held by systemd and handed over when it starts the node
+        /// (socket activation) - see <see cref="Systemd.SystemdSockets"/>.
+        /// </summary>
+        /// <remarks>
+        /// For a program whose switches are not those of <see cref="NodeArguments"/>
+        /// - the energy meter, whose --port is that of Modbus/TLS. A port that is
+        /// null - SSH switched off - and one given twice are left out.
+        /// </remarks>
+        /// <param name="Usage">What -h shows of the node: its program, its kind and its default port.</param>
+        /// <param name="Ports">Its ports, in the order the unit says them.</param>
+        /// <param name="AnyAddress">Whether the node listens on every address (--any), or on 127.0.0.1.</param>
+        /// <param name="MoreListens">More lines of the unit - a port on an address of its own: "ListenStream=192.168.7.20:802" -, after those of the ports.</param>
+        public static String SocketOf(NodeUsage              Usage,
+                                      IEnumerable<IPPort?>   Ports,
+                                      Boolean                AnyAddress,
+                                      IEnumerable<String>?   MoreListens  = null)
+        {
+
+            var name     = NameOf(Usage);
 
             var unit     = new StringBuilder();
 
@@ -352,7 +383,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
                 => unit.Append(Text).Append('\n');
 
             String Listen(IPPort Port)
-                => Arguments.AnyAddress
+                => AnyAddress
                        ? $"ListenStream={Port}"
                        : $"ListenStream=127.0.0.1:{Port}";
 
@@ -379,18 +410,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line();
 
             Line("[Socket]");
-            Line(Listen(webPort));
 
-            if (sshPort is IPPort ssh)
-                Line(Listen(ssh));
-
-            if (Arguments.RedirectPort is IPPort redirect)
-                Line(Listen(redirect));
+            foreach (var port in Ports.OfType<IPPort>().Distinct())
+                Line(Listen(port));
 
             foreach (var listen in (MoreListens ?? []).Distinct(StringComparer.Ordinal))
                 Line(listen);
 
-            if (Arguments.AnyAddress)
+            if (AnyAddress)
                 Line("BindIPv6Only=both");
 
             Line();

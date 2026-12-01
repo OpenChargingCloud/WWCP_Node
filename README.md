@@ -1696,7 +1696,10 @@ a port of the configuration file, the `webSocketServer` of a message server
 say, goes into the `.socket` unit as one more `ListenStream=`. A socket no
 listener takes, or that is no TCP or UDP socket on an IP address, is said as
 a warning in the journal. A listener a kind of node opens itself in
-`OnListening()` takes its socket with `HandedOverSocketFor(Port, What)`.
+`OnListening()` takes its socket with `HandedOverSocketFor(Port, What)`. A
+program whose command line is not every node's writes the unit with
+`SystemdUnit.SocketOf(Usage, Ports, AnyAddress, MoreListens)`, naming its
+ports itself - as the energy meter does for Modbus/TLS on 802.
 
 A listener on more than one socket of one port takes them all with
 `HandedOverSocketsFor(Port, SocketType, What)`. A name server, for example,

@@ -430,6 +430,34 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ANodeWithACommandLineOfItsOwnSaysItsPortsInTheSocketUnit()
+
+        /// <summary>
+        /// A node whose switches are not every node's - the energy meter, whose
+        /// --port is that of Modbus/TLS - gives its ports itself: each once, in
+        /// its order, none for SSH switched off, and lines of its own after
+        /// them.
+        /// </summary>
+        [Test]
+        public void ANodeWithACommandLineOfItsOwnSaysItsPortsInTheSocketUnit()
+        {
+
+            var onLoopback = SystemdUnit.SocketOf(Usage, [ IPPort.Parse(802), IPPort.Parse(8080), null, IPPort.Parse(802) ], AnyAddress: false);
+            var onEvery    = SystemdUnit.SocketOf(Usage, [ IPPort.Parse(8080), IPPort.Parse(28080) ], AnyAddress: true, MoreListens: [ "ListenStream=192.168.7.20:802" ]);
+
+            Assert.Multiple(() => {
+
+                Assert.That(onLoopback, Does.Contain("\n[Socket]\nListenStream=127.0.0.1:802\nListenStream=127.0.0.1:8080\n\n"));
+                Assert.That(onLoopback, Does.Not.Contain("BindIPv6Only"));
+
+                Assert.That(onEvery,    Does.Contain("\n[Socket]\nListenStream=8080\nListenStream=28080\nListenStream=192.168.7.20:802\nBindIPv6Only=both\n"));
+
+            });
+
+        }
+
+        #endregion
+
         #region TheSocketsOfAKindGoIntoTheSocketUnitAsWell()
 
         /// <summary>
