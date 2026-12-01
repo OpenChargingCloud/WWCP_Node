@@ -843,13 +843,29 @@ Everything else is the same for every protocol and the node's:
   stops after the kind's `OnStopping()`. The connections the node makes by
   itself are made once it is started, and hung up on when it stops.
 * **The routes and the commands**: `RegisterConnectionRoutes` and
-  `RegisterMessageServerRoutes` of `NodeHTTPAPI` - GET of the server, its
-  logins, groups and accepted chains below a root of the kind's choosing -,
-  and `MessageServerCommand`, `MessageServerKeysCommand` and
+  `RegisterMessageServerRoutes` of `NodeHTTPAPI` - GET and PUT of the server,
+  its logins, groups and accepted chains below a root of the kind's choosing
+  -, and `MessageServerCommand`, `MessageServerKeysCommand` and
   `MessageServerPinsCommand`, which a kind derives a command of its own name
   from. The page of the server is `connecting/pages/messageServer.ts`,
   beside the pages of the logins and the connections, told which server it is
   by `setLoginServer()`.
+* **Changed while it runs** (round 4 of Node-Connections-Concept.md): PUT
+  of the server, and the page card by card, give the fields of its section
+  to change and nothing else - `WWCPNode.TryUpdateMessageServer`. Written to
+  the file first, then in effect where that can be done while it runs: the
+  server switched on or off, the ways in, SSH, HTTP/3, what is logged. What
+  is decided when the port opens - its address and number, the
+  subprotocols, the oldest TLS - waits for the next start, and GET says so
+  (`state.waitingForARestart`). GET answers in the shape OCPP's charging
+  station server has always answered in: the section as it is saved, every
+  field filled in, `ssh`, `logging`, `state` - the URL, HTTP/3, the key pins
+  - and what may be chosen (`limits`). A kind refuses more by
+  `WhyMessageServerUpdateIsRefused`, follows a change by
+  `MessageServerReconfigured`, says more of the state by
+  `MessageServerStateJSON`, and draws more on the page by
+  `extendMessageServerPage()`. Of a server hosted on the port of another,
+  only its subprotocols are its own.
 
 Whether the login of an inbound connection lets it in, and why it can not
 sign in, is its message server's to say, where the kind says nothing else.

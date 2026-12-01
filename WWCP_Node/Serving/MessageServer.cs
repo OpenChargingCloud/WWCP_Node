@@ -399,6 +399,44 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         #endregion
 
+        #region (override) KnownSubprotocols / HTTP3Port / WhyNoHTTP3
+
+        /// <summary>
+        /// The subprotocols of every version of the protocol: what its section
+        /// may choose from.
+        /// </summary>
+        public override IReadOnlyList<String> KnownSubprotocols
+            => [ .. Protocol.Versions.SelectMany(Protocol.SubprotocolsOf).Distinct() ];
+
+        /// <inheritdoc/>
+        public override IPPort? HTTP3Port
+        {
+            get
+            {
+                lock (servers)
+                    return servers.Count > 0 ? servers[0].Server.HTTP3Port : null;
+            }
+        }
+
+        /// <inheritdoc/>
+        public override String? WhyNoHTTP3
+        {
+            get
+            {
+
+                if (base.WhyNoHTTP3 is String unencrypted)
+                    return unencrypted;
+
+                lock (servers)
+                    return Settings.TakesHTTP3 && servers.Count > 0 && servers[0].Server.HTTP3Port is null
+                               ? servers[0].Server.WhyNoHTTP3
+                               : null;
+
+            }
+        }
+
+        #endregion
+
         #region (private) OfferedOf(Version)
 
         /// <summary>

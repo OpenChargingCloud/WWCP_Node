@@ -777,6 +777,35 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+
+        #region AHostedServer_ChangesItsSubprotocols_AndNothingOfItsHosts()
+
+        /// <summary>
+        /// Of a server hosted on the port of another only its own subprotocols
+        /// are changed: its port, its door and its ways in are the host's, and a
+        /// change of them is refused with where to make it.
+        /// </summary>
+        [Test]
+        public async Task AHostedServer_ChangesItsSubprotocols_AndNothingOfItsHosts()
+        {
+
+            node = new TestNode(directory, new MessageServerConfiguration(Enabled: true, TCPPort: IPPort.Parse(4711)));
+
+            var port          = await node.TryUpdateMessageServer(node.OCPIServer, JObject.Parse("""{ "port": 4800 }"""));
+            var subprotocols  = await node.TryUpdateMessageServer(node.OCPIServer, JObject.Parse("""{ "subprotocols": [ "ocpi2.2.1" ] }"""));
+
+            Assert.Multiple(() => {
+                Assert.That(port.Changed,                               Is.False);
+                Assert.That(port.Error,                                 Does.Contain("served on the port of PKI"));
+                Assert.That(subprotocols.Changed,                       Is.True, subprotocols.Error);
+                Assert.That(node.OCPIServer.Settings.TCPPort,           Is.EqualTo(IPPort.Parse(4711)));
+                Assert.That(node.OCPIServer.Saved.Subprotocols,         Is.EqualTo(new[] { "ocpi2.2.1" }));
+            });
+
+        }
+
+        #endregion
+
     }
 
 }

@@ -228,6 +228,96 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             => node.SSHPort;
 
         /// <summary>
+        /// The section as it is saved, every field filled in that has a
+        /// default: what the page of the server shows - see <see cref="Settings"/>
+        /// for what is in effect, where a field waits for the next start.
+        /// </summary>
+        public MessageServerConfiguration  Saved
+            => Host is not null
+                   ? Host.Saved with { Subprotocols = Configured.Subprotocols ?? Setup.DefaultSubprotocols }
+                   : EffectiveOf(Configured, Setup);
+
+        /// <summary>
+        /// The fields saved and not in effect: what is decided when the port
+        /// opens - its address, its number, the subprotocols, the oldest TLS -
+        /// waits for the next start. Empty where everything saved is in effect.
+        /// A server hosted on the port of another says that one's.
+        /// </summary>
+        public IReadOnlyList<String>       WaitingForARestart
+            => Host is not null
+                   ? Host.WaitingForARestart
+                   : Settings.NeedsARestartFor(EffectiveOf(Configured, Setup));
+
+        /// <summary>
+        /// The subprotocols the server can offer, which its section may choose
+        /// from: those of the kind, where it says them.
+        /// </summary>
+        public virtual IReadOnlyList<String> KnownSubprotocols
+            => Setup.DefaultSubprotocols ?? [];
+
+        /// <summary>
+        /// The UDP port WebSockets are taken over HTTP/3 on, or null while
+        /// none are.
+        /// </summary>
+        public virtual IPPort?             HTTP3Port
+            => null;
+
+        /// <summary>
+        /// Why WebSockets are not taken over HTTP/3, although the section asks
+        /// for it - or null, where they are, or are not asked for.
+        /// </summary>
+        public virtual String?             WhyNoHTTP3
+            => Settings.TakesHTTP3 && !tls
+                   ? "HTTP/3 is QUIC, which is TLS always, and the port is unencrypted"
+                   : null;
+
+        /// <summary>
+        /// Whether the port has anything to present: an identity of the store
+        /// for its listener - or for every listener - or the carrier of a
+        /// server key of it.
+        /// </summary>
+        public Boolean                     HasCertificate
+            => ServerCertificate.Choose() is not null;
+
+        /// <summary>
+        /// What a client pins to reach the port: the key pin of what it
+        /// presents, or null on an unencrypted port.
+        /// </summary>
+        public KeyPin?                     KeyPin
+            => tls
+                   ? ServerCertificate.Entry?.KeyPin
+                   : null;
+
+        /// <summary>
+        /// The key pin of the announced next server key of the port, to be
+        /// handed to its clients before the switch - or null where none was
+        /// announced.
+        /// </summary>
+        public KeyPin?                     NextKeyPin
+        {
+            get
+            {
+                node.Certificates.GetCurrentAndNextKey(ServerCertificate.Listener, out var next);
+                return next?.KeyPin;
+            }
+        }
+
+        /// <summary>
+        /// Where the clients are told to connect: the first name it is reached
+        /// as, or the address it listens on, and its port.
+        /// </summary>
+        public String                      URL
+        {
+            get
+            {
+                var saved = Saved;
+                return $"{(tls ? "wss" : "ws")}://" +
+                       $"{(saved.ReachableAs is { Count: > 0 } names ? names[0] : saved.Address?.ToString() ?? "0.0.0.0")}:" +
+                       $"{(saved.TCPPort ?? Setup.DefaultTCPPort).ToUInt16()}";
+            }
+        }
+
+        /// <summary>
         /// The names of those connected over the protocol right now, over a
         /// WebSocket or over SSH, in order.
         /// </summary>

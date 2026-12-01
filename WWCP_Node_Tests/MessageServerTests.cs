@@ -164,6 +164,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             public void AddASecondServer()
                 => AddMessageServer(OCPIServer.Protocol, OCPIServer.Setup);
 
+            public List<MessageServerConfiguration> Reconfigured { get; } = [];
+
+            protected internal override void MessageServerReconfigured(InboundServer Server, MessageServerConfiguration Update)
+                => Reconfigured.Add(Update);
+
         }
 
         #endregion
@@ -628,6 +633,118 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             {
                 await client.Close();
             }
+
+        }
+
+        #endregion
+
+
+        #region AChange_IsWrittenFirst_AndSaysWhatWaitsForTheNextStart()
+
+        /// <summary>
+        /// A change of the server by the fields given is written to its section,
+        /// with nothing it did not say; what can be is in effect, and what is
+        /// decided when the port opens - its number - is said to wait for the
+        /// next start, by the change and by GET; the kind is told.
+        /// </summary>
+        [Test]
+        public async Task AChange_IsWrittenFirst_AndSaysWhatWaitsForTheNextStart()
+        {
+
+            node = new TestNode(directory, null);
+
+            var change = await node.TryUpdateMessageServer(node.OCPIServer, JObject.Parse("""
+                             { "port": 4712, "reachableAs": [ "hub.example.org" ], "logging": { "messages": true } }
+                             """));
+
+            var file  = JObject.Parse(File.ReadAllText(node.ConfigFile.Path))["webSocketServer"] as JObject;
+            var json  = NodeHTTPAPI.MessageServerJSON(node.OCPIServer);
+
+            Assert.Multiple(() => {
+
+                Assert.That(change.Changed,                                         Is.True, change.Error);
+                Assert.That(change.WaitingForARestart,                              Is.EqualTo(new[] { "port" }));
+
+                Assert.That(file?["port"]?.Value<Int32>(),                          Is.EqualTo(4712));
+                Assert.That(file?["reachableAs"]?.ToObject<String[]>(),             Is.EqualTo(new[] { "hub.example.org" }));
+                Assert.That(file?["logging"]?["messages"]?.Value<Boolean>(),        Is.True);
+                Assert.That(file?.ContainsKey("enabled"),                           Is.False, "a field nobody changed was written");
+
+                Assert.That(node.OCPIServer.Settings.TCPPort,                       Is.EqualTo(DefaultPort), "the port changed under a server that was built");
+                Assert.That(node.OCPIServer.Settings.Logging?.Messages,             Is.True, "what can be in effect at once is not");
+
+                Assert.That(json["port"]?.Value<Int32>(),                           Is.EqualTo(4712));
+                Assert.That(json["reachableAs"]?.ToObject<String[]>(),              Is.EqualTo(new[] { "hub.example.org" }));
+                Assert.That(json["logging"]?["messages"]?.Value<Boolean>(),         Is.True);
+                Assert.That(json["state"]?["waitingForARestart"]?.ToObject<String[]>(), Is.EqualTo(new[] { "port" }));
+                Assert.That(json["state"]?["url"]?.Value<String>(),                 Is.EqualTo("ws://hub.example.org:4712"));
+                Assert.That(json["limits"]?["subprotocols"]?.ToObject<String[]>(),  Is.EqualTo(new[] { SubprotocolOf("2.2.1"), SubprotocolOf("2.3.0") }));
+
+                Assert.That(node.Reconfigured,                                      Has.Count.EqualTo(1));
+
+            });
+
+        }
+
+        #endregion
+
+        #region ARefusedChange_WritesNothing(Change, Says)
+
+        /// <summary>
+        /// A change that is wrong, or would leave a port nobody can come
+        /// through, or a window for logging message contents that is over
+        /// before it begins, writes nothing, and says why.
+        /// </summary>
+        [TestCase("""{ "port": 0 }""",                                                         "port")]
+        [TestCase("""{ "subprotocols": [ "ocpp2.1" ] }""",                                     "ocpp2.1")]
+        [TestCase("""{ "clientAuthentication": [ "httpAuthOverTLS", "tlsClientCertificate" ] }""", "no server certificate")]
+        [TestCase("""{ "logging": { "payloads": true, "payloadsUntil": "2020-01-01T00:00:00Z" } }""", "already passed")]
+        public async Task ARefusedChange_WritesNothing(String  Change,
+                                                       String  Says)
+        {
+
+            node = new TestNode(directory, null);
+
+            var change = await node.TryUpdateMessageServer(node.OCPIServer, JObject.Parse(Change));
+
+            Assert.Multiple(() => {
+                Assert.That(change.Changed,                    Is.False);
+                Assert.That(change.NotSaved,                   Is.False);
+                Assert.That(change.Error,                      Does.Contain(Says));
+                Assert.That(File.Exists(node.ConfigFile.Path) &&
+                            JObject.Parse(File.ReadAllText(node.ConfigFile.Path)).ContainsKey("webSocketServer"),
+                            Is.False, "a refused change was written");
+                Assert.That(node.Reconfigured,                 Is.Empty);
+            });
+
+        }
+
+        #endregion
+
+        #region ASwitchedOnServer_Listens_AndSwitchedOff_DoesNot()
+
+        /// <summary>
+        /// Switched on by a change, a server that was off listens at once, and
+        /// switched off again it does not: no start of the node in between.
+        /// </summary>
+        [Test]
+        public async Task ASwitchedOnServer_Listens_AndSwitchedOff_DoesNot()
+        {
+
+            var port = TestPorts.Free();
+
+            node = await TestPorts.StartedOnFreshPorts(() => new TestNode(directory, new MessageServerConfiguration(Enabled: false, TCPPort: port)));
+
+            var on   = await node.TryUpdateMessageServer(node.OCPIServer, JObject.Parse("""{ "enabled": true }"""));
+            var ran  = node.OCPIServer.Running;
+            var off  = await node.TryUpdateMessageServer(node.OCPIServer, JObject.Parse("""{ "enabled": false }"""));
+
+            Assert.Multiple(() => {
+                Assert.That(on.Changed,                  Is.True, on.Error);
+                Assert.That(ran,                         Is.True, "switched on, it does not listen");
+                Assert.That(off.Changed,                 Is.True, off.Error);
+                Assert.That(node.OCPIServer.Running,     Is.False, "switched off, it still listens");
+            });
 
         }
 
