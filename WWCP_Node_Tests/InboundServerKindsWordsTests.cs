@@ -113,6 +113,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             protected override void SayServedOverSSH()
                 => Said.Add("served over SSH");
 
+            protected override void SayNoLongerServedOverSSH(String Why)
+                => Said.Add("no longer served over SSH");
+
+            public readonly List<Boolean>  HTTP3Taken  = [];
+
+            protected override void TakeHTTP3(Boolean Accept)
+            {
+                base.TakeHTTP3(Accept);
+                HTTP3Taken.Add(Accept);
+            }
+
             protected override String? PutOnSSH(SSHSubsystem Subsystem)
             {
                 PutOn++;
@@ -323,7 +334,74 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.Multiple(() => {
                 Assert.That(node.OCPIServer.OverSSHServed,  Is.False);
                 Assert.That(node.OCPIServer.TakenOff,       Is.EqualTo(1));
+                Assert.That(node.OCPIServer.Said,           Does.Contain("no longer served over SSH"));
             });
+
+        }
+
+        #endregion
+
+        #region ARefusalOverSSH_IsSaid_AsTheSectionSays(Says)
+
+        /// <summary>
+        /// Why a login was turned away over SSH is said as why it was turned
+        /// away over a WebSocket: where the section does not switch the logging
+        /// of the sign-ins off.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task ARefusalOverSSH_IsSaid_AsTheSectionSays(Boolean Says)
+        {
+
+            var node   = await Start(SSH: true);
+            var login  = User_Id.Parse("partner-without-passwords");
+            var secret = RandomExtensions.RandomString(32);
+
+            // Its password is right, and its group takes no passwords.
+            Assert.That(node.OCPIServer.Logins.TrySetPasswordAuthentication(login, secret, null, null, out var error),                         Is.True, error);
+            Assert.That(node.OCPIServer.Logins.TryAddOrUpdateGroup("noPasswords", "No passwords", true, [ AuthMethod.TOTP ], null, null, out error),  Is.True, error);
+            Assert.That(node.OCPIServer.Logins.TrySetGroup(login, "noPasswords", out error),                                                       Is.True, error);
+
+            node.OCPIServer.UpdateSettings(new MessageServerConfiguration(Logging: new MessageServerLogging(Authentication: Says)));
+
+            var said = new List<String>();
+            node.Log.OnLogged += entry => { lock (said) said.Add(entry.Message); };
+
+            var signIns = node.SSHLoginOf(login).SignIns;
+
+            Assert.That(signIns, Is.Not.Null);
+            Assert.That(await signIns!.AuthorizePasswordAsync(login, secret, System.Net.IPAddress.Loopback), Is.False);
+
+            lock (said)
+                Assert.That(said.Any(message => message.Contains("signing in over SSH was turned away")), Is.EqualTo(Says));
+
+        }
+
+        #endregion
+
+        #region HTTP3_IsAskedAgain_OnlyWhereTheSectionAsksOtherwise()
+
+        /// <summary>
+        /// A change of something else while the port runs is no reason to take
+        /// HTTP/3 or not anew - and to say again that it is not taken.
+        /// </summary>
+        [Test]
+        public async Task HTTP3_IsAskedAgain_OnlyWhereTheSectionAsksOtherwise()
+        {
+
+            var node = await Start();
+
+            Assert.That(node.OCPIServer.HTTP3Taken, Is.EqualTo(new[] { false }));
+
+            node.OCPIServer.UpdateSettings(new MessageServerConfiguration(Logging: new MessageServerLogging(Pings: true)));
+            await node.OCPIServer.ApplySettings();
+
+            Assert.That(node.OCPIServer.HTTP3Taken, Is.EqualTo(new[] { false }), "Nothing of HTTP/3 was changed.");
+
+            node.OCPIServer.UpdateSettings(new MessageServerConfiguration(HTTP3: true));
+            await node.OCPIServer.ApplySettings();
+
+            Assert.That(node.OCPIServer.HTTP3Taken, Is.EqualTo(new[] { false, false }), "Asked for, and not taken without TLS.");
 
         }
 

@@ -340,7 +340,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                              SSHSubsystemOfLogin
                          );
 
-            sshSignIns.OnNotice += (level, message) => Node.Log.Log(level, message, [.. Setup.LogTags, "auth", "ssh"]);
+            // Said as the sign-ins over a WebSocket are: where the section
+            // does not switch the logging of the sign-ins off.
+            sshSignIns.OnNotice += (level, message) => {
+                if (Settings.Logging?.Authentication != false)
+                    Node.Log.Log(level, message, [.. Setup.LogTags, "auth", "ssh"]);
+            };
 
             // Told to the node once the node keeps this server - see Register():
             // a server that is made and refused leaves nothing behind.
@@ -523,6 +528,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                     $"identity for the listener '{Setup.Listener}'; the port encrypts from the next start.",
                     [.. Setup.LogTags, "tls"]
                 );
+
+            else if (!wantsTLS && ServerCertificate.Choose() is not null)
+                SayUnencryptedByChoice();
 
             #region Can the chain that would be presented actually be presented?
 
@@ -859,6 +867,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             => node.Log.Info($"The WebSocket server of {Name} has stopped listening.", [.. Setup.LogTags]);
 
         /// <summary>
+        /// Say that the port is unencrypted although it has a certificate to
+        /// present: only ways in without TLS are allowed.
+        /// </summary>
+        protected virtual void SayUnencryptedByChoice()
+            => node.Log.Notice($"Only HTTP authentication without TLS is allowed, so {PortText} is unencrypted and the server certificate is not presented.",
+                               [.. Setup.LogTags, "tls"]);
+
+        /// <summary>
+        /// Say that the protocol is no longer served over SSH.
+        /// </summary>
+        /// <param name="Why">Why, as the other end is told.</param>
+        protected virtual void SayNoLongerServedOverSSH(String Why)
+            => node.Log.Info($"{Name} over SSH is no longer served: {Why}.", [.. Setup.LogTags, "ssh"]);
+
+        /// <summary>
         /// Say where whoever connects connects over SSH, now that the protocol is
         /// served over it - or that nobody can, the node's SSH server being off.
         /// </summary>
@@ -979,7 +1002,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             else
                 StopServingOverSSH($"{Name} over SSH was switched off");
 
-            TakeHTTP3OrNot();
+            // Asked again only where the section asks otherwise now: a change
+            // of something else is no reason to say it again.
+            if (http3Asked != Settings.TakesHTTP3)
+                TakeHTTP3OrNot();
 
         }
 
@@ -999,8 +1025,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             => (Settings.ClientAuthentication ?? MessageServerConfiguration.DefaultClientAuthentication).Any(authentication => authentication.IsOverTLS());
 
+        private Boolean? http3Asked;
+
         private void TakeHTTP3OrNot()
         {
+
+            http3Asked = Settings.TakesHTTP3;
 
             TakeHTTP3(Settings.TakesHTTP3 && tls);
 
@@ -1093,6 +1123,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             StoppingOverSSH(Why);
 
             TakeOffSSH();
+
+            SayNoLongerServedOverSSH(Why);
 
         }
 
