@@ -216,17 +216,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private async Task<TestNode> StartANodeThatLetsPartnersIn()
         {
 
-            node = new TestNode(
-                       directory,
-                       new MessageServerConfiguration(
-                           Enabled:               true,
-                           Address:               IPv4Address.Parse("127.0.0.1"),
-                           TCPPort:               TestPorts.Free(),
-                           ClientAuthentication:  [ WebSocketClientAuthentication.HTTPAuthWithoutTLS ]
-                       )
-                   );
-
-            await node.Start();
+            // On fresh ports where one was taken under it before it was bound.
+            node = await TestPorts.StartedOnFreshPorts(() => new TestNode(
+                                                                 directory,
+                                                                 new MessageServerConfiguration(
+                                                                     Enabled:               true,
+                                                                     Address:               IPv4Address.Parse("127.0.0.1"),
+                                                                     TCPPort:               TestPorts.Free(),
+                                                                     ClientAuthentication:  [ WebSocketClientAuthentication.HTTPAuthWithoutTLS ]
+                                                                 )
+                                                             ));
 
             Assert.That(node.OCPIServer.Running, Is.True, "The WebSocket server of OCPI is switched on, and not running.");
 
@@ -439,9 +438,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ASwitchedOffServer_DoesNotListen_AndSaysSo()
         {
 
-            node = new TestNode(directory, null);
-
-            await node.Start();
+            node = await TestPorts.StartedOnFreshPorts(() => new TestNode(directory, null));
 
             var json = NodeHTTPAPI.MessageServerJSON(node.OCPIServer);
 

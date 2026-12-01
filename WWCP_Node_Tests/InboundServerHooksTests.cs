@@ -286,9 +286,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                            Boolean                     StartsWithTheNode = true)
         {
 
-            node = new TestNode(directory, Section, StartsWithTheNode);
+            // On fresh ports where one was taken under it before it was bound:
+            // the section as given first, then with a port of its own again.
+            var first = true;
 
-            await node.Start();
+            node = await TestPorts.StartedOnFreshPorts(() => {
+                       var section = first ? Section : Section with { TCPPort = TestPorts.Free() };
+                       first = false;
+                       return new TestNode(directory, section, StartsWithTheNode);
+                   });
 
             return node;
 

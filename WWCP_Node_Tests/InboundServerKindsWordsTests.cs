@@ -271,9 +271,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private async Task<TestNode> Start(Boolean SSH = false)
         {
 
-            node = new TestNode(directory, Section(SSH));
-
-            await node.Start();
+            // On fresh ports where one was taken under it before it was bound.
+            node = await TestPorts.StartedOnFreshPorts(() => new TestNode(directory, Section(SSH)));
 
             return node;
 
@@ -418,9 +417,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task AServerTheKindMade_MayComeBeforeTheConnectionStore()
         {
 
-            node = new TestNode(directory, Section(), StoreAfterwards: true);
-
-            await node.Start();
+            node = await TestPorts.StartedOnFreshPorts(() => new TestNode(directory, Section(), StoreAfterwards: true));
 
             Assert.That(node.OCPIServer.Running, Is.True);
 
