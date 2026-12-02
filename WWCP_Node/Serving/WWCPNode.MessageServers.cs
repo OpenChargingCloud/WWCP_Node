@@ -205,7 +205,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!usesConnections)
                 throw new InvalidOperationException($"A message server of this {NodeNoun} writes down who connects in its connection store: call UseConnections first.");
 
-            if (InboundServers.Any(server => server.Use == Protocol.Use))
+            if (ServerOfAVersionOf(Protocol.Use, [.. Protocol.Versions.Select(Protocol.ProtocolVersionOf)]) is not null)
                 throw new InvalidOperationException($"This {NodeNoun} has a server of {Protocol.Name} already.");
 
             var messageServer = new MessageServer(this, Protocol, Setup);
@@ -245,7 +245,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!InboundServers.Contains(Host))
                 throw new InvalidOperationException($"The server of {Host.Name} is none this {NodeNoun} keeps.");
 
-            if (InboundServers.Any(server => server.Use == Protocol.Use))
+            if (ServerOfAVersionOf(Protocol.Use, [.. Protocol.Versions.Select(Protocol.ProtocolVersionOf)]) is not null)
                 throw new InvalidOperationException($"This {NodeNoun} has a server of {Protocol.Name} already.");
 
             return AddInboundServer(new MessageServer(this, Protocol, Setup, Host: Host));
@@ -274,7 +274,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!usesConnections)
                 throw new InvalidOperationException($"A stream server of this {NodeNoun} writes down who connects in its connection store: call UseConnections first.");
 
-            if (InboundServers.Any(server => server.Use == Protocol.Version.Use))
+            if (ServerOfAVersionOf(Protocol.Version.Use, [ Protocol.Version ]) is not null)
                 throw new InvalidOperationException($"This {NodeNoun} has a server of {Protocol.Name} already.");
 
             var streamServer = new StreamServer(this, Protocol, Setup);
@@ -290,13 +290,79 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (protected) HostStreamServer(Host, Protocol, Setup)
+
+        /// <summary>
+        /// Give this node a stream server of the given protocol hosted on the
+        /// port of the given server - the REST tunnel of OpenADR beside its
+        /// messages: handed its WebSockets by the host's listener by the
+        /// subprotocol a client asks for; the host's door, TLS and section;
+        /// listening and stopping with the host.
+        /// </summary>
+        /// <remarks>
+        /// The host may be of the same protocol where the two share no version
+        /// (<see cref="InboundServer.Versions"/>): each then serves the
+        /// connections of its own, and over SSH a login is let in to the
+        /// subsystem of the one it is written down for.
+        /// </remarks>
+        /// <param name="Host">A server of this node with a port of its own.</param>
+        /// <param name="Protocol">The protocol it speaks.</param>
+        /// <param name="Setup">What it is made with beside its protocol.</param>
+        protected StreamServer HostStreamServer(InboundServer         Host,
+                                                StreamServerProtocol  Protocol,
+                                                MessageServerSetup    Setup)
+        {
+
+            if (!usesConnections)
+                throw new InvalidOperationException($"A stream server of this {NodeNoun} writes down who connects in its connection store: call UseConnections first.");
+
+            if (!InboundServers.Contains(Host))
+                throw new InvalidOperationException($"The server of {Host.Name} is none this {NodeNoun} keeps.");
+
+            if (ServerOfAVersionOf(Protocol.Version.Use, [ Protocol.Version ]) is not null)
+                throw new InvalidOperationException($"This {NodeNoun} has a server of {Protocol.Name} already.");
+
+            return AddInboundServer(new StreamServer(this, Protocol, Setup, Host: Host));
+
+        }
+
+        #endregion
+
+        #region (private) ServerOfAVersionOf(Use, Versions) / (internal) HasAnotherServerOf(Server)
+
+        /// <summary>
+        /// The server of the given protocol that serves one of the given
+        /// versions - any of it, where either side names none -, or null.
+        /// </summary>
+        /// <param name="Use">The protocol.</param>
+        /// <param name="Versions">The versions a new server would serve.</param>
+        private InboundServer? ServerOfAVersionOf(ConnectionUse                   Use,
+                                                  IReadOnlyList<ProtocolVersion>  Versions)
+
+            => InboundServers.FirstOrDefault(server => server.Use == Use &&
+                                                       (Versions.Count == 0 ||
+                                                        server.Versions is not { Count: > 0 } versions ||
+                                                        versions.Intersect(Versions).Any()));
+
+        /// <summary>
+        /// Whether this node keeps a server of the protocol of the given one
+        /// beside it.
+        /// </summary>
+        /// <param name="Server">A server of this node.</param>
+        internal Boolean HasAnotherServerOf(InboundServer Server)
+
+            => InboundServers.Any(server => !ReferenceEquals(server, Server) &&
+                                            server.Use == Server.Use);
+
+        #endregion
+
         #region (protected) AddInboundServer(Server, StartsWithTheNode = true)
 
         /// <summary>
         /// A server others connect to that the kind made itself - a message
         /// server of its own kind, say, that lets in more than who is written
-        /// down -, kept by this node as the servers it makes are: one per use,
-        /// whatever its transport.
+        /// down -, kept by this node as the servers it makes are: one per
+        /// version of a protocol, whatever its transport.
         /// </summary>
         /// <param name="Server">The server; nothing listens yet.</param>
         /// <param name="StartsWithTheNode">Whether this node starts and stops it with itself; the kind does, at a moment of its own, where not.</param>
@@ -321,7 +387,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             lock (otherServers)
             {
 
-                if (InboundServers.Any(server => server.Use == Server.Use))
+                if (InboundServers.Any(server => server.SharesAVersionWith(Server)))
                     throw new InvalidOperationException($"This {NodeNoun} has a server of {Server.Name} already.");
 
                 switch (Server)

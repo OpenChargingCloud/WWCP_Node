@@ -983,6 +983,18 @@ node makes no connections of the protocol by itself; and what the
 connections page says of an inbound connection - waited for, connected while
 it is in, or why nothing can come - is the stream server's.
 
+**Two bindings of one protocol on one port.** A node keeps one server per
+version of a protocol, not one per protocol: where two share no version
+(`InboundServer.Versions`) they may stand side by side - OpenADR's messages
+(`ProtocolVersion.OpenADR(OpenADRBinding.Messages)`) on a port of their own,
+and its REST tunnel (`OpenADRBinding.REST`) hosted on it with
+`HostStreamServer(Host, Protocol, Setup)`, as `HostMessageServer` hosts a
+message server. The host's listener hands each the WebSockets of its own
+subprotocols; each serves the connections written down for its binding
+(`Serves`), waits for them and is found as their server; over SSH a login is
+let in to the subsystem of the binding it is written down for. A second
+server of a version served already is refused, hosted or not.
+
 
 ## Connections to peers, whatever they carry
 

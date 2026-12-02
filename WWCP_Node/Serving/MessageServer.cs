@@ -119,6 +119,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         public MessageServerProtocol  Protocol    { get; }
 
         /// <summary>
+        /// The versions it serves, as the protocol names them.
+        /// </summary>
+        public override IReadOnlyList<ProtocolVersion> Versions
+            => [.. Protocol.Versions.Select(Protocol.ProtocolVersionOf)];
+
+        /// <summary>
         /// The WebSocket servers, one per version.
         /// </summary>
         public IEnumerable<WWCPWebSocketServer> Servers

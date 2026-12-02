@@ -100,6 +100,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// </summary>
         private readonly ConcurrentDictionary<String, Int32>  in_      = new ();
 
+        /// <summary>
+        /// What is served now, each as it came in: to be let go of where it may
+        /// no longer be (<see cref="LetGoOfWhatIsNoLongerLetIn"/>).
+        /// </summary>
+        private readonly ConcurrentDictionary<Object, Served>  served  = new ();
+
+        private sealed record Served(ConnectionEntry          Entry,
+                                     User_Id                  Login,
+                                     Boolean                  OverSSH,
+                                     Stream                   Stream,
+                                     CancellationTokenSource  LetGo);
+
         private          CancellationTokenSource              stopping = new ();
 
         #endregion
@@ -130,6 +142,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         protected override IReadOnlyList<WebSocketServer> WebSocketServers
             => [ Server ];
 
+        /// <summary>
+        /// The one version it serves: its binding, where its protocol has more
+        /// than one.
+        /// </summary>
+        public override IReadOnlyList<ProtocolVersion> Versions
+            => [ Protocol.Version ];
+
         #endregion
 
         #region Constructor(s)
@@ -142,15 +161,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <param name="Node">The node it is a server of; it has its connection store already.</param>
         /// <param name="Protocol">The protocol it speaks.</param>
         /// <param name="Setup">What it is made with beside its protocol.</param>
+        /// <param name="Host">The server on whose port it is hosted - handed its WebSockets by the host's listener by the subprotocol a client asks for -, or null for a port of its own.</param>
         internal StreamServer(WWCPNode              Node,
                               StreamServerProtocol  Protocol,
-                              MessageServerSetup    Setup)
+                              MessageServerSetup    Setup,
+                              InboundServer?        Host   = null)
 
             : base(Node,
                    Protocol.Name,
                    Protocol.Version.Use,
                    Protocol.SshSubsystem,
-                   Setup)
+                   Setup,
+                   Host: Host)
 
         {
 
@@ -177,6 +199,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             SignIns.ApplyLogins(Server);
 
             Server.OnStreamConnection += (connection, stream) => _ = ServeOverWebSocket(connection, stream);
+
+            // Hosted, it does not listen: the host's listener hands it the
+            // WebSockets of its subprotocols - and the listener of the host's
+            // networking nodes after they are replaced (RouteOnto).
+            Host?.Listener?.RouteBySubprotocol(Server);
 
             Node.Connections.OnConnectionsChanged += SayWhoIsWaitedFor;
 
@@ -344,6 +371,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             in_.AddOrUpdate(Entry.Id, 1, (_, count) => count + 1);
 
+            var key    = new Object();
+            var letGo  = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+
+            served[key] = new Served(Entry, Login, Transport == "SSH", Stream, letGo);
+
             node.RecordOfInboundServer(Entry, ConnectionStatus.Connected, $"'{Login}' is connected over {Transport}.");
 
             node.Log.Info($"'{Login}' connected from {Peer} over {Transport}, to speak {Protocol.Name}.",
@@ -359,7 +391,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                               Peer,
                               Transport
                           ),
-                          CancellationToken
+                          letGo.Token
                       );
             }
             catch (Exception e) when (e is not OperationCanceledException)
@@ -371,7 +403,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             finally
             {
 
+                served.TryRemove(key, out _);
+
                 try { await Stream.DisposeAsync(); } catch { }
+
+                letGo.Dispose();
 
                 var left = in_.AddOrUpdate(Entry.Id, 0, (_, count) => Math.Max(count - 1, 0));
 
@@ -397,8 +433,53 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// </summary>
         private void SayWhoIsWaitedFor()
         {
+
+            LetGoOfWhatIsNoLongerLetIn();
+
             foreach (var entry in node.Connections.Connections.Where(entry => entry.Inbound && Serves(entry)).ToArray())
                 WaitFor(entry);
+
+        }
+
+        #endregion
+
+        #region (private) LetGoOfWhatIsNoLongerLetIn()
+
+        /// <summary>
+        /// Let go of who is in and may no longer be: its connection no longer
+        /// written down or switched off, of another binding of the protocol now
+        /// - the other server's -, under another name, over the other
+        /// transport, or its login no longer letting it in. Asked whenever the
+        /// connections or the logins change.
+        /// </summary>
+        private void LetGoOfWhatIsNoLongerLetIn()
+        {
+
+            foreach (var (key, inNow) in served.ToArray())
+            {
+
+                var entry  = node.Connections.Connections.FirstOrDefault(connection => connection.Id == inNow.Entry.Id);
+
+                var why    = entry is not { Inbound: true }                       ? "its connection is no longer written down"
+                           : !entry.AutoConnect                                   ? "its connection is switched off"
+                           : !Serves(entry)                                       ? $"its connection is one of {entry.Protocol.AsText()} now"
+                           : entry.InboundName != inNow.Login.ToString()          ? $"its connection comes under '{entry.InboundName}' now"
+                           : entry.IsSSH != inNow.OverSSH                         ? (entry.IsSSH
+                                                                                         ? "its connection goes over SSH now"
+                                                                                         : "its connection goes over a WebSocket now")
+                           : !LoginLetsIn(entry)                                  ? "its login does not let it in"
+                           : null;
+
+                if (why is null || !served.TryRemove(key, out _))
+                    continue;
+
+                node.Log.Notice($"'{inNow.Login}' is let go of by the server of {Protocol.Name}: {why}.", [.. Setup.LogTags, "connections"]);
+
+                try { inNow.LetGo.Cancel(); } catch (ObjectDisposedException) { }
+                try { inNow.Stream.Dispose(); } catch { }
+
+            }
+
         }
 
         #endregion

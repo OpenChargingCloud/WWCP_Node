@@ -101,7 +101,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (LoginOf(Connection) is not String name)
                 return null;
 
-            if (InboundServers.FirstOrDefault(server => server.Use == Protocol) is not InboundServer server)
+            // Of two servers of one protocol - two bindings on one port -, the
+            // one that says what its actions need; they share their door.
+            if (InboundServers.Where  (server => server.Use == Protocol).
+                               OrderBy(server => server.Actions is null).
+                               FirstOrDefault() is not InboundServer server)
                 return null;
 
             var why = server.Logins.WhyMayNotHandle(

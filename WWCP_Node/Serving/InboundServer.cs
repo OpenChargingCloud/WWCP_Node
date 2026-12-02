@@ -392,8 +392,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 if (Host.Host is not null)
                     throw new ArgumentException($"The server of {Host.Name} is hosted on the port of {Host.Host.Name} itself, and hosts nothing.", nameof(Host));
 
-                if (Host.Use == Use)
-                    throw new ArgumentException($"The server of {Host.Name} speaks {Name} itself.", nameof(Host));
+                // Of the same protocol it may be, as a binding of its own - the
+                // REST tunnel of OpenADR beside its messages -; whether the two
+                // share a version the node asks before it keeps it (Versions is
+                // not known before the kind's constructor has run).
 
                 Logins       = Host.Logins;
                 ClientTrust  = Host.ClientTrust;
@@ -525,14 +527,45 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         #endregion
 
 
-        #region Serves(Connection)
+        #region Versions / Serves(Connection) / SharesAVersionWith(Other)
 
         /// <summary>
-        /// Whether the given connection is one of this server: of its protocol.
+        /// The versions of its protocol this server serves - or null for every
+        /// version of it, where it says none.
+        /// </summary>
+        /// <remarks>
+        /// Two servers of one protocol may be kept by a node where they share no
+        /// version: OpenADR's messages and its REST tunnel, each a binding of
+        /// its own, on one port.
+        /// </remarks>
+        public virtual IReadOnlyList<ProtocolVersion>? Versions
+            => null;
+
+        /// <summary>
+        /// Whether the given connection is one of this server: of its protocol -
+        /// and, where the node has another server of the same protocol, of a
+        /// version this one serves.
         /// </summary>
         /// <param name="Connection">A connection of the node.</param>
         public Boolean Serves(ConnectionEntry Connection)
-            => Connection.Use == Use;
+
+            => Connection.Use == Use &&
+               (Versions is not IReadOnlyList<ProtocolVersion> versions ||
+                versions.Contains(Connection.Protocol) ||
+                !node.HasAnotherServerOf(this));
+
+        /// <summary>
+        /// Whether the given server is of the same protocol as this one and
+        /// serves a version this one serves - every version, where either says
+        /// none.
+        /// </summary>
+        /// <param name="Other">Another server.</param>
+        public Boolean SharesAVersionWith(InboundServer Other)
+
+            => Other.Use == Use &&
+               (Versions       is not { Count: > 0 } versions ||
+                Other.Versions is not { Count: > 0 } others   ||
+                versions.Intersect(others).Any());
 
         #endregion
 
@@ -1035,7 +1068,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                     Logins.WhyMayNotComeInOver(Login, hostedServer.Use) is null &&
                     node.Connections?.Connections.Any(entry => entry.Inbound &&
                                                                entry.IsSSH &&
-                                                               entry.Use == hostedServer.Use &&
+                                                               hostedServer.Serves(entry) &&
                                                                entry.InboundName == name) == true)
                 {
                     return hostedServer.SshSubsystem;
