@@ -1108,7 +1108,13 @@ var not = node.WhyMayNotSend  (peer,       ConnectionUse.OCPP, "TransactionEvent
   (`.Qualified("ChargingStationExternalConstraints")`), which a profile names
   as `"SetChargingProfile:ChargingStationExternalConstraints"` and which
   allows that entry alone; the name of the action allows every variant. An
-  entry may have a condition (`.If((connectionId, peerId, payload) => ...)`),
+  entry may instead read its variant off the message, where the variants
+  are not known beforehand
+  (`.QualifiedBy(payload => payload?["vendorId"]?.Value<String>())`):
+  `"DataTransfer:com.vendor"` allows the messages of that vendorId alone,
+  and a message it reads no qualifier off is allowed by the name of the
+  action alone. An entry may have a condition
+  (`.If((connectionId, peerId, payload) => ...)`),
   asked once a profile allowed it - that a certificate is the peer's own, say
   -; it narrows and never widens. Logins get both by the same change.
 * **Asked in this order**, for a peer that is not the primary: what the

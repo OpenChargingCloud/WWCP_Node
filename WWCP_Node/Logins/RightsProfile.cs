@@ -240,8 +240,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
         /// <summary>
         /// Why this profile names what the given catalogue does not know - a
-        /// variant of an action it has no entry of -, or null where it does
-        /// not. Nothing is unknown where there is no catalogue: names are taken
+        /// variant of an action it has no entry of, nor one that reads its
+        /// qualifier off the message -, or null where it does not. Nothing is unknown where there is no catalogue: names are taken
         /// as they are.
         /// </summary>
         /// <param name="Catalogue">The actions of the protocol and what each needs; null where it says none.</param>
@@ -255,7 +255,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 foreach (var entry in entries)
                     if (!SignerPermissions.IsPermission(entry) &&
                         entry.Split(':') is [ var action, var qualifier ] &&
-                        !Catalogue.Any(permission => permission.Action == action && permission.Qualifier == qualifier))
+                        !Catalogue.Any(permission => permission.Action == action &&
+                                                     (permission.Qualifier == qualifier || permission.QualifierOf is not null)))
                         return $"the rights profile '{Id}' names '{entry}' ({direction}), and {action} has no variant '{qualifier}'";
 
             return null;
@@ -321,7 +322,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         /// "*" allows everything, even what the catalogue refuses whoever asks;
         /// any other profile refuses that. The name of the action allows it,
         /// every variant of it; the name with a qualifier allows the entry of
-        /// that variant alone; permissions allow it where they hold everything
+        /// that variant alone - or, of an entry that reads its qualifier off
+        /// the message (a vendorId), the messages of that qualifier alone;
+        /// permissions allow it where they hold everything
         /// its entry needs. An action the catalogue has no entry for is allowed
         /// by its name or by "*" alone. What is allowed is then asked of the
         /// condition of its entry, where it has one: it may still say no.
@@ -352,8 +355,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 if (needs?.RefusedBecause is String refused)
                     return refused;
 
+                var variant = needs?.QualifiedNameFor(Payload);
+
                 var named = entries.Contains(Action, StringComparer.Ordinal) ||
-                            (needs?.Qualifier is not null && entries.Contains(needs.QualifiedName, StringComparer.Ordinal));
+                            (variant is not null && variant != Action && entries.Contains(variant, StringComparer.Ordinal));
 
                 if (!named)
                 {
@@ -367,7 +372,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                                          ToArray();
 
                     if (lacking.Length > 0)
-                        return $"its rights profile '{Id}' does not hold {String.Join(" and ", lacking)}, which {needs.QualifiedName} needs";
+                        return $"its rights profile '{Id}' does not hold {String.Join(" and ", lacking)}, which {variant} needs";
 
                 }
 
