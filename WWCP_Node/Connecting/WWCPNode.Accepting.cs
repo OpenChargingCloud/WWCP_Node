@@ -570,6 +570,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         protected void FollowInboundConnections()
         {
 
+            // Asked before the connections are there - a CSMS writes the logins
+            // of its station port before it builds its connection stores -:
+            // nobody can be in yet, so there is nothing to bring up to date.
+            if (Connections is null)
+                return;
+
             try
             {
 
