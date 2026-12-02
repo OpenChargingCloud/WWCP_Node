@@ -108,12 +108,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// A node in this test's directory, let go of after the test.
         /// </summary>
-        private WWCPNode Node(SSHSettings?  SSH       = null,
-                              IPPort?       HTTPPort  = null,
-                              EventLog?     Log       = null)
+        private WWCPNode Node(SSHSettings?  SSH           = null,
+                              IPPort?       HTTPPort      = null,
+                              EventLog?     Log           = null,
+                              org.GraphDefined.Vanaheimr.Hermod.IPAddress?  HTTPHostname  = null)
         {
 
-            var node = new WWCPNode(HTTPPort:          HTTPPort ?? TestPorts.Free(),
+            var node = new WWCPNode(HTTPHostname:      HTTPHostname,
+                                    HTTPPort:          HTTPPort ?? TestPorts.Free(),
                                     AccountsPath:      Path.Combine(directory, "accounts"),
                                     ConfigFile:        new WWCPConfigFile(Path.Combine(directory, WWCPConfigFile.DefaultFileName)),
                                     CertificatesPath:  Path.Combine(directory, "certificates"),
@@ -372,6 +374,46 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                     Assert.That(said,
                                 Has.Some.Matches<String>(message => message is not null && message.StartsWith($"'{WWCPNode.DefaultAdminUser}' signed in over SSH from 127.0.0.1:") &&
                                                                                            message.EndsWith($"with the key {fingerprint}.")));
+                });
+
+        }
+
+        #endregion
+
+        #region AnIPv4ClientOfANodeOnEveryAddressSignsInFromIPv4
+
+        /// <summary>
+        /// A node on every address (--any) listens on [::] in dual mode. Who
+        /// came over 127.0.0.1 signed in from 127.0.0.1 - and not from
+        /// [0000:0000:0000:0000:0000:ffff:7f00:0001], as the Gateway CLI's log
+        /// said under systemd.
+        /// </summary>
+        [Test]
+        public async Task AnIPv4ClientOfANodeOnEveryAddressSignsInFromIPv4()
+        {
+
+            if (!System.Net.Sockets.Socket.OSSupportsIPv6)
+                Assert.Ignore("IPv6 is not available on this host.");
+
+            var log    = new EventLog();
+            var said   = new List<String>();
+
+            log.OnLogged += entry => { lock (said) said.Add(entry.Message); };
+
+            var node   = await TestPorts.StartedOnFreshPorts(() => Node(new SSHSettings(Enabled: true, Port: TestPorts.Free()),
+                                                                        Log:           log,
+                                                                        HTTPHostname:  IPvXAddress.Any));
+            var key    = SshHostKey.GenerateEd25519();
+
+            Assert.That((await node.AuthorizeSSHKey(WWCPNode.DefaultAdminUser, PublicKeyLine(key))).IsAdded, Is.True);
+
+            await using (await SignIn(node, WWCPNode.DefaultAdminUser.ToString(), key)) { }
+
+            lock (said)
+                Assert.Multiple(() => {
+                    Assert.That(said, Has.Some.Matches<String>(message => message is not null && message.StartsWith($"'{WWCPNode.DefaultAdminUser}' signed in over SSH from 127.0.0.1:")),
+                                String.Join(Environment.NewLine, said));
+                    Assert.That(said, Has.None.Matches<String>(message => message is not null && message.Contains("ffff")));
                 });
 
         }
