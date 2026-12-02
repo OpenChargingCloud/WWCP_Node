@@ -1710,6 +1710,9 @@ failed, with the reason in the journal. The node runs as a user made for it
 all - except `CAP_NET_BIND_SERVICE` where one of its ports, the web
 interface's, the SSH server's or the redirect's, is below 1024. Not
 `MemoryDenyWriteExecute=yes`: the .NET JIT writes the code it then runs.
+The user made for it has no home, and .NET asks for one in every TLS
+handshake: without one, a node under systemd presented no TLS server
+certificate at all. So `HOME` is its state directory (`Environment=HOME=`).
 Paths on its command line are paths on the machine the unit is for, and are
 not looked at when it is written; a word of it with a space, `%` or `$` is
 quoted as systemd reads it back.

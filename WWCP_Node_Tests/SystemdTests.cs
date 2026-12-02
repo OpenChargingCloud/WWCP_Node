@@ -314,6 +314,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(unit, Does.Contain("\nStateDirectoryMode=0700\n"));
                 Assert.That(unit, Does.Contain("\nLogsDirectory=testnodecli\n"));
                 Assert.That(unit, Does.Contain("\nDynamicUser=yes\n"));
+                Assert.That(unit, Does.Contain("\nEnvironment=HOME=%S/testnodecli\n"),  "the user systemd makes up has no home, and TLS asks for one");
                 Assert.That(unit, Does.Contain("\nProtectSystem=strict\n"));
                 Assert.That(unit, Does.Contain("\nCapabilityBoundingSet=\n"),   "2593 and 22593 need no capability");
                 Assert.That(unit, Does.Not.Contain("AmbientCapabilities"));

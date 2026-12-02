@@ -216,6 +216,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             Line($"ConfigurationDirectory={name}");
             Line($"CacheDirectory={name}");
             Line($"Environment=DOTNET_BUNDLE_EXTRACT_BASE_DIR=%C/{name}");
+            Line("# A home: the user systemd makes up (DynamicUser=yes) has none, and .NET");
+            Line("# asks for one in every TLS handshake - without it a node cannot present");
+            Line("# a TLS server certificate at all.");
+            Line($"Environment=HOME=%S/{name}");
             Line("LimitNOFILE=65536");
             Line();
             Line("# Hardening. Not MemoryDenyWriteExecute=yes: the .NET JIT writes the code");
