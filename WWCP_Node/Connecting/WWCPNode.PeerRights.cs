@@ -82,6 +82,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         public event Action<PeerEntry, RightsProfile, RightsProfile>? OnPeerRightsChanged;
 
+        /// <summary>
+        /// Whether the rights of peers are in use: once this node has its
+        /// connection store - see <see cref="UsePeerRights"/>.
+        /// </summary>
+        private volatile Boolean peerRightsUsed;
+
         #endregion
 
 
@@ -130,7 +136,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="Connection">A connection of a networking node of this node.</param>
         public PeerEntry? PeerOf(IMessageConnection? Connection)
 
-            => usesConnections && EndpointIdOf(Connection) is String id
+            => peerRightsUsed && EndpointIdOf(Connection) is String id
                    ? Connections.PeerOf(id)
                    : null;
 
@@ -340,15 +346,23 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #endregion
 
 
-        #region (private) UsePeerRights()
+        #region (protected) UsePeerRights()
 
         /// <summary>
         /// The rights of peers, once this node has its connection store: what
         /// is refused when saved, what is told when they change, and the
-        /// presets of every protocol it was given so far.
+        /// presets of every protocol it was given so far. Once: called by
+        /// UseConnections, and by a node that builds its connection store
+        /// itself - a charging station, a local controller - right after it
+        /// built it; until then no connection is a peer's.
         /// </summary>
-        private void UsePeerRights()
+        protected void UsePeerRights()
         {
+
+            if (Connections is null || peerRightsUsed)
+                return;
+
+            peerRightsUsed = true;
 
             Connections.CheckPeerRights      = CheckPeerRights;
             Connections.OnPeerRightsChanged += (peer, before, after) => OnPeerRightsChanged?.Invoke(peer, before, after);
@@ -365,7 +379,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private void WritePeerPresetsOf(ConnectingProtocol Connecting)
         {
 
-            if (!usesConnections || Connecting.PeerPresets.Count == 0)
+            if (!peerRightsUsed || Connecting.PeerPresets.Count == 0)
                 return;
 
             if (Connections.WritePeerPresets(Connecting.PeerPresets) is String notWritten)

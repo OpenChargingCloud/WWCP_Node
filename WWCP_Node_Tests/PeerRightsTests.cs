@@ -128,8 +128,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             public AProtocolWithItsCatalogue Protocol { get; }
 
+            /// <param name="BuildsItsOwnStore">As a charging station and a local controller do: its connection store made by itself, and not by UseConnections.</param>
             public ANode(String   Directory,
-                         IPPort?  HTTPPort   = null)
+                         IPPort?  HTTPPort            = null,
+                         Boolean  BuildsItsOwnStore   = false)
 
                 : base(HTTPPort:          HTTPPort,
                        AccountsPath:      Path.Combine(Directory, "accounts"),
@@ -140,11 +142,34 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             {
 
-                UseConnections(new ConnectionRules {
-                                   Types                  = [ ConnectionType.CPO, ConnectionType.EMSP ],
-                                   OCPP1_6                = false,
-                                   NamesTheNodeItLeadsTo  = false
-                               },
+                var rules = new ConnectionRules {
+                                Types                  = [ ConnectionType.CPO, ConnectionType.EMSP ],
+                                OCPP1_6                = false,
+                                NamesTheNodeItLeadsTo  = false
+                            };
+
+                if (BuildsItsOwnStore)
+                {
+
+                    // Its protocol first, as a kind of node is given its own
+                    // before it builds its store.
+                    Protocol = new AProtocolWithItsCatalogue(this);
+
+                    SetConnectingOf(ConnectionUse.OCPI, Protocol);
+
+                    Connections = new ConnectionStore(Path.Combine(Directory, ConnectionStore.DefaultDirectoryName),
+                                                      TimeProvider,
+                                                      NodeNoun) {
+                                      Rules = rules
+                                  };
+
+                    UsePeerRights();
+
+                    return;
+
+                }
+
+                UseConnections(rules,
                                "node@tests",
                                "peers");
 
@@ -637,6 +662,42 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.That(Update(successor, "Primary", null, out error), Is.True, error);
 
             Assert.That(node.MayHandle(dialled, ConnectionUse.OCPI, "Reset", null, MessageDirection.In), Is.True);
+
+        }
+
+        #endregion
+
+        #region ANodeThatBuildsItsOwnStore_HoldsItsPeersToTheirRights()
+
+        /// <summary>
+        /// A node that builds its connection store itself - a charging station,
+        /// a local controller - and then uses the rights of peers: the presets
+        /// of its protocol are written, and the connection of a peer is asked
+        /// by its rights, as with a store of UseConnections. Before, the rights
+        /// of such a node's peers were never asked: every peer could do anything.
+        /// </summary>
+        [Test]
+        public void ANodeThatBuildsItsOwnStore_HoldsItsPeersToTheirRights()
+        {
+
+            node = new ANode(directory, BuildsItsOwnStore: true);
+
+            var successor   = Peer("A successor");
+            var endpointId  = PeerEntryOf(successor).EndpointIds.Single();
+
+            Assert.That(Update(successor, "Successor", null, out var error), Is.True, error);
+
+            var dialled = new AConnection(ConnectionRole.Client);
+
+            dialled.TryAddCustomData(WWCPNode.ConnectionKey, endpointId);
+
+            Assert.Multiple(() => {
+                Assert.That(node.Connections.PeerRightsProfiles.Select(profile => profile.Id), Does.Contain("peer.observer"));
+                Assert.That(node.PeerOf(dialled)?.Id,                                          Is.EqualTo(successor));
+                Assert.That(node.MayHandle      (dialled, ConnectionUse.OCPI, "GetThings", null, MessageDirection.In), Is.True);
+                Assert.That(node.WhyMayNotHandle(dialled, ConnectionUse.OCPI, "Reset",     null, MessageDirection.In), Does.Contain("primary's alone"));
+                Assert.That(node.WhyMayNotHandle(dialled, ConnectionUse.OCPI, "SetThings", null, MessageDirection.In), Does.Contain("things:edit"));
+            });
 
         }
 
