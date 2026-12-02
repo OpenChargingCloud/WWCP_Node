@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Threading.Channels;
 using System.Collections.Concurrent;
 
 using org.GraphDefined.Vanaheimr.Illias;
@@ -51,23 +52,117 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
 
     /// <summary>
-    /// What a protocol that goes as a stream of bytes says of the stream server
-    /// of a node that speaks it - Modbus, say, whose frames go over a
-    /// WebSocket or an SSH channel as they go over Modbus/TCP: its subprotocol,
-    /// its SSH subsystem, and what serves a connection.
+    /// One connection of a stream server that speaks whole messages over its
+    /// WebSocket: what came in, under which login, and the channel of its text
+    /// messages - served until it ends.
     /// </summary>
+    /// <param name="Connection">The connection of the node's store it came in as.</param>
+    /// <param name="Login">The login it signed in with.</param>
+    /// <param name="Channel">Its text messages, each whole, in the order they came - and what is sent back.</param>
+    /// <param name="Peer">Where it came from.</param>
+    /// <param name="Transport">How it came: "WebSocket" or "WebSocket TLS".</param>
+    public sealed record MessageConnection(ConnectionEntry     Connection,
+                                           User_Id             Login,
+                                           TextMessageChannel  Channel,
+                                           String              Peer,
+                                           String              Transport);
+
+
+    /// <summary>
+    /// One session of the SSH subsystem of a stream server whose protocol
+    /// frames its SSH channel itself: what came in, under which login, and the
+    /// context of the subsystem - handed on once the node has let it in.
+    /// </summary>
+    /// <param name="Connection">The connection of the node's store it came in as.</param>
+    /// <param name="Login">The login it signed in with.</param>
+    /// <param name="Context">The session of the subsystem, its channel included.</param>
+    /// <param name="Peer">Where it came from.</param>
+    public sealed record SshConnection(ConnectionEntry      Connection,
+                                       User_Id              Login,
+                                       SshSubsystemContext  Context,
+                                       String               Peer);
+
+
+    /// <summary>
+    /// The text messages of one WebSocket of a protocol of whole messages:
+    /// what came, each whole and in order, and what is sent back.
+    /// </summary>
+    public sealed class TextMessageChannel
+    {
+
+        private readonly Channel<String>                                 received  = Channel.CreateUnbounded<String>(new UnboundedChannelOptions { SingleReader = true });
+        private readonly Func<String, CancellationToken, Task<Boolean>>  send;
+        private readonly Func<String, Task>                              close;
+
+        /// <summary>
+        /// The text messages that came, each whole, in the order they came;
+        /// completed once the WebSocket ended.
+        /// </summary>
+        public ChannelReader<String> Received
+            => received.Reader;
+
+        internal TextMessageChannel(Func<String, CancellationToken, Task<Boolean>>  Send,
+                                    Func<String, Task>                              Close)
+        {
+            send   = Send;
+            close  = Close;
+        }
+
+        /// <summary>
+        /// Send the given text message: true where it was sent.
+        /// </summary>
+        /// <param name="Text">The text message.</param>
+        /// <param name="CancellationToken">An optional token to cancel the sending.</param>
+        public Task<Boolean> Send(String Text, CancellationToken CancellationToken = default)
+            => send(Text, CancellationToken);
+
+        /// <summary>
+        /// Close the WebSocket, saying why.
+        /// </summary>
+        /// <param name="Reason">Why, as the close frame says it.</param>
+        public Task Close(String Reason)
+            => close(Reason);
+
+        internal void Deliver(String Text)
+            => received.Writer.TryWrite(Text);
+
+        internal void Complete()
+            => received.Writer.TryComplete();
+
+    }
+
+
+    /// <summary>
+    /// What a protocol that goes as a stream of bytes - or as whole messages -
+    /// says of the stream server of a node that speaks it - Modbus, say, whose
+    /// frames go over a WebSocket or an SSH channel as they go over Modbus/TCP:
+    /// its subprotocol, its SSH subsystem, and what serves a connection.
+    /// </summary>
+    /// <remarks>
+    /// A protocol of whole messages - OpenADR's messages - gives
+    /// <paramref name="ServeMessages"/> instead of <paramref name="Serve"/>: each
+    /// text message of its WebSockets is handed on whole. Over SSH it frames
+    /// its channel itself where it gives <paramref name="ServeOverSSH"/>, called
+    /// once the node has let the session in; without it, its SSH channel is the
+    /// stream <paramref name="Serve"/> is handed, and with neither it is served
+    /// over no SSH.
+    /// </remarks>
     /// <param name="Name">What the protocol is called where something is said of it: "Modbus".</param>
     /// <param name="Version">The protocol and version a connection of it is written down with: <see cref="ProtocolVersion.Modbus"/>.</param>
     /// <param name="Subprotocols">The subprotocols of its WebSockets.</param>
     /// <param name="SshSubsystem">The SSH subsystem it goes over.</param>
-    /// <param name="Serve">Serve one connection until it ends - or the token says the server stops.</param>
+    /// <param name="Serve">Serve one connection as a stream until it ends - or the token says it is let go of, or the server stops; null for a protocol of whole messages.</param>
     /// <param name="TextLines">Whether the stream of a WebSocket is one of lines, each a text message - the messages of a PKI - rather than of bytes in binary messages.</param>
-    public sealed record StreamServerProtocol(String                                         Name,
-                                              ProtocolVersion                                Version,
-                                              IReadOnlyList<String>                          Subprotocols,
-                                              String                                         SshSubsystem,
-                                              Func<StreamConnection, CancellationToken, Task>  Serve,
-                                              Boolean                                        TextLines  = false);
+    /// <param name="ServeMessages">Serve one WebSocket of whole text messages until its channel is completed - or the token says it is let go of, or the server stops; null for a protocol of a stream.</param>
+    /// <param name="ServeOverSSH">Serve one session of the SSH subsystem, framed by the protocol itself, until it ends or the token says so; null where the SSH channel is a stream.</param>
+    public sealed record StreamServerProtocol(String                                              Name,
+                                              ProtocolVersion                                     Version,
+                                              IReadOnlyList<String>                               Subprotocols,
+                                              String                                              SshSubsystem,
+                                              Func<StreamConnection,  CancellationToken, Task>?   Serve,
+                                              Boolean                                             TextLines      = false,
+                                              Func<MessageConnection, CancellationToken, Task>?   ServeMessages  = null,
+                                              Func<SshConnection,     CancellationToken, Task>?   ServeOverSSH   = null);
 
 
     /// <summary>
@@ -109,8 +204,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         private sealed record Served(ConnectionEntry          Entry,
                                      User_Id                  Login,
                                      Boolean                  OverSSH,
-                                     Stream                   Stream,
+                                     Action                   Close,
                                      CancellationTokenSource  LetGo);
+
+        /// <summary>
+        /// The channels of the WebSockets of whole messages, by their connection.
+        /// </summary>
+        private readonly ConcurrentDictionary<WebSocketServerConnection, TextMessageChannel>  channels  = new ();
 
         private          CancellationTokenSource              stopping = new ();
 
@@ -176,19 +276,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         {
 
+            if ((Protocol.Serve is null) == (Protocol.ServeMessages is null))
+                throw new ArgumentException($"The stream server of {Protocol.Name} serves a stream or whole messages, one of the two.", nameof(Protocol));
+
             this.Protocol = Protocol;
+
+            var ofMessages = Protocol.ServeMessages is not null;
 
             Server = new StreamWebSocketServer(
                          Settings.Address,
                          Settings.TCPPort ?? Setup.DefaultTCPPort,
-                         Protocol.Subprotocols,
+                         ofMessages ? [] : Protocol.Subprotocols,
                          $"OpenChargingCloud {Node.Kind.Product} v{Node.Version}",
                          I18NString.Create($"The {Setup.LoginNoun}s of {Protocol.Name} of this {Node.NodeNoun}"),
                          null,
                          SignIns.ValidateCertificate,
                          true,
                          Settings.CheckCertificateRevocation,
-                         TextLines: Protocol.TextLines
+                         TextLines:            Protocol.TextLines,
+                         MessageSubprotocols:  ofMessages ? Protocol.Subprotocols : null
                      );
 
             // A UDP port is opened by nobody who did not ask for it.
@@ -198,7 +304,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             Server.OnValidateWebSocketConnection += RefuseOtherSubprotocols;
             SignIns.ApplyLogins(Server);
 
-            Server.OnStreamConnection += (connection, stream) => _ = ServeOverWebSocket(connection, stream);
+            Server.OnStreamConnection       += (connection, stream) => _ = ServeOverWebSocket(connection, stream);
+            Server.OnMessageConnection      += ServeMessagesOverWebSocket;
+            Server.OnMessageConnectionEnded += connection => {
+                                                   if (channels.TryRemove(connection, out var channel))
+                                                       channel.Complete();
+                                               };
+            Server.OnTextMessageOf           = (connection, text) => {
+                                                   if (channels.TryGetValue(connection, out var channel))
+                                                       channel.Deliver(text);
+                                                   return Task.CompletedTask;
+                                               };
 
             // Hosted, it does not listen: the host's listener hands it the
             // WebSockets of its subprotocols - and the listener of the host's
@@ -225,9 +341,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         /// <inheritdoc/>
         protected override SSHSubsystem? SubsystemOverSSH()
 
-            => new (Protocol.SshSubsystem,
-                    Protocol.Name,
-                    ServeOverSSH);
+            => Protocol.ServeOverSSH is null && Protocol.Serve is null
+                   ? null
+                   : new (Protocol.SshSubsystem,
+                          Protocol.Name,
+                          ServeOverSSH);
 
         /// <inheritdoc/>
         protected override void Listening()
@@ -320,7 +438,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             using var both = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, stopping.Token);
 
-            await Serve(entry, login, Context.Channel.AsStream(), peer, "SSH", both.Token);
+            // Framed by the protocol itself - HELLO and WELCOME, say -, once
+            // the node has let it in.
+            if (Protocol.ServeOverSSH is Func<SshConnection, CancellationToken, Task> serveOverSSH)
+            {
+                await Serve(entry, login, peer, "SSH",
+                            token => serveOverSSH(new SshConnection(entry, login, Context, peer), token),
+                            () => _ = Context.Channel.CloseAsync().AsTask(),
+                            both.Token);
+                return;
+            }
+
+            var stream = Context.Channel.AsStream();
+
+            await Serve(entry, login, peer, "SSH",
+                        token => Protocol.Serve!(new StreamConnection(entry, login, stream, peer, "SSH"), token),
+                        stream.Dispose,
+                        both.Token);
 
         }
 
@@ -349,24 +483,81 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 return;
             }
 
-            await Serve(entry, User_Id.Parse(name), Stream, peer, TLS ? "WebSocket TLS" : "WebSocket", stopping.Token);
+            var login      = User_Id.Parse(name);
+            var transport  = TLS ? "WebSocket TLS" : "WebSocket";
+
+            await Serve(entry, login, peer, transport,
+                        token => Protocol.Serve!(new StreamConnection(entry, login, Stream, peer, transport), token),
+                        Stream.Dispose,
+                        stopping.Token);
 
         }
 
         #endregion
 
-        #region (private) Serve(Entry, Login, Stream, Peer, Transport, CancellationToken)
+        #region (private) ServeMessagesOverWebSocket(Connection)
 
         /// <summary>
-        /// Hand the given stream to the protocol, as the connection it came in
-        /// as, and say while it is in that it is connected.
+        /// One WebSocket of whole messages, let in by the door as the connection
+        /// it came under: its channel made at once - before its first message
+        /// can come -, and served until it ends.
         /// </summary>
-        private async Task Serve(ConnectionEntry    Entry,
-                                 User_Id            Login,
-                                 Stream             Stream,
-                                 String             Peer,
-                                 String             Transport,
-                                 CancellationToken  CancellationToken)
+        private void ServeMessagesOverWebSocket(WebSocketServerConnection Connection)
+        {
+
+            var peer = Connection.RemoteSocket.ToString();
+
+            if (Protocol.ServeMessages is not Func<MessageConnection, CancellationToken, Task> serveMessages ||
+                Connection.TryGetCustomData(WWCPNode.InboundConnectionKey) is not String id ||
+                node.Connections.Connections.FirstOrDefault(entry => entry.Id == id) is not ConnectionEntry entry ||
+                entry.InboundName is not String name)
+            {
+                // The door lets in nothing else; should it ever, nothing is served.
+                node.Log.Warning($"A WebSocket of {Protocol.Name} from {peer} came in as no {Setup.LoginNoun} of this {node.NodeNoun}, and is closed.",
+                                 [.. Setup.LogTags, "auth"]);
+                _ = Connection.Close(WebSocketFrame.ClosingStatusCode.PolicyViolation, "No connection of this node");
+                return;
+            }
+
+            var channel = new TextMessageChannel(
+                              async (text, cancellationToken) => await Server.SendTextMessage(Connection, text, CancellationToken: cancellationToken) == SentStatus.Success,
+                              reason => Connection.Close(WebSocketFrame.ClosingStatusCode.NormalClosure, reason)
+                          );
+
+            channels[Connection] = channel;
+
+            var login      = User_Id.Parse(name);
+            var transport  = TLS ? "WebSocket TLS" : "WebSocket";
+
+            _ = Serve(entry, login, peer, transport,
+                      token => serveMessages(new MessageConnection(entry, login, channel, peer, transport), token),
+                      () => {
+                          if (channels.TryRemove(Connection, out var ended))
+                              ended.Complete();
+                          _ = Connection.Close(WebSocketFrame.ClosingStatusCode.NormalClosure, "Done.");
+                      },
+                      stopping.Token);
+
+        }
+
+        #endregion
+
+        #region (private) Serve(Entry, Login, Peer, Transport, Run, Close, CancellationToken)
+
+        /// <summary>
+        /// Hand the given connection to the protocol - as a stream, as whole
+        /// messages or as its own SSH session -, say while it is in that it is
+        /// connected, and close what it came over once it ends.
+        /// </summary>
+        /// <param name="Run">What the protocol does with it, until it ends or the token says so.</param>
+        /// <param name="Close">Close what it came over: once it ends, or once it is let go of.</param>
+        private async Task Serve(ConnectionEntry                Entry,
+                                 User_Id                        Login,
+                                 String                         Peer,
+                                 String                         Transport,
+                                 Func<CancellationToken, Task>  Run,
+                                 Action                         Close,
+                                 CancellationToken              CancellationToken)
         {
 
             in_.AddOrUpdate(Entry.Id, 1, (_, count) => count + 1);
@@ -374,7 +565,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             var key    = new Object();
             var letGo  = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
 
-            served[key] = new Served(Entry, Login, Transport == "SSH", Stream, letGo);
+            served[key] = new Served(Entry, Login, Transport == "SSH", Close, letGo);
 
             node.RecordOfInboundServer(Entry, ConnectionStatus.Connected, $"'{Login}' is connected over {Transport}.");
 
@@ -383,16 +574,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             try
             {
-                await Protocol.Serve(
-                          new StreamConnection(
-                              Entry,
-                              Login,
-                              Stream,
-                              Peer,
-                              Transport
-                          ),
-                          letGo.Token
-                      );
+                await Run(letGo.Token);
             }
             catch (Exception e) when (e is not OperationCanceledException)
             {
@@ -405,7 +587,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
                 served.TryRemove(key, out _);
 
-                try { await Stream.DisposeAsync(); } catch { }
+                try { Close(); } catch { }
 
                 letGo.Dispose();
 
@@ -476,7 +658,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                 node.Log.Notice($"'{inNow.Login}' is let go of by the server of {Protocol.Name}: {why}.", [.. Setup.LogTags, "connections"]);
 
                 try { inNow.LetGo.Cancel(); } catch (ObjectDisposedException) { }
-                try { inNow.Stream.Dispose(); } catch { }
+                try { inNow.Close(); } catch { }
 
             }
 

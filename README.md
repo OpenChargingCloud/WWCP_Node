@@ -995,6 +995,22 @@ subprotocols; each serves the connections written down for its binding
 let in to the subsystem of the binding it is written down for. A second
 server of a version served already is refused, hosted or not.
 
+**Whole messages instead of a stream.** A protocol of whole messages -
+OpenADR's JSON messages - gives `ServeMessages` instead of `Serve`: each text
+message of its WebSockets is handed on whole and in order
+(`MessageConnection.Channel.Received`), and what it sends back goes as a text
+message (`Channel.Send`); the channel is completed when the WebSocket ends.
+Over SSH such a protocol frames its channel itself - HELLO and WELCOME, say -
+with `ServeOverSSH`, called with the session (`SshConnection`) once the node
+has let it in: the connection written down, over SSH, switched on, of this
+binding. Without it the protocol is served over no SSH. A protocol gives
+`Serve` or `ServeMessages`, one of the two.
+
+**Let go of.** Whoever is in at a stream server and may no longer be is let
+go of whenever the connections or the logins change: its connection switched
+off, of the other binding now, under another name, over the other transport,
+or its login no longer letting it in.
+
 
 ## Connections to peers, whatever they carry
 
