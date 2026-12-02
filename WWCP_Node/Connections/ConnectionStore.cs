@@ -3625,7 +3625,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         private PeerEntry? OldestConnected(OCPPVersion? Version = null)
 
             => peers.Values.
-                   Where  (peer => IsConnectedTo(peer) && CarriesOCPP(peer) && (Version is null || peer.OCPPVersion == Version)).
+                   Where  (peer => peer.Enabled && IsConnectedTo(peer) && CarriesOCPP(peer) && (Version is null || peer.OCPPVersion == Version)).
                    OrderBy(FirstConnectedAt).
                    ThenBy (peer => peer.Id, StringComparer.Ordinal).
                    FirstOrDefault();

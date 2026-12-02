@@ -69,7 +69,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             public required ConnectionEntry  Connection      { get; init; }
 
             public required Int64            Revision     { get; init; }
-            public required Boolean          Primary      { get; init; }
+            public required Boolean          Primary      { get; set; }
 
             /// <summary>
             /// What the node said the connection was connected on when it was
@@ -99,7 +99,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             /// not because it connects by itself: it stays at this endpoint, and
             /// is hung up when asked to, or when it is changed or taken away.
             /// </summary>
-            public Boolean                   OnDemand     { get; init; }
+            public Boolean                   OnDemand     { get; set; }
 
             public CancellationTokenSource   Pause        { get; } = new ();
 
@@ -150,7 +150,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             var connections  = Connections.Connections.ToDictionary(entry => entry.Id);
             var peers        = Connections.Peers.
-                                   Where  (peer => peer.Role != PeerRole.Service).
+                                   Where  (peer => peer.Role != PeerRole.Service && peer.Enabled).
                                    OrderBy(peer => FirstConnectedAt(peer, connections)).
                                    ToArray();
 
@@ -492,10 +492,27 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                     String? why = null;
 
+                    // A peer that was connected to by itself and is on demand now
+                    // keeps what is up, as one connected on demand: it is closed
+                    // when somebody asks for it (CloseConnection), not because the
+                    // mode changed ("CSMS Migration with EVQI Transport Extensions",
+                    // section 3.2).
+                    if (peer is not null && peer.Enabled && peer.Role == PeerRole.Service && !live.OnDemand &&
+                        entry is not null && !entry.Inbound && peer.EndpointIds.Contains(entry.Id) &&
+                        Connections.TakeKeptUpOnDemand(peer.Id))
+                    {
+                        live.OnDemand = true;
+                        Log.Info($"'{live.Connection.Description.FirstText()}' of '{peer.Description.FirstText()}' is connected on demand now, and stays up until it is closed.",
+                                 TagsOf(live.Connection, "connections"));
+                    }
+
                     // Connected on demand, it is not hung up for not connecting by
                     // itself: it never did.
                     if (peer is null || (peer.Role == PeerRole.Service && !live.OnDemand))
                         why = $"'{live.Connection.Description.FirstText()}' is no longer connected to by itself";
+
+                    else if (!peer.Enabled)
+                        why = $"'{peer.Description.FirstText()}' is disabled";
 
                     else if (entry is null || !peer.EndpointIds.Contains(entry.Id))
                         why = $"'{live.Connection.Description.FirstText()}' is no longer an endpoint of '{peer.Description.FirstText()}'";
@@ -503,10 +520,25 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     else if (Connections.ConnectionRevisionOf(entry.Id) != live.Revision)
                         why = $"'{entry.Description.FirstText()}' was changed";
 
-                    // Connected anew, as the names it is reached by beside its
-                    // own - the CSMS's - go with it: OCPP's alone.
+                    // The names it is reached by beside its own - the CSMS's - go
+                    // with it: moved onto the line or off it where it is up, and
+                    // connected anew only where the protocol cannot move them.
                     else if (entry.Use == ConnectionUse.OCPP && IsPrimary(entry) != live.Primary)
-                        why = $"which back end is in charge of OCPP {ConnectionEntry.AsText(entry.OCPPVersion)} changed";
+                    {
+
+                        var nowPrimary = !live.Primary;
+
+                        if (await MovePrimaryLive(entry, live.Client, nowPrimary))
+                        {
+                            live.Primary = nowPrimary;
+                            Log.Notice($"'{entry.Description.FirstText()}' {(nowPrimary ? "leads to the back end in charge now" : "no longer leads to the back end in charge")}, " +
+                                        "and stays up as it is.", TagsOf(entry, "connections"));
+                        }
+
+                        else
+                            why = $"which back end is in charge of OCPP {ConnectionEntry.AsText(entry.OCPPVersion)} changed";
+
+                    }
 
                     else if (WhatItIsConnectedOn(entry) != live.ConnectedOn)
                         why = $"what '{entry.Description.FirstText()}' is connected on changed";
@@ -516,14 +548,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                     // The same endpoint again, where it still connects by itself;
                     // where not, its peer is connected to where it starts.
-                    if (peer is not null && peer.Role != PeerRole.Service && entry is not null && entry.AutoConnect &&
+                    if (peer is not null && peer.Enabled && peer.Role != PeerRole.Service && entry is not null && entry.AutoConnect &&
                         peer.EndpointIds.Contains(entry.Id))
                         connectAgain[peer.Id] = peer.EndpointIds.ToList().IndexOf(entry.Id);
 
                     // Connected on demand and changed, it is connected again on
                     // demand, as it is now; taken away, or no longer an
                     // endpoint of its peer, it is not.
-                    else if (live.OnDemand && peer is not null && entry is not null && !entry.Inbound &&
+                    else if (live.OnDemand && peer is not null && peer.Enabled && entry is not null && !entry.Inbound &&
                              peer.EndpointIds.Contains(entry.Id))
                         connectAgainOnDemand.Add(entry.Id);
 
@@ -562,7 +594,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     await ConnectOnDemandUnlocked(id, default);
 
                 foreach (var peer in peers.Values.
-                                         Where  (peer => peer.Role != PeerRole.Service).
+                                         Where  (peer => peer.Role != PeerRole.Service && peer.Enabled).
                                          OrderBy(peer => FirstConnectedAt(peer, connections)))
                 {
 
@@ -811,6 +843,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (Connections.PeerOf(entry.Id) is not PeerEntry peer)
                 return $"'{entry.Description.FirstText()}' is an endpoint of no peer, and what is connected to is a peer at one of its endpoints.";
+
+            if (!peer.Enabled)
+                return $"'{peer.Description.FirstText()}' is disabled: it is tested, and not connected to, until it is enabled.";
 
             LiveEndpoint? live;
 

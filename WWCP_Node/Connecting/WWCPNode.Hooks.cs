@@ -465,6 +465,30 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (protected internal virtual) MovePrimaryLive(Connection, Client, Primary)
+
+        /// <summary>
+        /// The given connection, which is up, leads to the primary now - or no
+        /// longer: move what goes with that onto it, or off it, without closing
+        /// it. Answers whether the protocol could; where not, the connection
+        /// is hung up and connected anew, as the names it is reached by are
+        /// then written down when it is made.
+        /// </summary>
+        /// <remarks>
+        /// A connection is closed by an explicit command only ("CSMS Migration
+        /// with EVQI Transport Extensions", section 3.4): a switchover is none.
+        /// </remarks>
+        /// <param name="Connection">The connection.</param>
+        /// <param name="Client">Its client, as it was made.</param>
+        /// <param name="Primary">Whether it leads to the primary now.</param>
+        protected internal virtual Task<Boolean> MovePrimaryLive(ConnectionEntry  Connection,
+                                                                 Object?          Client,
+                                                                 Boolean          Primary)
+
+            => Task.FromResult(false);
+
+        #endregion
+
         #region (protected internal virtual) AfterSwitch(Use, From, To)
 
         /// <summary>

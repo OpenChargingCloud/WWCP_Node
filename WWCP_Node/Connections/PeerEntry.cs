@@ -373,6 +373,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// </summary>
         internal IReadOnlyList<String> DroppedRights { get; set; } = [];
 
+        /// <summary>
+        /// Whether the peer is activated: one that is not is kept, tested on
+        /// demand, and not connected to - neither by itself nor on demand
+        /// (section 3.1 of "CSMS Migration with EVQI Transport Extensions").
+        /// A peer written via OCPP starts disabled; one written any other way
+        /// is enabled.
+        /// </summary>
+        public Boolean                Enabled        { get; internal set; } = true;
+
         public DateTimeOffset         CreatedAt      { get; }
 
         /// <summary>
@@ -420,7 +429,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             var copy = new PeerEntry(Id, Description, Kind, Role, OCPPVersion, CreatedAt) {
                            Identity  = Identity,
-                           Rights    = Rights
+                           Rights    = Rights,
+                           Enabled   = Enabled
                        };
 
             copy.endpointIds.AddRange(endpointIds);
@@ -609,7 +619,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                  AuthenticationEntry.Written(JSON.Value<String>("createdAt"))) {
                        Identity       = identity,
                        Rights         = rights,
-                       DroppedRights  = dropped
+                       DroppedRights  = dropped,
+                       Enabled        = JSON.Value<Boolean?>("enabled") ?? true
                    };
 
             return true;
@@ -640,6 +651,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             if (Identity is not null)  json.Add(new JProperty("identity",  Identity));
             if (Rights   is not null)  json.Add(new JProperty("rights",    Rights.ToJSON()));
+
+            // Only where it says something: a file of peers that are all
+            // enabled reads as it did before there was a word for it.
+            if (!Enabled)              json.Add(new JProperty("enabled",   false));
 
             json.Add(new JProperty("createdAt",  CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
 
@@ -683,6 +698,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             if (Identity is not null)  json.Add(new JProperty("identity",  Identity));
             if (Rights   is not null)  json.Add(new JProperty("rights",    Rights.ToJSON()));
 
+            json.Add(new JProperty("enabled",    Enabled));
             json.Add(new JProperty("createdAt",  CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
             json.Add(new JProperty("endpoints",  new JArray(endpointIds)));
 
