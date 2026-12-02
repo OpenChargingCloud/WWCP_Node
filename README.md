@@ -1131,6 +1131,12 @@ var not = node.WhyMayNotSend  (peer,       ConnectionUse.OCPP, "TransactionEvent
   all three forms; `POST .../peers/rightsProfiles` and `.../remove` the
   profiles. At the command line: `peers list`, `peers rights <id>
   [<profile> | preset | own <inbound> <outbound>]`.
+* **The page**: the Connections page has a tab "Peers" for every node - each
+  peer with its role, its rights as they are written and what it may ask and
+  is sent, a chooser of its rights (the preset of its role, `full`, a profile
+  of its protocol, or lists of its own) for every peer but the primary, and
+  the rights profiles of peers, made, changed and removed there
+  (`connecting/pages/peers.ts`).
 
 
 ## Who may sign in

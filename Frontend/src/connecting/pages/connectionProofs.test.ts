@@ -351,7 +351,7 @@ describe('what a connection proves itself with', () => {
 
         const root = await opened();
 
-        assert.deepEqual([ ...root.querySelectorAll('[role="tab"]') ].map(tab => tab.id), [ 'tab-connections', 'tab-new', 'tab-credentials' ]);
+        assert.deepEqual([ ...root.querySelectorAll('[role="tab"]') ].map(tab => tab.id), [ 'tab-connections', 'tab-new', 'tab-credentials', 'tab-peers' ]);
         assert.equal(root.querySelector<HTMLElement>('#panel-connections')!.hidden, false, 'the page does not open on the connections there are');
         assert.equal(root.querySelector<HTMLElement>('#panel-new')!.hidden,         true);
         assert.equal(root.querySelector<HTMLElement>('#panel-credentials')!.hidden, true);

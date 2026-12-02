@@ -206,10 +206,55 @@ export interface PeerStations {
 
 /** A peer of the node: the endpoints it holds, and the stations it gets, where those are said. */
 export interface ConnectionPeer {
-    id:           string;
-    description:  I18NString;
-    endpoints:    string[];
-    stations?:    PeerStations;
+    id:                string;
+    description:       I18NString;
+    endpoints:         string[];
+    stations?:         PeerStations;
+    /** What it is: "CSMS", "LocalController", ... - a label. */
+    kind?:             string;
+    /** Its role: "Primary", "Successor", "Observer", "EnergyManager", "Service", "Custom". */
+    role?:             string;
+    /** What its endpoints carry: "OCPP 2.1", "OCPI 2.2.1". */
+    protocol?:         string;
+    /** Its rights as they are written: left out for the preset of its role, the id of a profile, or lists of its own. */
+    rights?:           string | PeerOwnRights;
+    /** What it may do, whatever form its rights are written in. */
+    effectiveRights?:  PeerEffectiveRights;
+}
+
+/** The rights of a peer as lists of its own. */
+export interface PeerOwnRights {
+    inbound:   string[];
+    outbound:  string[];
+}
+
+/**
+ * What a peer may do (section 3.6 of Node-Connections-Concept.md): the profile
+ * it is held to - "own" for lists of its own, "full" for the primary -, what it
+ * may ask and is sent, and what the rule of the primary takes from a secondary.
+ */
+export interface PeerEffectiveRights {
+    profile:      string;
+    inbound:      string[];
+    outbound:     string[];
+    primaryOnly:  string[];
+}
+
+/** A rights profile of peers, as peers.json keeps it. */
+export interface PeerRightsProfile {
+    id:            string;
+    name:          string;
+    protocol:      string;
+    inbound:       string[];
+    outbound:      string[];
+    description?:  I18NString;
+}
+
+/** What a peer is changed to: what is left out stays; rights null are the preset of its role again. */
+export interface PeerToSave {
+    id:            string;
+    role?:         string;
+    rights?:       string | PeerOwnRights | null;
 }
 
 /**
@@ -435,6 +480,10 @@ export interface StationConnections extends ConnectionStates {
     connections:           StationConnection[];
     /** The peers the connections are endpoints of: each the endpoints it holds, by id. */
     peers?:                ConnectionPeer[];
+    /** The roles a peer may have. */
+    peerRoles?:            string[];
+    /** The rights profiles of peers, of every protocol - but "full", which every protocol has. */
+    peerRightsProfiles?:   PeerRightsProfile[];
     certificates:          ConnectionCertificate[];
     /** Null until the first ssh:// connection made it. */
     sshClientKey?:         StationSshKey | null;
@@ -488,6 +537,23 @@ export const connectionsAPI = {
         /** Refused while a connection is using it, and the refusal names it. */
         remove:  (id: string) =>
                      request<StationConnections>('POST', '/configuration/authentications/remove', { id })
+
+    },
+
+    /** What a peer is, and the rights profiles of peers (section 3.6 of Node-Connections-Concept.md). */
+    peers: {
+
+        /** Refused, and the refusal says why, where a secondary would get what is the primary's alone. */
+        update:         (peer: PeerToSave) =>
+                            request<StationConnections>('POST', '/configuration/peers/update', peer),
+
+        /** Made or changed; refused where it would give a peer of it what is the primary's alone. */
+        saveProfile:    (profile: PeerRightsProfile) =>
+                            request<StationConnections>('POST', '/configuration/peers/rightsProfiles', profile),
+
+        /** Refused while a peer has it, by its name or as the preset of its role. */
+        removeProfile:  (protocol: string, id: string) =>
+                            request<StationConnections>('POST', '/configuration/peers/rightsProfiles/remove', { protocol, id })
 
     },
 

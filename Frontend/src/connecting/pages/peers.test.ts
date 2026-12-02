@@ -1,0 +1,237 @@
+/**
+ * The Peers tab of the Connections page, in a document of happy-dom, against
+ * a stand-in node (section 3.6 of Node-Connections-Concept.md): each peer with
+ * its role, its rights as written and what it may do, the primary without a
+ * chooser; the rights given by a profile's name, as lists of its own and back
+ * to the preset; a refusal said with why, what was typed kept; and the rights
+ * profiles of peers made and removed.
+ *
+ * Run with `npm test`.
+ */
+
+import { field, leave, open, refused, submit, until, type Asked } from '../../../test/node.ts';
+
+import { strict as assert }     from 'node:assert';
+import { after, describe, it }  from 'node:test';
+
+import type { ConnectionPeer, PeerRightsProfile, PeerToSave, StationConnections } from '../api/connections.ts';
+
+const { connectionsPage } = await import('./connections.ts');
+
+
+let held: StationConnections;
+
+/** What the page last asked to change of a peer. */
+let changed: PeerToSave | undefined;
+
+const presets: PeerRightsProfile[] = [
+    { id: 'peer.observer',   name: 'Observer',   protocol: 'OCPP', inbound: [],                       outbound: [ 'state:read' ] },
+    { id: 'peer.successor',  name: 'Successor',  protocol: 'OCPP', inbound: [ '*:read' ],             outbound: [ '*:read' ] },
+    { id: 'readOnly',        name: 'Read only',  protocol: 'OCPP', inbound: [ '*:read' ],             outbound: [ '*:read' ] }
+];
+
+function aPeer(id: string, role: string, more: Partial<ConnectionPeer> = {}): ConnectionPeer {
+    return { id, description: { en: `peer ${id}` }, endpoints: [ `c-${id}` ], kind: 'CSMS', role, protocol: 'OCPP 2.1', ...more };
+}
+
+/** The rights the node would say a peer has, as WWCPNode.EffectiveRightsJSON does. */
+function effective(peer: ConnectionPeer): ConnectionPeer {
+
+    if (peer.role === 'Primary')
+        return { ...peer, effectiveRights: { profile: 'full', inbound: [ '*' ], outbound: [ '*' ], primaryOnly: [] } };
+
+    if (peer.rights !== undefined && peer.rights !== null && typeof peer.rights === 'object')
+        return { ...peer, effectiveRights: { profile: 'own', ...peer.rights, primaryOnly: peer.rights.inbound.includes('*') ? [ 'Reset' ] : [] } };
+
+    const id      = typeof peer.rights === 'string' ? peer.rights : `peer.${peer.role!.charAt(0).toLowerCase()}${peer.role!.slice(1)}`;
+    const profile = held.peerRightsProfiles!.find(one => one.id === id)!;
+
+    return { ...peer, effectiveRights: { profile: id, inbound: profile.inbound, outbound: profile.outbound, primaryOnly: [] } };
+
+}
+
+function aNode(): StationConnections {
+    const node: StationConnections = {
+        directory:              'connections',
+        authentications:        [],
+        connections:            [],
+        certificates:           [],
+        connectionTypes:        [ 'CSMS' ],
+        ocppVersions:           [ 'OCPP2.1' ],
+        maxDescriptionLength:   120,
+        minSharedSecretLength:  16,
+        secretsAreReadable:     false,
+        totpDefaults:           { validitySeconds: 30, length: 12, alphabet: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', hashAlgorithm: 'SHA256' },
+        timestamp:              '2026-12-02T12:00:00Z',
+        states:                 {},
+        peerRoles:              [ 'Primary', 'Successor', 'Observer', 'EnergyManager', 'Service', 'Custom' ],
+        peerRightsProfiles:     [ ...presets ],
+        peers:                  []
+    };
+    held = node;
+    node.peers = [ aPeer('csms', 'Primary'), aPeer('watcher', 'Observer') ].map(effective);
+    return node;
+}
+
+function node({ method, path, body }: Asked): unknown {
+
+    if (path === '/configuration/peers/update') {
+        const asked = body as PeerToSave;
+        changed = asked;
+        // WWCPNode.CheckPeerRights
+        if (typeof asked.rights === 'object' && asked.rights !== null && asked.rights.inbound.includes('Reset'))
+            return refused(400, "Reset is the primary's alone, and the rights profile 'own' names it for what peer watcher 'peer watcher', a Observer, may ask.");
+        held = { ...held, peers: held.peers!.map(peer => peer.id === asked.id
+                                                            ? effective({ ...peer, rights: asked.rights === null ? undefined : asked.rights })
+                                                            : peer) };
+        return held;
+    }
+
+    if (path === '/configuration/peers/rightsProfiles') {
+        const profile = body as PeerRightsProfile;
+        held = { ...held, peerRightsProfiles: [ ...held.peerRightsProfiles!.filter(one => one.id !== profile.id), profile ] };
+        return held;
+    }
+
+    if (path === '/configuration/peers/rightsProfiles/remove') {
+        const { id } = body as { id: string };
+        if (id === 'peer.observer')
+            return refused(400, "The rights profile of peers 'peer.observer' of OCPP is had by peer watcher 'peer watcher': give them another first.");
+        held = { ...held, peerRightsProfiles: held.peerRightsProfiles!.filter(one => one.id !== id) };
+        return held;
+    }
+
+    if (path === '/status/connections')
+        return { timestamp: held.timestamp, states: {} };
+
+    if (path === '/configuration/connections' && method === 'GET')
+        return held;
+
+    return undefined;
+
+}
+
+async function opened(permissions = [ 'connections:read', 'connections:edit' ]): Promise<HTMLElement> {
+    aNode();
+    changed = undefined;
+    return open(connectionsPage, '/configuration/connections?tab=peers', permissions,
+                node, root => root.querySelector('#peers tbody') !== null);
+}
+
+const rowOf     = (root: HTMLElement, id: string) => root.querySelector<HTMLElement>(`#peers tr[data-peer="${id}"]`);
+const rightsOf  = (root: HTMLElement, id: string) => root.querySelector(`[data-rights="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
+const asksOf    = (root: HTMLElement, id: string) => root.querySelector(`[data-asks="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
+const rightsButtonOf = (root: HTMLElement, id: string) => rowOf(root, id)?.querySelector<HTMLButtonElement>('button.peer-rights');
+
+function pick(root: HTMLElement, value: string): void {
+    const select = root.querySelector<HTMLSelectElement>('#peer-rights-form select[name="rights"]')!;
+    select.value = value;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+
+describe('the Peers tab of the Connections page', () => {
+
+    after(() => leave());
+
+    it('shows each peer with its role, its rights and what it may do, and the primary without a chooser', async () => {
+
+        const root = await opened();
+
+        assert.match(rightsOf(root, 'csms') ?? '',     /every right, as the primary/);
+        assert.match(rightsOf(root, 'watcher') ?? '',  /the preset of its role held to peer\.observer/);
+        assert.equal(rightsButtonOf(root, 'csms'),     null, 'the primary has a chooser');
+        assert.ok(rightsButtonOf(root, 'watcher'),     'the observer has no chooser');
+        assert.deepEqual([ ...root.querySelectorAll('#peer-rights-profiles tr[data-profile]') ].map(row => (row as HTMLElement).dataset.profile),
+                         [ 'OCPP/peer.observer', 'OCPP/peer.successor', 'OCPP/readOnly' ]);
+
+    });
+
+    it('gives a peer a profile by its name, lists of its own, and the preset again', async () => {
+
+        const root = await opened();
+
+        rightsButtonOf(root, 'watcher')!.click();
+        await until(() => root.querySelector('#peer-rights-form') !== null, 'the chooser did not open');
+
+        pick(root, 'profile:readOnly');
+        submit(root, '#peer-rights-form');
+        await until(() => /the profile 'readOnly'/.test(rightsOf(root, 'watcher') ?? ''), 'the profile was not given');
+        assert.deepEqual(changed, { id: 'watcher', rights: 'readOnly' });
+        assert.equal(root.querySelector('#peer-rights-form'), null, 'the chooser stayed open');
+
+        rightsButtonOf(root, 'watcher')!.click();
+        await until(() => root.querySelector('#peer-rights-form') !== null, 'the chooser did not open again');
+        pick(root, 'own');
+        await until(() => root.querySelector('#peer-rights-form textarea[name="inbound"]') !== null, 'the lists were not offered');
+
+        field(root, '#peer-rights-form', 'inbound').value  = 'GetVariables, *:read';
+        field(root, '#peer-rights-form', 'outbound').value = 'StatusNotification';
+        submit(root, '#peer-rights-form');
+        await until(() => /lists of its own/.test(rightsOf(root, 'watcher') ?? ''), 'the lists were not given');
+        assert.deepEqual(changed, { id: 'watcher', rights: { inbound: [ 'GetVariables', '*:read' ], outbound: [ 'StatusNotification' ] } });
+        assert.match(asksOf(root, 'watcher') ?? '', /GetVariables \*:read/);
+
+        rightsButtonOf(root, 'watcher')!.click();
+        await until(() => root.querySelector('#peer-rights-form') !== null, 'the chooser did not open a third time');
+        pick(root, 'preset');
+        submit(root, '#peer-rights-form');
+        await until(() => /the preset of its role/.test(rightsOf(root, 'watcher') ?? ''), 'the preset was not given back');
+        assert.deepEqual(changed, { id: 'watcher', rights: null });
+
+    });
+
+    it('says why the rights were refused, and keeps what was typed', async () => {
+
+        const root = await opened();
+
+        rightsButtonOf(root, 'watcher')!.click();
+        await until(() => root.querySelector('#peer-rights-form') !== null, 'the chooser did not open');
+        pick(root, 'own');
+        await until(() => root.querySelector('#peer-rights-form textarea[name="inbound"]') !== null, 'the lists were not offered');
+
+        field(root, '#peer-rights-form', 'inbound').value = 'Reset';
+        submit(root, '#peer-rights-form');
+
+        await until(() => (root.querySelector('#peer-rights-error')?.textContent ?? '') !== '', 'nothing was said');
+
+        assert.match(root.querySelector('#peer-rights-error')!.textContent!, /Reset is the primary's alone/);
+        assert.equal(field(root, '#peer-rights-form', 'inbound').value, 'Reset', 'what was typed went');
+        assert.match(rightsOf(root, 'watcher') ?? '', /the preset of its role/);
+
+    });
+
+    it('makes a rights profile of peers, and removes one no peer has, but not one a peer has', async () => {
+
+        const root = await opened();
+
+        root.querySelector<HTMLButtonElement>('#peer-profile-new')!.click();
+        await until(() => root.querySelector('#peer-profile-form') !== null, 'the form did not open');
+
+        field(root, '#peer-profile-form', 'id').value       = 'partners.read';
+        field(root, '#peer-profile-form', 'inbound').value  = 'GetVariables';
+        field(root, '#peer-profile-form', 'outbound').value = '';
+        submit(root, '#peer-profile-form');
+
+        await until(() => root.querySelector('#peer-rights-profiles tr[data-profile="OCPP/partners.read"]') !== null, 'the profile was not made');
+
+        root.querySelector<HTMLButtonElement>('#peer-rights-profiles tr[data-profile="OCPP/peer.observer"] button.peer-profile-remove')!.click();
+        await until(() => (root.querySelector('#peer-profile-remove-error')?.textContent ?? '') !== '', 'the refusal was not said');
+        assert.match(root.querySelector('#peer-profile-remove-error')!.textContent!, /is had by peer watcher/);
+
+        root.querySelector<HTMLButtonElement>('#peer-rights-profiles tr[data-profile="OCPP/partners.read"] button.peer-profile-remove')!.click();
+        await until(() => root.querySelector('#peer-rights-profiles tr[data-profile="OCPP/partners.read"]') === null, 'the profile was not removed');
+
+    });
+
+    it('shows the peers to somebody who may only read, and lets them change nothing', async () => {
+
+        const root = await opened([ 'connections:read' ]);
+
+        assert.ok(rightsButtonOf(root, 'watcher')?.disabled,                     'the chooser can be opened');
+        assert.equal(root.querySelector('#peer-profile-new'), null,              'a profile can be made');
+        assert.match(rightsOf(root, 'watcher') ?? '', /the preset of its role/);
+
+    });
+
+});

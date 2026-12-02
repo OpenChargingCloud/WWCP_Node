@@ -1,6 +1,7 @@
 import { connectionsAPI as api, type ConnectionIdentity, type ConnectionState, type ConnectionTest, type ConnectionTestAsks, type ConnectionToSave, type LoginToSave, type EncodingOfAConnection, type HTTPVersionOfAConnection, type SignatureFormatsOfAConnection, type ConnectionPeer, type FoundService, type FoundServices, type StationConnection, type StationConnections, inEnglish, textOf } from '../api/connections';
 import { auth } from '../auth';
 import { credentialsPanel } from './authentication';
+import { peersPanel } from './peers';
 import { connectionsResource, farEnd, loginServer, nodeNoun, nodeNounInFull, nodeTraits } from '../settings';
 import { toURL } from '../../basePath';
 import { must } from '../../html';
@@ -147,13 +148,15 @@ export const connectionsPage: Page = {
         /**
          * The connections there are, first: what somebody comes to look at.
          * Then a new one - for whoever may write one down, or may at least
-         * test what they type - and the credentials they prove themselves
-         * with, which are used here, and so are kept here.
+         * test what they type -, the credentials they prove themselves
+         * with, which are used here, and so are kept here, and the peers the
+         * connections are endpoints of, with what each may do.
          */
         const tabs: readonly Tab[] = [
             { id: 'connections', label: 'Connections', icon: 'fa-plug' },
             ...(mayManage || mayTest ? [ { id: 'new', label: 'New connection', icon: 'fa-plus' } ] : []),
-            { id: 'credentials', label: 'Credentials', icon: 'fa-user-lock' }
+            { id: 'credentials', label: 'Credentials', icon: 'fa-user-lock' },
+            { id: 'peers',       label: 'Peers',       icon: 'fa-users' }
         ];
 
         let shown = tabFromURL(tabs, url);
@@ -173,6 +176,7 @@ export const connectionsPage: Page = {
                     <section class="tab-panel" role="tabpanel" id="panel-new" aria-labelledby="tab-new" ?hidden=${shown !== 'new'}></section>
                 ` : nothing}
                 <section class="tab-panel" role="tabpanel" id="panel-credentials" aria-labelledby="tab-credentials" ?hidden=${shown !== 'credentials'}></section>
+                <section class="tab-panel" role="tabpanel" id="panel-peers" aria-labelledby="tab-peers" ?hidden=${shown !== 'peers'}></section>
             `);
         }
 
@@ -191,6 +195,12 @@ export const connectionsPage: Page = {
         const credentials = credentialsPanel(must<HTMLElement>(page, '#panel-credentials'), {
             handed:   true,
             changed:  state => { took(state, false); draw(); }
+        });
+
+        // The peers, and what each may do: handed what the connections were
+        // loaded with, and telling them of a change of rights.
+        const peers = peersPanel(must<HTMLElement>(page, '#panel-peers'), {
+            changed:  state => { took(state, true, false); draw(); }
         });
 
         let cancelled = false;
@@ -235,13 +245,15 @@ export const connectionsPage: Page = {
          * came with is the newest there is of where they stand: it was
          * loaded, or written, a moment ago.
          */
-        function took(State: StationConnections, tellTheCredentials = true): void {
+        function took(State: StationConnections, tellTheCredentials = true, tellThePeers = true): void {
             store        = State;
             states       = State.states ?? {};
             timestamp    = State.timestamp ?? timestamp;
             notAnswered  = null;
             if (tellTheCredentials)
                 credentials.took(State);
+            if (tellThePeers)
+                peers.took(State);
         }
 
         /** The identities a connection names: as a list, or the one certificate it named before it could name several. */
@@ -2170,7 +2182,7 @@ export const connectionsPage: Page = {
         // without asking more often than a person could read.
         const askingAgain = setInterval(() => void askAgain(), 5_000);
 
-        return () => { cancelled = true; clearInterval(askingAgain); release(); credentials.release(); };
+        return () => { cancelled = true; clearInterval(askingAgain); release(); credentials.release(); peers.release(); };
 
     }
 
