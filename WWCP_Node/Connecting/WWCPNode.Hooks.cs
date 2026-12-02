@@ -102,8 +102,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="Protocol">What the protocol says of them.</param>
         protected void SetConnectingOf(ConnectionUse       Use,
                                        ConnectingProtocol  Protocol)
+        {
 
-            => connectings[Use] = Protocol;
+            connectings[Use] = Protocol;
+
+            // What it brings for its peers, written into peers.json once.
+            WritePeerPresetsOf(Protocol);
+
+        }
 
         #endregion
 

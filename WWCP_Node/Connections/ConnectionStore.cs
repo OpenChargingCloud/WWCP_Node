@@ -500,6 +500,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 }
 
                 peers.Clear();
+                peerProfiles.Clear();
+                peerPresetsWritten.Clear();
                 Migration = null;
 
                 if (File.Exists(System.IO.Path.Combine(Path, PeersFileName)))
@@ -530,6 +532,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                     else
                         Notice(LogLevel.Warning, $"A signer of pin sets could not be read: {json.ToString(Newtonsoft.Json.Formatting.None)}");
                 }
+
+                // What was read is what the rights are from here on: told when
+                // they change, not now.
+                TellRightsChanges(false);
 
             }
 
@@ -597,8 +603,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             if (Migration is not null)
                 json.Add(new JProperty("migration", Migration.ToJSON()));
 
+            PeerProfilesJSON(json);
+
             if (!TrySave(PeersFileName, json, false, out Error))
                 return false;
+
+            TellRightsChanges(true);
 
             // Told outside the lock, so that whoever follows may ask again.
             if (OnConnectionsChanged is Action changed)
@@ -3283,6 +3293,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             Migration = PeerMigration.TryParse(file["migration"]);
 
+            ReadPeerProfiles(file);
+
+            var droppedRights = false;
+
             foreach (var json in (file["peers"] as JArray)?.OfType<JObject>() ?? [])
             {
 
@@ -3324,6 +3338,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                     continue;
                 }
 
+                // Lists written before rights were enforced keep what a rights
+                // profile can say: the rest is dropped - a right only ever gets
+                // narrower - and the file written once, below.
+                if (peer.DroppedRights.Count > 0)
+                {
+                    Notice(LogLevel.Warning, $"Of the rights of peer {peer.Id} '{peer.Description.FirstText()}', {String.Join(", ", peer.DroppedRights)} can be no entry of a rights profile, and were dropped.");
+                    peer.DroppedRights  = [];
+                    droppedRights       = true;
+                }
+
                 peers[peer.Id] = peer;
 
             }
@@ -3331,6 +3355,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             // What a hand made the file say against the rules is put right here
             // and told, not written back: whoever edited it should see why.
             Tell(Normalize(), LogLevel.Warning);
+
+            if (droppedRights && !TrySaveConnections(out var notWritten))
+                Notice(LogLevel.Error, $"The rights of peers, with what could not be read dropped, could not be written, and are dropped again at the next start: {notWritten}");
 
         }
 
@@ -3741,6 +3768,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 if (newRole == PeerRole.Primary && newRights is not null)
                 {
                     Error = "A primary has every right; rights are for a secondary. Take them away first.";
+                    return false;
+                }
+
+                // What the protocol refuses a secondary, a profile that is not
+                // there, a Custom peer without rights (section 3.6.7 of
+                // Node-Connections-Concept.md).
+                if (WhyRefusedUnlocked(peer, newRole, newRights) is String refused)
+                {
+                    Error = refused;
                     return false;
                 }
 

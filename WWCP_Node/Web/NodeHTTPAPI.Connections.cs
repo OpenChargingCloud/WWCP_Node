@@ -87,6 +87,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             AddHandler(HTTPPath.Root + "v1/configuration/connections/pinSetSigners",         PostPinSetSigner,        HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/configuration/connections/pinSetSigners/remove",  PostRemovePinSetSigner,  HTTPMethod.POST);
 
+            // What a peer is, and the rights profiles of peers (NodeHTTPAPI.Peers.cs).
+            RegisterPeerRoutes();
+
             // The keys the node signs in with over SSH, beside its own:
             // made and removed at what making a key in the certificate
             // store asks, because that is what they are - who the node is.
@@ -764,6 +767,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
         {
 
             var json = Node.Connections.ToJSON();
+
+            // What each peer may do, and the rights profiles of peers.
+            AddPeerRights(json);
 
             // How many charging stations each peer gets, where this node
             // forwards them: by their targets, and now.

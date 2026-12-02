@@ -30,6 +30,7 @@ using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
+using cloud.charging.open.protocols.WWCP.Node.Logins;
 using cloud.charging.open.protocols.WWCP.Node.KeyPins;
 
 #endregion
@@ -285,6 +286,54 @@ namespace cloud.charging.open.protocols.WWCP.Node
             => Connection.Use == ConnectionUse.OCPP
                    ? new HeartbeatProbe()
                    : null;
+
+        #endregion
+
+        #region Actions / PeerPresets / PrimaryOnlyActions / WhyPrimaryOnly(Action, Payload)
+
+        /// <summary>
+        /// The actions of the protocol and what each needs - the catalogue the
+        /// rights of its peers are read with (section 3.6 of
+        /// Node-Connections-Concept.md) -, or null where it says none: then an
+        /// entry of a peer's rights is the name of an action or "*", and
+        /// nothing else allows anything.
+        /// </summary>
+        public virtual IReadOnlyList<ActionPermission>? Actions
+            => null;
+
+        /// <summary>
+        /// The rights profiles the protocol brings for its peers: one per role
+        /// but Custom - "peer.primary", "peer.successor" and so on -, and any
+        /// other a peer may be given by its name, "readOnly", say. Written into
+        /// peers.json once, and the node's from then on, to change or to remove.
+        /// None by default: a peer of a protocol that brings none, and has no
+        /// rights of its own, may do anything, as before rights were enforced.
+        /// </summary>
+        public virtual IReadOnlyList<RightsProfile> PeerPresets
+            => [];
+
+        /// <summary>
+        /// The actions only the primary asks of this node, whatever they carry
+        /// and whatever the rights of a secondary say: a profile of a secondary
+        /// that names one, or holds a permission that covers one, is refused
+        /// when it is saved. What is the primary's only for some of what it
+        /// carries is not here, but in <see cref="WhyPrimaryOnly"/>. None by
+        /// default.
+        /// </summary>
+        public virtual IReadOnlyCollection<String> PrimaryOnlyActions
+            => [];
+
+        /// <summary>
+        /// Why the given request is the primary's alone - whatever the rights of
+        /// a secondary say -, or null where a secondary may be allowed it: asked
+        /// of what a peer that is not the primary asks of this node, before its
+        /// rights. Nothing is the primary's by default.
+        /// </summary>
+        /// <param name="Action">The action, as on the wire.</param>
+        /// <param name="Payload">What it carries; null where it is not JSON.</param>
+        public virtual String? WhyPrimaryOnly(String    Action,
+                                              JObject?  Payload)
+            => null;
 
         #endregion
 

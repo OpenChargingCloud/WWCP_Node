@@ -1067,6 +1067,71 @@ protected internal override void ReportSecurityEvent(ConnectionEntry? Connection
 * **The log** tags a line about a connection with its protocol - `"ocpp"`,
   `"ocpi"` - beside `"connections"`; a line about none with no protocol.
 
+### What a peer may do
+
+Round 6 of Node-Connections-Concept.md (section 3.6): a peer - someone this
+node dials, or one let in as an inbound connection - is held to a rights
+profile as a login is, of the same kind: what it may ask of the node
+(`inbound`) and what the node sends to it (`outbound`).
+
+```csharp
+public override IReadOnlyList<ActionPermission>?  Actions            => OCPPActionPermissions.All;
+public override IReadOnlyList<RightsProfile>      PeerPresets        => OCPPActionPermissions.PeerPresets;
+public override IReadOnlyCollection<String>       PrimaryOnlyActions => [ "Reset", "ChangeAvailability", ... ];
+public override String? WhyPrimaryOnly(String Action, JObject? Payload) => OCPPActionPermissions.WhyPrimaryOnly(Action, Payload);
+
+var why = node.WhyMayNotHandle(connection, ConnectionUse.OCPP, "GetVariables", payload, MessageDirection.In);
+var not = node.WhyMayNotSend  (peer,       ConnectionUse.OCPP, "TransactionEvent", payload);
+```
+
+* **The role and the rights are two.** The role (`PeerRole`) stays what it
+  was - the switchover, the primary of each protocol -; `"rights"` in
+  `peers.json` is one of three: absent or `null` for the preset of the role
+  (`"peer.successor"`, `"peer.energyManager"`, ...), the id of a profile
+  (`"readOnly"`), or `{ "inbound": [...], "outbound": [...] }` of its own,
+  shown as `"own"`. The primary has `"full"`; a Custom peer has no preset,
+  and needs rights. Lists written before are read as they were; an entry the
+  grammar of profiles refuses is dropped, said in the log, and the file
+  written once without it.
+* **The profiles of peers** are in `peers.json` (`"rightsProfiles"`), not in
+  the file of the logins of a port: a node may dial a protocol it has no port
+  of. What the protocol brings (`ConnectingProtocol.PeerPresets`) is written
+  there once (`"presetsWritten"`), and is the node's then; one a peer has -
+  by its name, or as the preset of its role - is not removed.
+* **Qualifiers and conditions** (WWCP_Core's `ActionPermission`): an entry of
+  the catalogue may be a variant of its action
+  (`.Qualified("ChargingStationExternalConstraints")`), which a profile names
+  as `"SetChargingProfile:ChargingStationExternalConstraints"` and which
+  allows that entry alone; the name of the action allows every variant. An
+  entry may have a condition (`.If((connectionId, peerId, payload) => ...)`),
+  asked once a profile allowed it - that a certificate is the peer's own, say
+  -; it narrows and never widens. Logins get both by the same change.
+* **Asked in this order**, for a peer that is not the primary: what the
+  protocol says is the primary's alone (`WhyPrimaryOnly`, of what it asks);
+  its profile, read with the catalogue; the condition. A connection with a
+  login is asked by its login, as before; one without is found as the
+  endpoint of a peer - `WWCPNode.InboundConnectionKey` for one let in,
+  `ConnectionKey` for one dialled, or by the client it belongs to -; one of
+  neither may do anything. `WhyMayNotSend` asks the same before a message is
+  put in a peer's queue, so a queue only ever holds what its peer may have.
+  Every refusal is a warning, tagged with the protocol, `"peers"` and
+  `"rights"`.
+* **Refused when saved**: rights a secondary may not have - an action of
+  `PrimaryOnlyActions` named, or covered by a permission (`"*"` is read as
+  everything but those) -, a variant the catalogue does not know, a profile
+  that is not there, a Custom peer without rights, and a change of a profile
+  that would give one of its peers what is the primary's alone.
+* **From the next message on**: a change that was saved is told
+  (`WWCPNode.OnPeerRightsChanged(peer, before, after)`), and the protocol
+  that keeps a peer's queue takes out of it what the peer may no longer have.
+* **The routes**: the peers in `GET .../configuration/connections` carry
+  `"effectiveRights"` (`profile`, `inbound`, `outbound`, and `primaryOnly`,
+  what the rule of the primary takes away), beside `"peerRightsProfiles"`;
+  `POST .../configuration/peers/update` changes what a peer is, `"rights"` in
+  all three forms; `POST .../peers/rightsProfiles` and `.../remove` the
+  profiles. At the command line: `peers list`, `peers rights <id>
+  [<profile> | preset | own <inbound> <outbound>]`.
+
 
 ## Who may sign in
 

@@ -48,8 +48,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// The login is that of the connection the message goes over - the
     /// immediate hop, also for what it sends on for others; what the original
     /// sender may do is a question of its signature. A connection without a
-    /// login - one this node made, say - may do anything: what its peer may do
-    /// is a matter of the peer.
+    /// login is asked of as the endpoint of a peer - one this node dialled, or
+    /// one let in as an inbound connection -, by the rights of that peer
+    /// (WWCPNode.PeerRights.cs); a connection of neither may do anything.
     /// </para>
     /// </remarks>
     public partial class WWCPNode
@@ -83,8 +84,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <summary>
         /// Why the login of the given connection may not do the given action -
         /// ask it of this node, or be sent it - over the given protocol, by the
-        /// rights profiles of the login and of its group; or null where it may.
-        /// Every refusal is said in the log.
+        /// rights profiles of the login and of its group; or, for a connection
+        /// without a login, why the peer it is an endpoint of may not, by its
+        /// rights; or null where it may. Every refusal is said in the log.
         /// </summary>
         /// <param name="Connection">The connection the message goes over.</param>
         /// <param name="Protocol">The protocol.</param>
@@ -99,7 +101,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
         {
 
             if (LoginOf(Connection) is not String name)
-                return null;
+                return PeerOf(Connection) is PeerEntry peer
+                           ? WhyPeerMayNot(peer, EndpointIdOf(Connection), Protocol, Action, Payload, Direction)
+                           : null;
 
             // Of two servers of one protocol - two bindings on one port -, the
             // one that says what its actions need; they share their door.

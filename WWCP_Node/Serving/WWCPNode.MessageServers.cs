@@ -179,6 +179,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             usesConnections = true;
 
+            // What peers may do: refused when saved, told when changed, the
+            // presets of the protocols given so far written (section 3.6 of
+            // Node-Connections-Concept.md).
+            UsePeerRights();
+
             return Connections;
 
         }

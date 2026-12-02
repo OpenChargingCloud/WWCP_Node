@@ -46,9 +46,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
     /// What a back end may do here (section 11.3.3 of EVQI Transport).
     /// </summary>
     /// <remarks>
-    /// Recorded, not yet enforced: who is in charge is still decided per OCPP
-    /// version by the oldest connection that connects by itself, and the rights
-    /// of a secondary are applied from work package P9 on.
+    /// The role names the preset of the rights of a peer that has none of its
+    /// own - "peer.successor" and the like, as its protocol brings them (section
+    /// 3.6 of Node-Connections-Concept.md) -; the primary has every right.
     /// </remarks>
     public enum PeerRole
     {
@@ -88,18 +88,57 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
 
     /// <summary>
-    /// What the station sends to a secondary, and which of its requests it
-    /// accepts: two lists of message names, as section 11.3.3 has them.
+    /// What a secondary may ask of this node, and what it is sent (section
+    /// 11.3.3 of EVQI Transport, section 3.6 of Node-Connections-Concept.md):
+    /// a rights profile by its name, or two lists of its own.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// In peers.json, "rights" is one of three: absent or null for the preset
+    /// of the peer's role ("peer.successor", ...), the id of a rights profile
+    /// of the peers' protocol ("readOnly"), or an object with an "inbound"
+    /// and an "outbound" list. The entries of the lists are those of a
+    /// rights profile: "*", a permission as "resource:operation", the name of
+    /// an action, or the name of an action with a qualifier,
+    /// "SetChargingProfile:ChargingStationExternalConstraints".
+    /// </para>
+    /// <para>
+    /// Lists written before rights were enforced may name what that grammar
+    /// refuses: read from the file, such an entry is dropped - a right only
+    /// ever gets narrower - and said; asked for through the API, it is refused.
+    /// </para>
+    /// </remarks>
     public sealed class PeerRights
     {
 
         public const Int32 MaxEntries      = 200;
         public const Int32 MaxEntryLength  = 120;
 
-        public IReadOnlyList<String> Outbound { get; }
-        public IReadOnlyList<String> Inbound  { get; }
+        /// <summary>
+        /// The id of the rights profile these rights are, or null for lists of
+        /// their own.
+        /// </summary>
+        public String?               ProfileId  { get; }
 
+        /// <summary>
+        /// What this node sends to the peer, where the rights are lists of their own.
+        /// </summary>
+        public IReadOnlyList<String> Outbound   { get; }
+
+        /// <summary>
+        /// What the peer may ask of this node, where the rights are lists of their own.
+        /// </summary>
+        public IReadOnlyList<String> Inbound    { get; }
+
+        /// <summary>
+        /// Whether the rights are a rights profile by its name.
+        /// </summary>
+        public Boolean               IsNamed
+            => ProfileId is not null;
+
+        /// <summary>
+        /// Two lists of their own.
+        /// </summary>
         public PeerRights(IEnumerable<String>  Outbound,
                           IEnumerable<String>  Inbound)
         {
@@ -107,40 +146,89 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             this.Inbound   = [.. Inbound];
         }
 
-        #region (static) TryParse(JSON, out Rights, out Error)
+        /// <summary>
+        /// The rights profile of the given id.
+        /// </summary>
+        public PeerRights(String ProfileId)
+        {
+            this.ProfileId  = ProfileId;
+            this.Outbound   = [];
+            this.Inbound    = [];
+        }
+
+        #region (static) TryParse(JSON, out Rights, out Error) / TryParse(JSON, DropRefused, out Rights, out Dropped, out Error)
 
         /// <summary>
-        /// Two lists of message names; a name with a qualifier after a colon -
-        /// "SetChargingProfile:ChargingStationExternalConstraints" - is one name.
+        /// Rights as the API is given them: what the grammar of rights
+        /// profiles refuses is refused.
         /// </summary>
         public static Boolean TryParse(JToken?                                    JSON,
                                        out PeerRights?                            Rights,
                                        [NotNullWhen(false)] out String?           Error)
+
+            => TryParse(JSON, false, out Rights, out _, out Error);
+
+        /// <summary>
+        /// Rights as peers.json or the API says them: null, the id of a rights
+        /// profile, or an "outbound" and an "inbound" list.
+        /// </summary>
+        /// <param name="JSON">What was written.</param>
+        /// <param name="DropRefused">Whether an entry the grammar of rights profiles refuses is dropped - as it is when the file is read -, rather than refused.</param>
+        /// <param name="Rights">The rights, or null for the preset of the role.</param>
+        /// <param name="Dropped">What was dropped, as "outbound 'x'".</param>
+        /// <param name="Error">Why the rights could not be read.</param>
+        public static Boolean TryParse(JToken?                                    JSON,
+                                       Boolean                                    DropRefused,
+                                       out PeerRights?                            Rights,
+                                       out IReadOnlyList<String>                  Dropped,
+                                       [NotNullWhen(false)] out String?           Error)
         {
 
-            Rights = null;
-            Error  = null;
+            Rights   = null;
+            Dropped  = [];
+            Error    = null;
 
             if (JSON is null || JSON.Type == JTokenType.Null)
                 return true;
 
+            if (JSON.Type == JTokenType.String)
+            {
+
+                var id = JSON.Value<String>()?.Trim();
+
+                if (!Logins.RightsProfile.IsId(id))
+                {
+                    Error = $"'{JSON.Value<String>()}' can be no rights profile of a peer: a letter, then letters, digits, '-', '_' or '.', at most {Logins.RightsProfile.MaxIdLength} characters.";
+                    return false;
+                }
+
+                Rights = new PeerRights(id!);
+                return true;
+
+            }
+
             if (JSON is not JObject rights)
             {
-                Error = "The rights of a peer are an object with an 'outbound' and an 'inbound' list.";
+                Error = "The rights of a peer are null for the preset of its role, the id of a rights profile, or an object with an 'outbound' and an 'inbound' list.";
                 return false;
             }
 
-            if (!TryParseList(rights["outbound"], "outbound", out var outbound, out Error) ||
-                !TryParseList(rights["inbound"],  "inbound",  out var inbound,  out Error))
+            var dropped = new List<String>();
+
+            if (!TryParseList(rights["outbound"], "outbound", DropRefused, dropped, out var outbound, out Error) ||
+                !TryParseList(rights["inbound"],  "inbound",  DropRefused, dropped, out var inbound,  out Error))
                 return false;
 
-            Rights = new PeerRights(outbound, inbound);
+            Rights   = new PeerRights(outbound, inbound);
+            Dropped  = dropped;
             return true;
 
         }
 
         private static Boolean TryParseList(JToken?                           JSON,
                                             String                            Name,
+                                            Boolean                           DropRefused,
+                                            List<String>                      Dropped,
                                             out List<String>                  List,
                                             [NotNullWhen(false)] out String?  Error)
         {
@@ -153,13 +241,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             if (JSON is not JArray array)
             {
-                Error = $"The '{Name}' rights of a peer are a list of message names.";
+                Error = $"The '{Name}' rights of a peer are a list of entries.";
                 return false;
             }
 
             if (array.Count > MaxEntries)
             {
-                Error = $"The '{Name}' rights of a peer name at most {MaxEntries} messages.";
+                Error = $"The '{Name}' rights of a peer have at most {MaxEntries} entries.";
                 return false;
             }
 
@@ -168,10 +256,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
                 var name = item.Type == JTokenType.String ? item.Value<String>()?.Trim() : null;
 
-                if (String.IsNullOrEmpty(name) || name.Length > MaxEntryLength || name.Any(Char.IsWhiteSpace))
+                if (String.IsNullOrEmpty(name) || name.Length > MaxEntryLength || !Logins.RightsProfile.IsEntry(name))
                 {
-                    Error = $"'{item.ToString(Newtonsoft.Json.Formatting.None)}' is no message name for the '{Name}' rights of a peer.";
+
+                    var said = item.ToString(Newtonsoft.Json.Formatting.None);
+
+                    if (DropRefused)
+                    {
+                        Dropped.Add($"{Name} {said}");
+                        continue;
+                    }
+
+                    Error = $"{said} can be no entry of the '{Name}' rights of a peer: \"*\", a permission as \"resource:operation\" with read, edit or run, the name of an action, or one with a qualifier, as \"SetChargingProfile:ChargingStationExternalConstraints\".";
                     return false;
+
                 }
 
                 if (!List.Contains(name))
@@ -185,10 +283,29 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
-        public JObject ToJSON()
+        #region ToJSON()
 
-            => new (new JProperty("outbound", new JArray(Outbound)),
-                    new JProperty("inbound",  new JArray(Inbound)));
+        /// <summary>
+        /// The id of the rights profile, or the two lists.
+        /// </summary>
+        public JToken ToJSON()
+
+            => ProfileId is not null
+                   ? new JValue(ProfileId)
+                   : new JObject(new JProperty("outbound", new JArray(Outbound)),
+                                 new JProperty("inbound",  new JArray(Inbound)));
+
+        #endregion
+
+        #region (override) ToString()
+
+        public override String ToString()
+
+            => ProfileId is not null
+                   ? $"the rights profile '{ProfileId}'"
+                   : $"its own lists: asks {(Inbound.Count == 0 ? "nothing" : String.Join(", ", Inbound))}; is sent {(Outbound.Count == 0 ? "nothing" : String.Join(", ", Outbound))}";
+
+        #endregion
 
     }
 
@@ -249,6 +366,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// preset applies.
         /// </summary>
         public PeerRights?            Rights         { get; internal set; }
+
+        /// <summary>
+        /// What the file named of its rights and the grammar of rights
+        /// profiles refused, when it was read: dropped, and to be said.
+        /// </summary>
+        internal IReadOnlyList<String> DroppedRights { get; set; } = [];
 
         public DateTimeOffset         CreatedAt      { get; }
 
@@ -440,8 +563,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 return false;
             }
 
-            if (!PeerRights.TryParse(JSON["rights"], out var rights, out Error))
+            // Read as written before rights were enforced: what the grammar
+            // of rights profiles refuses is dropped, and said by the store.
+            if (!PeerRights.TryParse(JSON["rights"], true, out var rights, out var dropped, out Error))
+            {
+                Error = $"The rights of peer '{id}': {Error}";
                 return false;
+            }
 
             var identity = JSON.Value<String>("identity")?.Trim();
 
@@ -479,8 +607,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                  role,
                                  version,
                                  AuthenticationEntry.Written(JSON.Value<String>("createdAt"))) {
-                       Identity  = identity,
-                       Rights    = rights
+                       Identity       = identity,
+                       Rights         = rights,
+                       DroppedRights  = dropped
                    };
 
             return true;

@@ -149,7 +149,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             if (!IsId(id))
             {
-                Error = $"'{Id}' can be no rights profile: a letter, then letters, digits, '-' or '_', at most {MaxIdLength} characters.";
+                Error = $"'{Id}' can be no rights profile: a letter, then letters, digits, '-', '_' or '.' - not two dots in a row, nor one at the end -, at most {MaxIdLength} characters.";
                 return false;
             }
 
@@ -194,25 +194,73 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         #region (static) IsId(Text) / IsEntry(Text)
 
         /// <summary>
-        /// Whether the text can be the identification of a profile.
+        /// Whether the text can be the identification of a profile: a letter,
+        /// then letters, digits, '-', '_' or '.' - the presets of the roles of
+        /// peers are "peer.primary" and the like -, but not two dots in a row,
+        /// nor one at the end.
         /// </summary>
         public static Boolean IsId(String? Text)
 
             => Text is { Length: > 0 and <= MaxIdLength } &&
                Char.IsAsciiLetter(Text[0]) &&
-               Text.All(character => Char.IsAsciiLetterOrDigit(character) || character is '-' or '_');
+               Text.All(character => Char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.') &&
+              !Text.Contains("..", StringComparison.Ordinal) &&
+              !Text.EndsWith('.');
 
         /// <summary>
         /// Whether the text can be an entry of a profile: "*", a permission as
-        /// "resource:operation", or the name of an action.
+        /// "resource:operation", the name of an action, or the name of an
+        /// action with the variant of it the catalogue calls so -
+        /// "SetChargingProfile:ChargingStationExternalConstraints".
         /// </summary>
+        /// <remarks>
+        /// An action with a variant is not written in lower case alone, as the
+        /// resource of a permission is: "things:look" is a permission with an
+        /// operation there is none of, and refused.
+        /// </remarks>
         public static Boolean IsEntry(String? Text)
 
             => Text == Everything ||
                SignerPermissions.IsPermission(Text) ||
-               (Text is { Length: > 0 and <= 100 } &&
-                Char.IsAsciiLetter(Text[0]) &&
-                Text.All(character => Char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.'));
+               IsActionName(Text) ||
+               (Text?.Split(':') is [ var action, var qualifier ] &&
+                IsActionName(action) &&
+                action != action.ToLowerInvariant() &&
+                ActionPermission.IsQualifier(qualifier));
+
+        private static Boolean IsActionName(String? Text)
+
+            => Text is { Length: > 0 and <= 100 } &&
+               Char.IsAsciiLetter(Text[0]) &&
+               Text.All(character => Char.IsAsciiLetterOrDigit(character) || character is '-' or '_' or '.');
+
+        #endregion
+
+        #region WhyNotKnownTo(Catalogue)
+
+        /// <summary>
+        /// Why this profile names what the given catalogue does not know - a
+        /// variant of an action it has no entry of -, or null where it does
+        /// not. Nothing is unknown where there is no catalogue: names are taken
+        /// as they are.
+        /// </summary>
+        /// <param name="Catalogue">The actions of the protocol and what each needs; null where it says none.</param>
+        public String? WhyNotKnownTo(IReadOnlyList<ActionPermission>? Catalogue)
+        {
+
+            if (Catalogue is null)
+                return null;
+
+            foreach (var (direction, entries) in new[] { ("inbound", Inbound), ("outbound", Outbound) })
+                foreach (var entry in entries)
+                    if (!SignerPermissions.IsPermission(entry) &&
+                        entry.Split(':') is [ var action, var qualifier ] &&
+                        !Catalogue.Any(permission => permission.Action == action && permission.Qualifier == qualifier))
+                        return $"the rights profile '{Id}' names '{entry}' ({direction}), and {action} has no variant '{qualifier}'";
+
+            return null;
+
+        }
 
         #endregion
 
@@ -260,58 +308,72 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         #endregion
 
 
-        #region WhyNot(Catalogue, Action, Payload, Direction)
+        #region WhyNot(Catalogue, Action, Payload, Direction, ConnectionId = null, PeerId = null)
 
         /// <summary>
-        /// Why a login of this profile may not do the given action in the given
-        /// direction - or null where it may.
+        /// Why a login or a peer of this profile may not do the given action in
+        /// the given direction - or null where it may.
         /// </summary>
         /// <remarks>
         /// The catalogue is read as the signature policy reads it: of the entries
         /// of the action whose conditions all hold for the payload, the one with
         /// the most conditions; the first of them where several have as many.
         /// "*" allows everything, even what the catalogue refuses whoever asks;
-        /// any other profile refuses that. The name of the action allows it;
-        /// permissions allow it where they hold everything its entry needs. An
-        /// action the catalogue has no entry for is allowed by its name or by
-        /// "*" alone.
+        /// any other profile refuses that. The name of the action allows it,
+        /// every variant of it; the name with a qualifier allows the entry of
+        /// that variant alone; permissions allow it where they hold everything
+        /// its entry needs. An action the catalogue has no entry for is allowed
+        /// by its name or by "*" alone. What is allowed is then asked of the
+        /// condition of its entry, where it has one: it may still say no.
         /// </remarks>
         /// <param name="Catalogue">The actions of the protocol and what each needs; null where it says none.</param>
         /// <param name="Action">The action, as on the wire.</param>
         /// <param name="Payload">What it carries, where it is JSON; null otherwise - then only entries without conditions are matched.</param>
         /// <param name="Direction">Asked of this node, or sent by it.</param>
+        /// <param name="ConnectionId">For a peer: the id of its endpoint the message goes over, for the condition of the entry.</param>
+        /// <param name="PeerId">For a peer: its id, for the condition of the entry.</param>
         public String? WhyNot(IReadOnlyList<ActionPermission>?  Catalogue,
                               String                            Action,
                               JObject?                          Payload,
-                              MessageDirection                  Direction)
+                              MessageDirection                  Direction,
+                              String?                           ConnectionId   = null,
+                              String?                           PeerId         = null)
         {
 
             var entries = Direction == MessageDirection.In ? Inbound : Outbound;
-
-            if (entries.Contains(Everything, StringComparer.Ordinal))
-                return null;
 
             var needs = Catalogue?.Where (permission => permission.Action == Action &&
                                                         permission.Where.All(condition => condition.Matches(Payload))).
                                    MaxBy (permission => permission.Where.Count);
 
-            if (needs?.RefusedBecause is String refused)
-                return refused;
+            if (!entries.Contains(Everything, StringComparer.Ordinal))
+            {
 
-            if (entries.Contains(Action, StringComparer.Ordinal))
-                return null;
+                if (needs?.RefusedBecause is String refused)
+                    return refused;
 
-            if (needs is null)
-                return $"its rights profile '{Id}' names neither {Action} nor everything{(Direction == MessageDirection.In ? " it may ask" : " it is sent")}, and nothing says what {Action} needs";
+                var named = entries.Contains(Action, StringComparer.Ordinal) ||
+                            (needs?.Qualifier is not null && entries.Contains(needs.QualifiedName, StringComparer.Ordinal));
 
-            var needed  = needs.Permissions.Concat(needs.AdditionalPermissions?.Invoke() ?? []).ToArray();
-            var lacking = needed.Where(permission => !entries.Any(entry => SignerPermissions.IsPermission(entry) &&
-                                                                           SignerPermissions.Covers(entry, permission))).
-                                 ToArray();
+                if (!named)
+                {
 
-            return lacking.Length == 0
-                       ? null
-                       : $"its rights profile '{Id}' does not hold {String.Join(" and ", lacking)}, which {Action} needs";
+                    if (needs is null)
+                        return $"its rights profile '{Id}' names neither {Action} nor everything{(Direction == MessageDirection.In ? " it may ask" : " it is sent")}, and nothing says what {Action} needs";
+
+                    var needed  = needs.Permissions.Concat(needs.AdditionalPermissions?.Invoke() ?? []).ToArray();
+                    var lacking = needed.Where(permission => !entries.Any(entry => SignerPermissions.IsPermission(entry) &&
+                                                                                   SignerPermissions.Covers(entry, permission))).
+                                         ToArray();
+
+                    if (lacking.Length > 0)
+                        return $"its rights profile '{Id}' does not hold {String.Join(" and ", lacking)}, which {needs.QualifiedName} needs";
+
+                }
+
+            }
+
+            return needs?.Condition?.Invoke(ConnectionId, PeerId, Payload);
 
         }
 
