@@ -4,7 +4,8 @@
  * to - as it is and who is connected, changed card by card, what waits for the
  * next start said, a refusal said and the page as the node has it again, and
  * of a server hosted on the port of another only its versions. Which server,
- * and what signs in at it, is what the kind says by setLoginServer().
+ * and what signs in at it, is what the kind says by setLoginServer() - or, for
+ * a server a node has beside it, what it gives messageServerPageOf().
  */
 
 import { asked, change, field, open, refused, submit, until, type Asked } from '../../../test/loginServer.ts';
@@ -12,9 +13,9 @@ import { asked, change, field, open, refused, submit, until, type Asked } from '
 import { strict as assert }  from 'node:assert';
 import { describe, it }      from 'node:test';
 
-import { setLoginServer, setStationsResource } from '../settings.ts';
+import { loginServer, setLoginServer, setStationsResource } from '../settings.ts';
 
-const { messageServerPage, extendMessageServerPage } = await import('./messageServer.ts');
+const { messageServerPage, messageServerPageOf, extendMessageServerPage } = await import('./messageServer.ts');
 const { html }                                       = await import('../../view.ts');
 
 
@@ -229,6 +230,54 @@ describe('the page of a message server', () => {
         finally {
             extendMessageServerPage({});
         }
+
+    });
+
+    it('is the page of another server where it is given one, its logins asked of its host', async () => {
+
+        // The OCPI server of a CSMS, hosted on the port of its charging stations.
+        const page = messageServerPageOf(() => ({ ...loginServer(),
+                                                  root:        '/configuration/emsp-server',
+                                                  page:        '/configuration/emsp-server',
+                                                  loginsRoot:  '/configuration/ocpp-server',
+                                                  login:       'EMSP',
+                                                  logins:      'EMSPs' }));
+
+        const node = (one: Asked) =>
+            one.path === '/configuration/ocpp-server/logins'
+                ? logins
+                : one.path === '/configuration/emsp-server'
+                      ? one.method === 'PUT' ? { ...server([]), ...(one.body as object) } : server([])
+                      : undefined;
+
+        const root = await open(page, '/configuration/emsp-server', [ 'partners:read', 'partners:edit' ], node, drawn);
+
+        assert.match(document.body.textContent ?? '',                                        /EMSPs that connect/);
+        assert.match(root.querySelector('#message-server-logins')?.textContent ?? '',        /2 of 3 EMSP\(s\) could sign in/);
+        assert.ok(asked.some(one => one.path === '/configuration/ocpp-server/logins'),        'the logins were not asked of the host');
+        assert.ok(!asked.some(one => one.path.startsWith('/configuration/ocpi-server')),      'the server of loginServer() was asked');
+
+        change(field(root, '#socket-form', 'subprotocol'), false);
+        submit(root, '#socket-form');
+
+        await until(() => asked.some(one => one.method === 'PUT'), 'the versions were not saved');
+
+        assert.equal(asked.find(one => one.method === 'PUT')?.path, '/configuration/emsp-server');
+
+    });
+
+    it('says so where the logins are not told it, and draws the rest', async () => {
+
+        const node = (one: Asked) =>
+            one.path === '/configuration/ocpi-server/logins'
+                ? refused(403, 'Not allowed.')
+                : answering(server([ 'cpo-01' ]))(one);
+
+        const root = await open(messageServerPage, '/configuration/ocpi-server', [ 'partners:read' ], node, drawn);
+
+        assert.match(root.querySelector('#message-server-logins-unknown')?.textContent ?? '', /How many roaming partners could sign in/);
+        assert.equal(root.querySelector('#message-server-logins'),                         null);
+        assert.deepEqual([ ...root.querySelectorAll('#message-server-connected li') ].map(item => item.textContent?.trim()), [ 'cpo-01' ]);
 
     });
 

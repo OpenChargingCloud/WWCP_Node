@@ -129,6 +129,11 @@ export function farEnd(): string {
 export interface LoginServer {
     /** Where its routes are: "/configuration/ocpp-server". */
     root:              string;
+    /**
+     * Where its logins are asked, where that is not its root: a server hosted
+     * on the port of another signs in with its host's logins.
+     */
+    loginsRoot?:       string;
     /** Its own page, linked where a page says what the server allows. */
     page:              string;
     /** Where the page of its logins is, and the page of its accepted chains. */

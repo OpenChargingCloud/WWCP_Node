@@ -145,9 +145,12 @@ export interface MessageServerUpdate {
     };
 }
 
-/** The message server the pages of the logins are about - at the root loginServer() names. */
+/**
+ * A message server of the node - at the root a page passes, or the one
+ * loginServer() names where none is given.
+ */
 export const messageServerAPI = {
-    get:   ()                             => request<MessageServer>('GET', loginServer().root),
+    get:   (root: string = loginServer().root)                             => request<MessageServer>('GET', root),
     /** Only the fields given are changed; the answer is the whole server as it now stands. */
-    save:  (update: MessageServerUpdate)  => request<MessageServer>('PUT', loginServer().root, update)
+    save:  (update: MessageServerUpdate, root: string = loginServer().root)  => request<MessageServer>('PUT', root, update)
 };

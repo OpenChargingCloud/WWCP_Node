@@ -849,7 +849,11 @@ Everything else is the same for every protocol and the node's:
   `MessageServerPinsCommand`, which a kind derives a command of its own name
   from. The page of the server is `connecting/pages/messageServer.ts`,
   beside the pages of the logins and the connections, told which server it is
-  by `setLoginServer()`.
+  by `setLoginServer()`. A server a kind has beside that one - the OCPI
+  server of a CSMS, hosted on the port of its charging stations - gets a page
+  of its own by `messageServerPageOf(() => ({ ...loginServer(), root: ... }))`,
+  its logins asked at `loginsRoot` where they are its host's. Where the
+  logins are not told the page, it says so and draws the rest.
 * **Changed while it runs** (round 4 of Node-Connections-Concept.md): PUT
   of the server, and the page card by card, give the fields of its section
   to change and nothing else - `WWCPNode.TryUpdateMessageServer`. Written to

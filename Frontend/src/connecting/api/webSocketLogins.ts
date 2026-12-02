@@ -276,7 +276,8 @@ export const webSocketLoginsAPI = {
 
     logins: {
 
-        get:      ()  => request<WebSocketLogins>('GET', `${loginServer().root}/logins`),
+        /** At the root loginServer() names, or at the one a page passes. */
+        get:      (root: string = loginServer().root)  => request<WebSocketLogins>('GET', `${root}/logins`),
 
         /**
          * Add a login or give one a new password. An empty password means
