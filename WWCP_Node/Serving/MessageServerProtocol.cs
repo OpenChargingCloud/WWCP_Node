@@ -88,6 +88,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
     /// <param name="OnNetworkingNodeReplaced">Told of every version whose networking node was replaced (see MessageServer.ReplaceNetworkingNodes), for whoever wired the one before.</param>
     /// <param name="Actions">Its actions, and what each needs - "resource:operation", by fields of its payload where it depends on them -, as the signature policy reads them: what the permissions of a rights profile allow (see RightsProfile). Null where it says none: then a profile allows an action by its name or by "*" alone.</param>
     /// <param name="Presets">The rights profiles it brings - "readOnly", say -, written into the file of the logins once, and the node's from then on; "full" every protocol has.</param>
+    /// <param name="PeerPresets">The rights profiles it brings for the peers of the node that speak it - one per role but Custom, "peer.observer" and so on, and any other a peer may be given by its name -, written into peers.json once, and the node's from then on. None where null: a peer without rights of its own may then do anything. Read, with <paramref name="Actions"/> as their catalogue, by the MessageConnecting the server gives the node where <paramref name="Connecting"/> is null; a protocol that connects by itself brings its own.</param>
     public sealed record MessageServerProtocol(String                                                              Name,
                                                ConnectionUse                                                       Use,
                                                IReadOnlyList<String>                                               Versions,
@@ -101,7 +102,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                                Func<ConnectingProtocol>?                                           Connecting                 = null,
                                                Action<String, AWWCPNetworkingNode, AWWCPNetworkingNode>?           OnNetworkingNodeReplaced   = null,
                                                IReadOnlyList<ActionPermission>?                                    Actions                    = null,
-                                               IReadOnlyList<RightsProfile>?                                       Presets                    = null)
+                                               IReadOnlyList<RightsProfile>?                                       Presets                    = null,
+                                               IReadOnlyList<RightsProfile>?                                       PeerPresets                = null)
     {
 
         /// <summary>

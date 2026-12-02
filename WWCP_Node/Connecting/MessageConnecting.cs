@@ -23,6 +23,7 @@ using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using cloud.charging.open.protocols.WWCP.SSH;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
+using cloud.charging.open.protocols.WWCP.Node.Logins;
 
 #endregion
 
@@ -50,6 +51,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// in by the networking node it names. What the messages say is the
     /// networking node's to know, not this.
     /// </para>
+    /// <para>
+    /// The rights of its peers (section 3.6 of Node-Connections-Concept.md)
+    /// are read with the catalogue of the protocol's actions, the same its
+    /// logins are read with, and start from the presets it brings for them.
+    /// Nothing is the primary's alone: that is OCPP's, which connects by
+    /// itself.
+    /// </para>
     /// </remarks>
     public class MessageConnecting : ConnectingProtocol
     {
@@ -59,6 +67,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private readonly Func<AWWCPNetworkingNode>                   networkingNode;
         private readonly Func<ConnectionEntry, IEnumerable<String>>  subProtocols;
         private readonly String                                      sshSubsystem;
+        private readonly IReadOnlyList<ActionPermission>?            actions;
+        private readonly IReadOnlyList<RightsProfile>                peerPresets;
 
         #endregion
 
@@ -81,10 +91,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="NetworkingNode">The networking node that makes the connections - asked for whenever it is needed.</param>
         /// <param name="SubProtocols">The subprotocols a connection offers, best first: by its version and the way its messages are written.</param>
         /// <param name="SshSubsystem">The SSH subsystem a connection over ssh:// goes over.</param>
+        /// <param name="Actions">The actions of the protocol and what each needs - the catalogue the rights of its peers are read with -, or null where it says none.</param>
+        /// <param name="PeerPresets">The rights profiles the protocol brings for its peers, written into peers.json once; none where null.</param>
         public MessageConnecting(WWCPNode                                    Node,
                                  Func<AWWCPNetworkingNode>                   NetworkingNode,
                                  Func<ConnectionEntry, IEnumerable<String>>  SubProtocols,
-                                 String                                      SshSubsystem)
+                                 String                                      SshSubsystem,
+                                 IReadOnlyList<ActionPermission>?            Actions       = null,
+                                 IReadOnlyList<RightsProfile>?               PeerPresets   = null)
 
             : base(Node)
 
@@ -93,6 +107,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
             this.networkingNode  = NetworkingNode;
             this.subProtocols    = SubProtocols;
             this.sshSubsystem    = SshSubsystem;
+            this.actions         = Actions;
+            this.peerPresets     = PeerPresets ?? [];
 
         }
 
@@ -114,6 +130,25 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public override AWWCPNetworkingNode? ConnectingNodeOrNoneOf(ConnectionEntry Connection)
 
             => ReconnectingNode;
+
+        #endregion
+
+        #region (override) Actions / PeerPresets
+
+        /// <summary>
+        /// The actions of the protocol and what each needs: the catalogue the
+        /// rights of its peers are read with, as those of its logins.
+        /// </summary>
+        public override IReadOnlyList<ActionPermission>? Actions
+
+            => actions;
+
+        /// <summary>
+        /// The rights profiles the protocol brings for its peers.
+        /// </summary>
+        public override IReadOnlyList<RightsProfile> PeerPresets
+
+            => peerPresets;
 
         #endregion
 

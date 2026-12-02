@@ -1103,6 +1103,13 @@ var not = node.WhyMayNotSend  (peer,       ConnectionUse.OCPP, "TransactionEvent
   of. What the protocol brings (`ConnectingProtocol.PeerPresets`) is written
   there once (`"presetsWritten"`), and is the node's then; one a peer has -
   by its name, or as the preset of its role - is not removed.
+* **A protocol of a message server** that connects by the server's
+  networking node - OCPI, say - says both where its server is declared:
+  `MessageServerProtocol` takes `PeerPresets` beside `Presets`, and the
+  `MessageConnecting` the server gives the node reads the rights of its peers
+  with the same `Actions` its logins are read with. Nothing is the primary's
+  alone there; a protocol that connects by itself, as OCPP, brings its own
+  `Connecting`.
 * **Qualifiers and conditions** (WWCP_Core's `ActionPermission`): an entry of
   the catalogue may be a variant of its action
   (`.Qualified("ChargingStationExternalConstraints")`), which a profile names

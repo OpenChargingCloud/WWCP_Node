@@ -71,6 +71,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         ];
 
+        private static readonly IReadOnlyList<RightsProfile> PeerPresets = [
+
+            new ("peer.observer", "Observer", ConnectionUse.OCPI, [ "*:read" ],                [ "*:read" ]),
+            new ("peer.service",  "Service",  ConnectionUse.OCPI, [ "*" ],                     [ "*" ])
+
+        ];
+
         #endregion
 
         #region (class) TestNetworkingNode / TestNode
@@ -145,8 +152,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                      () => Networking,
                                      (version, settings) => Networking.AttachWebSocketServer(settings),
                                      Networking.AttachSshServer,
-                                     Actions:  Catalogue,
-                                     Presets:  Presets
+                                     Actions:      Catalogue,
+                                     Presets:      Presets,
+                                     PeerPresets:  PeerPresets
                                  ),
                                  new MessageServerSetup(
                                      Configuration,
@@ -437,6 +445,57 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             {
                 await client.Close();
             }
+
+        }
+
+        #endregion
+
+        #region ThePeersOfAMessageServer_AreHeldToRights_ReadWithItsCatalogue_FromItsPresets()
+
+        /// <summary>
+        /// The peers of a protocol of a message server, which connects by the
+        /// server's networking node, start from the presets the protocol brings
+        /// for them - written into peers.json once - and their rights are read
+        /// with its catalogue, as those of its logins: a permission of a peer's
+        /// own lists allows what it allows a login.
+        /// </summary>
+        [Test]
+        public void ThePeersOfAMessageServer_AreHeldToRights_ReadWithItsCatalogue_FromItsPresets()
+        {
+
+            node = new TestNode(directory, new MessageServerConfiguration());
+
+            Assert.That(node.Connections.TryAddConnection(I18NString.Create("A CPO"),
+                                                          URL.Parse($"ws://127.0.0.1:{TestPorts.Free()}/cpo"),
+                                                          "CPO", true, null, null,
+                                                          out var connectionId, out var error,
+                                                          OCPIVersion: "2.2.1"),
+                        Is.True, error);
+
+            var peer = node.Connections.PeerOf(connectionId!)!;
+
+            Assert.Multiple(() => {
+                Assert.That(node.ConnectingOf(ConnectionUse.OCPI).Actions,                                Is.SameAs(Catalogue));
+                Assert.That(node.Connections.GetPeerRightsProfile(ConnectionUse.OCPI, "peer.observer"),   Is.Not.Null);
+                Assert.That(node.Connections.GetPeerRightsProfile(ConnectionUse.OCPI, "peer.service"),    Is.Not.Null);
+                Assert.That(node.PeerProfileOf(peer).Id,                                                  Is.EqualTo("peer.observer"));
+                Assert.That(node.WhyMayNotSend(peer, ConnectionUse.OCPI, "Push",      null),              Is.Null);
+                Assert.That(node.WhyMayNotSend(peer, ConnectionUse.OCPI, "SetThings", null),              Does.Contain("things:edit"));
+            });
+
+            Assert.That(node.Connections.TryUpdatePeer(peer.Id, null, null, null, null,
+                                                       new JObject(new JProperty("inbound",  new JArray()),
+                                                                   new JProperty("outbound", new JArray("things:edit"))),
+                                                       out error),
+                        Is.True, error);
+
+            peer = node.Connections.PeerOf(connectionId!)!;
+
+            Assert.Multiple(() => {
+                Assert.That(node.PeerProfileOf(peer).Id,                                                  Is.EqualTo(ConnectionStore.OwnRightsId));
+                Assert.That(node.WhyMayNotSend(peer, ConnectionUse.OCPI, "SetThings", null),              Is.Null);
+                Assert.That(node.WhyMayNotSend(peer, ConnectionUse.OCPI, "Push",      null),              Does.Contain("things:read"));
+            });
 
         }
 

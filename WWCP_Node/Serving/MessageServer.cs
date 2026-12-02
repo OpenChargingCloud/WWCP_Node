@@ -366,7 +366,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         /// <summary>
         /// What connects is connected by the protocol's networking node - from
-        /// the moment the node keeps this server.
+        /// the moment the node keeps this server -, and its peers are held to
+        /// rights read with the protocol's catalogue, from the presets it
+        /// brings for them.
         /// </summary>
         protected override void Registered()
 
@@ -376,7 +378,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                                      node,
                                                      Protocol.NetworkingNode,
                                                      Protocol.Offer,
-                                                     Protocol.SshSubsystem
+                                                     Protocol.SshSubsystem,
+                                                     Protocol.Actions,
+                                                     Protocol.PeerPresets
                                                  ));
 
         #endregion
