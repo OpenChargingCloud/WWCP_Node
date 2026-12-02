@@ -134,6 +134,11 @@ export interface LoginServer {
      * on the port of another signs in with its host's logins.
      */
     loginsRoot?:       string;
+    /**
+     * The resource whose rights its page asks, where that is not the one
+     * stationsResource() names: "roaming" for the OCPI server of a CSMS.
+     */
+    resource?:         string;
     /** Its own page, linked where a page says what the server allows. */
     page:              string;
     /** Where the page of its logins is, and the page of its accepted chains. */

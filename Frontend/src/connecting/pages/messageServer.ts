@@ -97,7 +97,7 @@ export function messageServerPageOf(Server: () => LoginServer): Page {
 
             render(content, html`<div class="loading">Loading ...</div>`);
 
-            const mayChange = auth.can(stationsResource(), 'edit');
+            const mayChange = auth.can(ws.resource ?? stationsResource(), 'edit');
 
             let cancelled = false;
             let server:   MessageServer   | null = null;

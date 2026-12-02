@@ -266,6 +266,18 @@ describe('the page of a message server', () => {
 
     });
 
+    it('asks the rights of the resource the server names, where it names one', async () => {
+
+        const page = messageServerPageOf(() => ({ ...loginServer(), resource: 'roaming' }));
+
+        const changes = await open(page, '/configuration/ocpi-server', [ 'roaming:edit' ], answering(server([])), drawn);
+        assert.equal(field(changes, '#socket-form', 'port').disabled, false, 'roaming:edit may not change the server');
+
+        const looks   = await open(page, '/configuration/ocpi-server', [ 'roaming:read', 'partners:edit' ], answering(server([])), drawn);
+        assert.equal(field(looks,   '#socket-form', 'port').disabled, true,  'partners:edit may change a server of roaming');
+
+    });
+
     it('says so where the logins are not told it, and draws the rest', async () => {
 
         const node = (one: Asked) =>
