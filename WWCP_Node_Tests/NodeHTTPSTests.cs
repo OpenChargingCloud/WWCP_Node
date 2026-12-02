@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Net;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -28,6 +29,7 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Logging;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
 #endregion
@@ -166,6 +168,45 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(node.APIURL.ToString(),                                  Does.StartWith("https://"));
                 Assert.That(node.ExtAPI.UseSecureCookies,                            Is.True,  "a session over TLS would be sent in the clear over plain HTTP");
                 Assert.That(node.ConfigurationJSON()["http"]?.Value<Boolean>("https"),  Is.True);
+            });
+
+        }
+
+        #endregion
+
+        #region AConnectionThatFailsOnThisSideIsSaidOnce()
+
+        /// <summary>
+        /// A connection to the web interface that fails on the server's side
+        /// - under systemd every handshake did, where .NET found no home to
+        /// build a certificate's chain in - is a warning in the node's log,
+        /// once for its reason, and debug after that; what any client could
+        /// cause is debug from the first. The client only saw the connection
+        /// closed after its ClientHello, and the log used to say nothing.
+        /// </summary>
+        [Test]
+        public async Task AConnectionThatFailsOnThisSideIsSaidOnce()
+        {
+
+            await using var node = await TestPorts.StartedOnFreshPorts(() => Node(TestPorts.Free(), ServerCertificateSelector: (server, client) => certificate));
+
+            var client   = IPSocket.LocalhostV4(IPPort.Parse(50000));
+            var noHome   = new InvalidOperationException("The chain of 'CN=node web interface' cannot be built on this machine: The home directory of the current user could not be determined.");
+
+            var first    = node.SayAConnectionFailed(client, noHome);
+            var again    = node.SayAConnectionFailed(client, new AuthenticationException("A call to SSPI failed.", noHome));
+            var other    = node.SayAConnectionFailed(client, new CryptographicException("Another reason."));
+            var gaveUp   = node.SayAConnectionFailed(client, new AuthenticationException("The client gave up.", new IOException("Received an unexpected end of stream.")));
+            var timeout  = node.SayAConnectionFailed(client, new TimeoutException("TLS server authentication timed out."));
+
+            Assert.Multiple(() => {
+                Assert.That(first.Level,    Is.EqualTo(LogLevel.Warning),  "the first time, for its reason");
+                Assert.That(first.Message,  Does.Contain("127.0.0.1:50000").And.Contain("The home directory of the current user could not be determined"));
+                Assert.That(again.Level,    Is.EqualTo(LogLevel.Debug),    "the same reason again, unwrapped from the handshake's exception");
+                Assert.That(other.Level,    Is.EqualTo(LogLevel.Warning),  "another reason is said once as well");
+                Assert.That(gaveUp.Level,   Is.EqualTo(LogLevel.Debug),    "what a client could cause is no warning");
+                Assert.That(timeout.Level,  Is.EqualTo(LogLevel.Debug),    "what a client could cause is no warning");
+                Assert.That(first.Tags,     Does.Contain("tls"));
             });
 
         }

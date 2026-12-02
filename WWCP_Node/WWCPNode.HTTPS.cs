@@ -17,7 +17,9 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Net.Sockets;
+using System.Security.Authentication;
 
 using Newtonsoft.Json.Linq;
 
@@ -27,6 +29,7 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 using cloud.charging.open.protocols.WWCP.Node.Web;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Logging;
 
 #endregion
 
@@ -549,6 +552,81 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 new JProperty("requestBodyTimeout",   HTTPServer.BodyReadTimeout.TotalSeconds),
                 new JProperty("warning",              PlainHTTPWarning)
             ];
+
+        }
+
+        #endregion
+
+
+        #region (private) SayWhyHandshakesFail(Server)
+
+        /// <summary>
+        /// Says in the log why a connection to the web interface failed before
+        /// it was answered - a TLS handshake above all - which Hermod raises
+        /// and nobody listened to: the client saw the connection closed right
+        /// after its ClientHello, and the log said nothing at all.
+        /// </summary>
+        /// <remarks>
+        /// Found under systemd: with DynamicUser=yes there is no HOME, .NET
+        /// cannot build a certificate's chain without one, and every handshake
+        /// ended there without a word - see SystemdUnit.Of, which gives the
+        /// service a home now.
+        /// </remarks>
+        /// <param name="Server">The web interface's own HTTPS server.</param>
+        private void SayWhyHandshakesFail(HTTPServer Server)
+        {
+
+            Server.OnTCPConnectionFailed += (server, timestamp, eventTrackingId, remoteSocket, connectionId, exception) => {
+                SayAConnectionFailed(remoteSocket, exception);
+                return Task.CompletedTask;
+            };
+
+        }
+
+        #endregion
+
+        #region (internal) SayAConnectionFailed(RemoteSocket, Exception)
+
+        /// <summary>
+        /// The reasons a connection to the web interface failed for, said as a
+        /// warning already - at most 64 of them.
+        /// </summary>
+        private readonly ConcurrentDictionary<String, Byte> connectionFailuresSaid = new (StringComparer.Ordinal);
+
+        /// <summary>
+        /// Says in the log that a connection to the web interface failed before
+        /// it was answered, and why.
+        /// </summary>
+        /// <remarks>
+        /// What every client could cause - one that gave up, offered nothing
+        /// this server speaks, or never finished its handshake - is a line for
+        /// whoever looks for it (debug). What fails on this side is a warning,
+        /// once for each reason, and debug after that: a server that cannot
+        /// complete any handshake would otherwise write a line for every
+        /// connection, and a client could fill the log with them.
+        /// </remarks>
+        /// <param name="RemoteSocket">Where the connection came from.</param>
+        /// <param name="Exception">What it failed with, as Hermod raised it.</param>
+        internal LogEntry SayAConnectionFailed(IPSocket   RemoteSocket,
+                                               Exception  Exception)
+        {
+
+            var inner     = Exception is AuthenticationException { InnerException: Exception innerException }
+                                ? innerException
+                                : Exception;
+
+            var reason    = $"{inner.GetType().Name}: {inner.Message}";
+
+            var byClient  = inner is TimeoutException                   ||
+                            inner is IOException                        ||
+                            inner is AuthenticationException            ||
+                            inner is OperationCanceledException;
+
+            var message   = $"A connection to the web interface from {RemoteSocket} failed before it was answered: {reason}";
+
+            return !byClient && connectionFailuresSaid.Count < 64 && connectionFailuresSaid.TryAdd(reason, 0)
+                       ? Log.Warning(message, "web", "tls")
+                       : Log.Debug  (message, "web", "tls");
 
         }
 

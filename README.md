@@ -1713,6 +1713,9 @@ interface's, the SSH server's or the redirect's, is below 1024. Not
 The user made for it has no home, and .NET asks for one in every TLS
 handshake: without one, a node under systemd presented no TLS server
 certificate at all. So `HOME` is its state directory (`Environment=HOME=`).
+A connection to the web interface that fails on the node's side - as every
+handshake did there, without a word - is a warning in its log, once for each
+reason.
 Paths on its command line are paths on the machine the unit is for, and are
 not looked at when it is written; a word of it with a space, `%` or `$` is
 quoted as systemd reads it back.
