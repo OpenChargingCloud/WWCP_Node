@@ -101,6 +101,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
             /// </summary>
             public Boolean                   OnDemand     { get; set; }
 
+            /// <summary>
+            /// How many answers that meant no came in a row before this attempt:
+            /// how long the next while is, see FinalAnswerRetry.
+            /// </summary>
+            public Int32                     FinalAnswers { get; init; }
+
+            /// <summary>
+            /// Whether it is dialled again after a while already.
+            /// </summary>
+            public Boolean                   DialledAgain { get; set; }
+
             public CancellationTokenSource   Pause        { get; } = new ();
 
         }
@@ -134,6 +145,23 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// none, before the first of them is connected to again.
         /// </summary>
         public TimeSpan FailoverPause { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// How long an endpoint whose answer meant no - a password refused, an
+        /// address that leads nowhere - is waited for before it is dialled
+        /// again, where its peer has no other endpoint to go on to: the answer
+        /// may change at its far end, a password set there or the node added
+        /// there, and a node in the field must not stay away until somebody
+        /// restarts it (Achim, 2026-12-02). Doubled after every such answer in
+        /// a row, up to <see cref="FinalAnswerRetryMax"/>.
+        /// </summary>
+        public TimeSpan FinalAnswerRetry    { get; set; } = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// The longest an endpoint whose answer meant no is waited for before
+        /// it is dialled again - see <see cref="FinalAnswerRetry"/>.
+        /// </summary>
+        public TimeSpan FinalAnswerRetryMax { get; set; } = TimeSpan.FromHours(1);
 
         #endregion
 
@@ -214,8 +242,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                     Int32              Index,
                                     Int32?             RoundStart,
                                     CancellationToken  CancellationToken,
-                                    String?            Left       = null,
-                                    Boolean            OnDemand   = false)
+                                    String?            Left          = null,
+                                    Boolean            OnDemand      = false,
+                                    Int32              FinalAnswers  = 0)
         {
 
             var connections = Connections.Connections.ToDictionary(entry => entry.Id);
@@ -234,8 +263,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                            ConnectedOn   = WhatItIsConnectedOn(connectedAs),
                            Index       = Index,
                            RoundStart  = RoundStart ?? Index,
-                           Attempts    = 1,
-                           OnDemand    = OnDemand
+                           Attempts      = 1,
+                           OnDemand      = OnDemand,
+                           FinalAnswers  = FinalAnswers
                        };
 
             lock (livePeers)
@@ -280,13 +310,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// What became of an attempt at the endpoint a peer is connected to at: one
         /// that got through starts the count anew, one that cannot be tried
         /// again goes on to the next endpoint, and so does one the client tries
-        /// again where that would be one too many.
+        /// again where that would be one too many. An answer that meant no,
+        /// where there is no next endpoint, is dialled again after a while.
         /// </summary>
-        protected void EndpointStatus(ConnectionEntry Connection, ConnectionStatus Status)
+        /// <returns>The while after which it is dialled again, if it is.</returns>
+        protected TimeSpan? EndpointStatus(ConnectionEntry Connection, ConnectionStatus Status)
         {
 
             if (LiveOf(Connection) is not LiveEndpoint live)
-                return;
+                return null;
 
             switch (Status)
             {
@@ -301,6 +333,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 case ConnectionStatus.Refused:
                 case ConnectionStatus.Failed:
+                    if (!FailOver(live, "it cannot be tried again"))
+                        return DialAgainAfterAWhile(live);
+                    break;
+
                 case ConnectionStatus.NotConnected:
                     FailOver(live, "it cannot be tried again");
                     break;
@@ -311,6 +347,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     break;
 
             }
+
+            return null;
 
         }
 
@@ -345,29 +383,30 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// after a pause, where that one began the round. A peer of one
         /// endpoint goes on as it is.
         /// </summary>
-        protected void FailOver(LiveEndpoint Live, String Why)
+        /// <returns>Whether its peer goes on to another endpoint, or is let go of already.</returns>
+        protected Boolean FailOver(LiveEndpoint Live, String Why)
         {
 
             // Asked for at this endpoint, and at no other: its client goes on
             // trying it, as it would on its own.
             if (Live.OnDemand)
-                return;
+                return false;
 
             var peer = Connections.Peers.FirstOrDefault(peer => peer.Id == Live.PeerId);
 
             if (peer is null)
-                return;
+                return false;
 
             var connections  = Connections.Connections.ToDictionary(entry => entry.Id);
             var next         = NextConnectable(peer, Live.Index, connections);
 
             if (next is null || next == Live.Index)
-                return;
+                return false;
 
             lock (livePeers)
             {
                 if (Live.LetGo)
-                    return;
+                    return true;
                 Live.LetGo = true;
             }
 
@@ -440,7 +479,124 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             });
 
+            return true;
+
         }
+
+        #endregion
+
+        #region (private) DialAgainAfterAWhile(Live) / WhileAfter(FinalAnswers) / SpokenWhile(While)
+
+        /// <summary>
+        /// Dial an endpoint whose answer meant no again, after a while, where its
+        /// peer has nowhere else to go: the answer may change at its far end
+        /// (Achim, 2026-12-02). Not one a key was turned down for, which waits
+        /// for an admin, nor one connected to on demand, which somebody asked
+        /// for and sees the answer of. A change of the connection meanwhile
+        /// dials it at once, and ends the wait.
+        /// </summary>
+        /// <returns>The while, if it is dialled again.</returns>
+        protected TimeSpan? DialAgainAfterAWhile(LiveEndpoint Live)
+        {
+
+            if (Live.OnDemand || Live.Connection.Inbound || Live.Connection.KeyRejected is not null)
+                return null;
+
+            lock (livePeers)
+            {
+                if (Live.LetGo || Live.DialledAgain)
+                    return null;
+                Live.DialledAgain = true;
+            }
+
+            var after = WhileAfter(Live.FinalAnswers);
+
+            // Out of the client's event, which this may be called from, and
+            // after whatever the live lock is held for now.
+            _ = Task.Run(async () => {
+
+                try
+                {
+                    await Task.Delay(after, Live.Pause.Token);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                await liveLock.WaitAsync();
+
+                try
+                {
+
+                    // Disabled meanwhile, no longer connected to by itself, or
+                    // kept up on demand now: what is written down now decides,
+                    // and is taken where it changes.
+                    var peer = Connections.Peers.FirstOrDefault(one => one.Id == Live.PeerId);
+
+                    if (peer is null || peer.Role == PeerRole.Service || !peer.Enabled)
+                        return;
+
+                    lock (livePeers)
+                    {
+                        if (!livePeers.TryGetValue(Live.PeerId, out var current) || current != Live || Live.LetGo || Live.OnDemand)
+                            return;
+                        Live.LetGo = true;
+                    }
+
+                    Log.Info($"'{Live.Connection.Description.FirstText()}' is dialled again, {SpokenWhile(after)} after it said no, in case that changed at its far end.",
+                             TagsOf(Live.Connection, "connections"));
+
+                    await HangUpEndpoint(Live, "Dialled again after it said no.");
+
+                    await ConnectToPeer(peer, Live.Index, null, default, Live.Connection.Id, FinalAnswers: Live.FinalAnswers + 1);
+
+                }
+                catch (Exception e)
+                {
+                    Log.Warning($"Dialling '{Live.Connection.Description.FirstText()}' again failed: {e.Message}", "connections");
+                }
+                finally
+                {
+                    liveLock.Release();
+                }
+
+            });
+
+            return after;
+
+        }
+
+        /// <summary>
+        /// The while after the given number of answers in a row that meant no
+        /// before this one: <see cref="FinalAnswerRetry"/>, doubled for each,
+        /// up to <see cref="FinalAnswerRetryMax"/>, and never under a tenth of
+        /// a second.
+        /// </summary>
+        protected TimeSpan WhileAfter(Int32 FinalAnswers)
+        {
+
+            var least  = TimeSpan.FromMilliseconds(100);
+            var after  = FinalAnswerRetry    > least ? FinalAnswerRetry    : least;
+            var most   = FinalAnswerRetryMax > after ? FinalAnswerRetryMax : after;
+
+            for (var i = 0; i < FinalAnswers && after < most; i++)
+                after *= 2;
+
+            return after < most ? after : most;
+
+        }
+
+        /// <summary>
+        /// A while as it is said: "5 min", "1 h", "2 s".
+        /// </summary>
+        protected static String SpokenWhile(TimeSpan While)
+
+            => While >= TimeSpan.FromHours(1)
+                   ? $"{While.TotalHours.  ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} h"
+                   : While >= TimeSpan.FromMinutes(1)
+                         ? $"{While.TotalMinutes.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} min"
+                         : $"{While.TotalSeconds.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture)} s";
 
         #endregion
 

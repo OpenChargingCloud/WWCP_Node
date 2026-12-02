@@ -2181,7 +2181,21 @@ namespace cloud.charging.open.protocols.WWCP.Node
         protected void Fail(ConnectionEntry Connection, ConnectionStatus Status, String What)
         {
 
-            Record(Connection, Status, What);
+            // An answer that meant no, dialled again after a while: said so,
+            // and when.
+            if (Record(Connection, Status, What) is TimeSpan after)
+            {
+
+                What = TriedAgainIn(What, after);
+
+                lock (connectionStates)
+                    if (connectionStates.TryGetValue(Connection.Id, out var state))
+                        connectionStates[Connection.Id] = state with {
+                                                     Said           = What,
+                                                     NextAttemptAt  = TimeProvider.GetUtcNow() + after
+                                                 };
+
+            }
 
             // A warning and not an error: the station is doing what it can,
             // and the thing that is wrong is normally somewhere else and
@@ -2190,7 +2204,30 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         }
 
-        protected void Record(ConnectionEntry Connection, ConnectionStatus Status, String What)
+        /// <summary>
+        /// What was said of an answer that meant no, now that it is tried again
+        /// after the given while.
+        /// </summary>
+        private static String TriedAgainIn(String What, TimeSpan After)
+        {
+
+            const String final  = "that answer is final, and it is not tried again.";
+            const String not    = "not tried again.";
+
+            var when = SpokenWhile(After);
+
+            return What.EndsWith(final, StringComparison.Ordinal)
+                       ? $"{What[..^final.Length]}that answer is final for now: it is tried again in {when}, in case that changes at its far end."
+                       : What.EndsWith(not, StringComparison.Ordinal)
+                             ? $"{What[..^not.Length]}tried again in {when}."
+                             : What.TrimEnd().EndsWith('.')
+                                   ? $"{What.TrimEnd()} It is tried again in {when}."
+                                   : $"{What.TrimEnd()}; it is tried again in {when}.";
+
+        }
+
+        /// <returns>The while after which an answer that meant no is dialled again, if it is.</returns>
+        protected TimeSpan? Record(ConnectionEntry Connection, ConnectionStatus Status, String What)
         {
 
             lock (connectionStates)
@@ -2204,7 +2241,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                          );
 
             // Whether its peer goes on to its next endpoint.
-            EndpointStatus(Connection, Status);
+            return EndpointStatus(Connection, Status);
 
         }
 
