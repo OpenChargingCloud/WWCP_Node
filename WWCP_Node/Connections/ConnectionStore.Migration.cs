@@ -65,12 +65,35 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         public Func<String, Boolean>? IsConnectedNow { get; set; }
 
         /// <summary>
-        /// Why a change of how the given connection is reached is refused: it is
-        /// up. Null where it may be changed.
+        /// The connections that are up now, asked of the node before the lock of
+        /// this store is taken: the node holds the lock of its connection states
+        /// while it asks this store, so asking the node under this store's lock
+        /// would have both wait for each other.
         /// </summary>
-        private String? WhyReadOnly(ConnectionEntry Connection)
+        private HashSet<String> ConnectedNow()
+        {
 
-            => !Connection.Inbound && IsConnectedNow?.Invoke(Connection.Id) == true
+            if (IsConnectedNow is not Func<String, Boolean> isUp)
+                return [];
+
+            String[] ids;
+
+            lock (updateLock)
+                ids = [.. connections.Keys];
+
+            return [.. ids.Where(isUp)];
+
+        }
+
+        /// <summary>
+        /// Why a change of how the given connection is reached is refused: it is
+        /// one this node makes, and it is up. Null where it may be changed - a
+        /// connection the other end makes is let go of where it changes.
+        /// </summary>
+        private static String? WhyReadOnly(ConnectionEntry       Connection,
+                                           IReadOnlySet<String>  ConnectedNow)
+
+            => !Connection.Inbound && ConnectedNow.Contains(Connection.Id)
                    ? $"'{Connection.Description.FirstText()}' is connected now, and how a connection that is up is reached is read-only: " +
                       "a change would close it and open another. Write a new connection with what is to change, test it, and migrate to it - " +
                       "or hang this one up first (switch off that it connects by itself, or close it), and change it then."

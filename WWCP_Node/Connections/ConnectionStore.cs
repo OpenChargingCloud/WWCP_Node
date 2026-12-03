@@ -1406,6 +1406,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             NotSaved = false;
 
+            // Asked before the lock: see ConnectedNow.
+            var connectedNow = ConnectedNow();
+
             lock (updateLock)
             {
 
@@ -1431,7 +1434,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 // how it is reached is: a new secret is a new connection, migrated to.
                 if (!SameProof(was, entry) &&
                     connections.Values.Where(connection => connection.AuthenticationId == Id).
-                                       Select(WhyReadOnly).
+                                       Select(connection => WhyReadOnly(connection, connectedNow)).
                                        FirstOrDefault(why => why is not null) is String readOnly)
                 {
                     authentications[Id] = was;
@@ -1905,6 +1908,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                            String?                          VEN                    = null)
         {
 
+            // Asked before the lock: see ConnectedNow.
+            var connectedNow = ConnectedNow();
+
             NotSaved = false;
 
             if (!ConnectionEntry.Validate(Description, URL, ConnectionType, OCPPVersion,
@@ -2232,7 +2238,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 // for; anything else is refused before it is made.
                 if (ChangesHowItIsConnected(was, entry) &&
                     !OnlyHangsUp(was, entry) &&
-                    WhyReadOnly(was) is String readOnly)
+                    WhyReadOnly(was, connectedNow) is String readOnly)
                 {
                     connections[Id] = was;
                     RestorePeers(peersBefore);
