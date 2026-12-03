@@ -271,11 +271,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 // The name decides whose it is: what comes under the name of a
                 // connection the other end makes is let in as that or not at all.
-                // A server of any protocol but OCPP lets in nothing else: what
-                // is no connection of its own there is nobody's - a charging
-                // station, say, that came to the subsystem of OCPI.
+                // Anybody else is let go, unless the protocol leaves it to the
+                // networking node of its version - OCPP's, as charging stations
+                // come under their own names: see
+                // ConnectingProtocol.LetsInWhomItDoesNotKnowOverSSH.
                 if (InboundConnectionOf(Version, name.ToString()) is not ConnectionEntry written)
-                    return Version.Use == ConnectionUse.OCPP
+                    return ConnectingOf(Version.Use).LetsInWhomItDoesNotKnowOverSSH
                                ? Task.CompletedTask
                                : LetGo(connection, $"'{name}' is no connection of {Version} of this {NodeNoun}");
 

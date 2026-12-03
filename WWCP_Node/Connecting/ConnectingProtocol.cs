@@ -343,15 +343,130 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// node, which the protocol then says by <see cref="WWCPNode.ReadyToSend(ConnectionEntry)"/>.
         /// </summary>
         /// <remarks>
-        /// OCPP registers first: until its back end accepted a BootNotification,
+        /// Ready once connected: a protocol that registers first says otherwise -
+        /// OCPP's connecting, as until its back end accepted a BootNotification
         /// nothing but the BootNotification is sent to it (section 11.4.1 of
-        /// EVQI Transport). Every other protocol, until it says otherwise, is
-        /// ready once it is connected.
+        /// EVQI Transport; Node-Connections-Concept.md 3.3).
         /// </remarks>
         /// <param name="Connection">The connection that is up.</param>
         public virtual Boolean ReadyOnceConnected(ConnectionEntry Connection)
 
-            => Connection.Use != ConnectionUse.OCPP;
+            => true;
+
+        #endregion
+
+        #region ReadyToSend(Connection)
+
+        /// <summary>
+        /// The peer of the given connection may be sent to now: send what
+        /// waited for it while it could not be reached, or had not accepted
+        /// this node yet - see <see cref="WWCPNode.ReadyToSend(ConnectionEntry)"/>.
+        /// </summary>
+        /// <remarks>
+        /// Nothing waits in the node itself: OCPP's connecting sends the queue
+        /// of the node of the connection's version.
+        /// </remarks>
+        /// <param name="Connection">The connection whose peer is ready.</param>
+        public virtual Task ReadyToSend(ConnectionEntry Connection)
+
+            => Task.CompletedTask;
+
+        #endregion
+
+        #region ReportSecurityEvent(Connection, Type, TechInfo)
+
+        /// <summary>
+        /// Tell of a security event of the given connection - or of the node
+        /// itself, where none is given - in this protocol, now or once its peer
+        /// is in reach. See <see cref="WWCPNode.ReportSecurityEvent(ConnectionEntry?, String, String)"/>.
+        /// </summary>
+        /// <remarks>
+        /// Not told: a security event is OCPP's, and its connecting tells it to
+        /// the CSMS. A protocol that has none says nothing of it.
+        /// </remarks>
+        /// <param name="Connection">The connection it happened on; null for the node's own.</param>
+        /// <param name="Type">What happened, as OCPP names it.</param>
+        /// <param name="TechInfo">What else is known of it; at most 255 characters.</param>
+        public virtual void ReportSecurityEvent(ConnectionEntry?  Connection,
+                                                String            Type,
+                                                String            TechInfo)
+        { }
+
+        #endregion
+
+        #region InChargeWithoutARole(Connection) / NamesBesideItsOwn(Connection) / MovesWithThePrimary
+
+        /// <summary>
+        /// Whether the given connection leads to the back end in charge of its
+        /// protocol where no peer's role says so - see <see cref="WWCPNode.IsPrimary(ConnectionEntry)"/>.
+        /// </summary>
+        /// <remarks>
+        /// Never: the primary is whom a peer's role says. OCPP's connecting
+        /// says more - a node of OCPP has a node per version, and the node of a
+        /// version the primary does not speak is in charge of by the oldest
+        /// connection of that version, as before there were roles.
+        /// </remarks>
+        /// <param name="Connection">The connection.</param>
+        public virtual Boolean InChargeWithoutARole(ConnectionEntry Connection)
+
+            => false;
+
+        /// <summary>
+        /// The names the given connection is reached by beside its own - see
+        /// <see cref="WWCPNode.CSMSNamesOf(ConnectionEntry)"/>.
+        /// </summary>
+        /// <remarks>
+        /// None: OCPP's connecting names the primary "CSMS", in OCPP 1.6
+        /// "CentralSystem", by which a node sends what it says by itself.
+        /// </remarks>
+        /// <param name="Connection">The connection.</param>
+        public virtual NetworkingNode_Id[] NamesBesideItsOwn(ConnectionEntry Connection)
+
+            => [];
+
+        /// <summary>
+        /// Whether a connection of this protocol that is up is changed when it
+        /// comes to lead to the primary, or no longer does: moved by
+        /// <see cref="WWCPNode.MovePrimaryLive(ConnectionEntry, Object?, Boolean)"/>,
+        /// or else connected anew.
+        /// </summary>
+        /// <remarks>
+        /// Not changed: nothing goes with the primary but its role. Over OCPP
+        /// the names of the back end in charge and its registration go with it.
+        /// </remarks>
+        public virtual Boolean MovesWithThePrimary
+
+            => false;
+
+        #endregion
+
+        #region NamesTheFarEndOnTheWire / LetsInWhomItDoesNotKnowOverSSH
+
+        /// <summary>
+        /// Whether the routing of the node that makes a connection of this
+        /// protocol is told what the far end answers to - an overlay network
+        /// whose messages name whom they are for.
+        /// </summary>
+        /// <remarks>
+        /// No: the overlay network is OCPP's, and its connecting says so.
+        /// </remarks>
+        public virtual Boolean NamesTheFarEndOnTheWire
+
+            => false;
+
+        /// <summary>
+        /// Whether a server of this protocol over SSH leaves one that comes under
+        /// a name that is no connection of this node to the networking node of
+        /// its version - or lets it go.
+        /// </summary>
+        /// <remarks>
+        /// Lets it go: what is no connection of its own there is nobody's - a
+        /// charging station, say, that came to the subsystem of OCPI. OCPP's
+        /// connecting leaves it: charging stations come under their own names.
+        /// </remarks>
+        public virtual Boolean LetsInWhomItDoesNotKnowOverSSH
+
+            => false;
 
         #endregion
 

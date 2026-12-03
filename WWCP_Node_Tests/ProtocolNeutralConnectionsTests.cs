@@ -40,8 +40,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
     /// The outbound side of a node, neutral of OCPP (round 3 of
     /// Node-Connections-Concept.md): the directory the connections are in, what
     /// a connection and a peer carry as "protocol", one primary per protocol,
-    /// and the hooks a protocol says its own by - Probe, ReadyToSend,
-    /// AfterSwitch, ReportSecurityEvent.
+    /// and the hooks a protocol says its own by - Probe, ReadyOnceConnected,
+    /// ReadyToSend, AfterSwitch, ReportSecurityEvent, who is in charge without
+    /// a role and the names beside a connection's own.
     /// </summary>
     public class ProtocolNeutralConnectionsTests
     {
@@ -475,17 +476,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
-        #region ThePrimary_IsWhomTheRoleSays_NotTheOldest()
+        #region ThePrimary_IsWhomTheRoleSays_AndNoNameOfOCPPsGoesWithIt()
 
         /// <summary>
-        /// Two back ends of OCPP 2.1: the older is the primary until the newer is
-        /// made it - from then on the newer one's connection leads to the back
-        /// end in charge, and is reached as the CSMS. A back end of OCPP 1.6 is
-        /// in charge of the node of 1.6, which the primary does not speak, as
-        /// before.
+        /// Two back ends of OCPP 2.1 and one of 1.6, and a node that was given no
+        /// protocol of OCPP: the primary is whom the role says - the older one,
+        /// made it by the store, until the newer is made it. Nothing is in charge
+        /// by being the oldest, and nobody is reached as the CSMS: both are
+        /// OCPP's to say, by its connecting (Node-Connections-Concept.md 3.3;
+        /// WWCP_OCPP_Node's OCPPConnectingTests).
         /// </summary>
         [Test]
-        public async Task ThePrimary_IsWhomTheRoleSays_NotTheOldest()
+        public async Task ThePrimary_IsWhomTheRoleSays_AndNoNameOfOCPPsGoesWithIt()
         {
 
             await using var node   = new ANode(directory);
@@ -505,15 +507,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Assert.Multiple(() => {
 
-                Assert.That(before,                        Is.EqualTo((true, false, true)));
+                Assert.That(before,                        Is.EqualTo((true, false, false)), "the node of 1.6 is in charge of by its oldest");
 
                 Assert.That(node.IsPrimary(Of(older)),     Is.False, "the oldest is still in charge after the switch");
                 Assert.That(node.IsPrimary(Of(newer)),     Is.True);
-                Assert.That(node.IsPrimary(Of(of16)),      Is.True,  "the node of 1.6 lost its CSMS");
+                Assert.That(node.IsPrimary(Of(of16)),      Is.False, "the node of 1.6 is in charge of by its oldest");
 
-                Assert.That(node.AliasesOf(Of(newer)),     Is.EqualTo(new[] { NetworkingNode_Id.CSMS }));
+                Assert.That(node.AliasesOf(Of(newer)),     Is.Empty, "the node names the CSMS of its own");
                 Assert.That(node.AliasesOf(Of(older)),     Is.Empty);
-                Assert.That(node.AliasesOf(Of(of16)),      Is.EqualTo(new[] { NetworkingNode_Id.CentralSystem }));
+                Assert.That(node.AliasesOf(Of(of16)),      Is.Empty, "the node names the CentralSystem of its own");
 
             });
 
@@ -593,10 +595,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         #region AConnectionTest_AsksWhatItsProtocolAsks_AndTheNodeNothingOfItsOwn()
 
         /// <summary>
-        /// The protocol says what a connection test asks; the node asks
-        /// nothing of its own over any connection, OCPP's no more than OCPI's.
-        /// OCPP's Heartbeat is its connecting's (WWCP_OCPP_Node), no longer a
-        /// special case of the node (Node-Connections-Concept.md 3.3).
+        /// The protocol says what a connection test asks, and whether its peer
+        /// is ready once connected; the node asks nothing of its own over any
+        /// connection, nor waits for anything, OCPP's no more than OCPI's.
+        /// OCPP's Heartbeat and its registration are its connecting's
+        /// (WWCP_OCPP_Node), no longer special cases of the node
+        /// (Node-Connections-Concept.md 3.3).
         /// </summary>
         [Test]
         public async Task AConnectionTest_AsksWhatItsProtocolAsks_AndTheNodeNothingOfItsOwn()
@@ -611,7 +615,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.Multiple(() => {
                 Assert.That(node.ConnectingOf(csms).Probe(csms),               Is.Null, "the node asks a Heartbeat of its own over OCPP");
                 Assert.That(node.ConnectingOf(emsp).Probe(emsp),               Is.Null);
-                Assert.That(node.ConnectingOf(csms).ReadyOnceConnected(csms),  Is.False, "OCPP sends before its back end accepted the node");
+                Assert.That(node.ConnectingOf(csms).ReadyOnceConnected(csms),  Is.True,  "the node waits for a registration of OCPP's of its own");
                 Assert.That(node.ConnectingOf(emsp).ReadyOnceConnected(emsp),  Is.True);
             });
 
@@ -619,16 +623,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
-        #region ReadyToSend_AndASecurityEvent_GoToOCPPsHooksOfBefore()
+        #region ReadyToSend_AndASecurityEvent_AreTheProtocols_NotTheNodes()
 
         /// <summary>
-        /// Until OCPP says its own, ReadyToSend over a connection of OCPP sends
-        /// the queue of the node of its version, and a security event goes to
-        /// the node of the connection's version, or to both where it is the
-        /// node's own; over a connection of OCPI neither does anything.
+        /// ReadyToSend and a security event are the protocol's to say: a node
+        /// that was given no protocol of OCPP sends no queue of a version of
+        /// OCPP and queues no security event of OCPP, over a connection of OCPP
+        /// no more than over one of OCPI, nor for itself. OCPP's connecting does
+        /// (WWCP_OCPP_Node's OCPPConnectingTests).
         /// </summary>
         [Test]
-        public async Task ReadyToSend_AndASecurityEvent_GoToOCPPsHooksOfBefore()
+        public async Task ReadyToSend_AndASecurityEvent_AreTheProtocols_NotTheNodes()
         {
 
             await using var node   = new ANode(directory);
@@ -645,12 +650,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             node.Report(null, "StartupOfTheDevice");
 
             Assert.Multiple(() => {
-                Assert.That(node.Flushed,  Is.EqualTo(new[] { OCPPVersion.OCPP1_6 }));
-                Assert.That(node.Queued,   Is.EqualTo(new[] {
-                                                  (OCPPVersion.OCPP1_6, "InvalidCsmsCertificate"),
-                                                  (OCPPVersion.OCPP2_1, "StartupOfTheDevice"),
-                                                  (OCPPVersion.OCPP1_6, "StartupOfTheDevice")
-                                              }));
+                Assert.That(node.Flushed,  Is.Empty, "the node sends a queue of OCPP of its own");
+                Assert.That(node.Queued,   Is.Empty, "the node queues a security event of OCPP of its own");
             });
 
         }

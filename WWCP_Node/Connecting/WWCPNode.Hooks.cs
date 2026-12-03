@@ -450,18 +450,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// registers first - OCPP - once the protocol says it is accepted.
         /// </para>
         /// <para>
-        /// Over a connection of OCPP it sends the queue of the node of its
-        /// version, as <see cref="FlushOfflineQueueOf(OCPPVersion)"/> says, until
-        /// the queues of OCPP are the generic ones of every peer; over any other
-        /// nothing waits yet.
+        /// What waits is the protocol's to send - see
+        /// <see cref="ConnectingProtocol.ReadyToSend(ConnectionEntry)"/>: OCPP's
+        /// connecting sends the queue of the node of the connection's version,
+        /// as <see cref="FlushOfflineQueueOf(OCPPVersion)"/> says.
         /// </para>
         /// </remarks>
         /// <param name="Connection">The connection whose peer is ready.</param>
         protected internal virtual Task ReadyToSend(ConnectionEntry Connection)
 
-            => Connection.Use == ConnectionUse.OCPP
-                   ? FlushOfflineQueueOf(Connection.OCPPVersion)
-                   : Task.CompletedTask;
+            => ConnectingOf(Connection).ReadyToSend(Connection);
 
         #endregion
 
@@ -517,11 +515,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// or once its peer is in reach.
         /// </summary>
         /// <remarks>
-        /// A security event is OCPP's, told to the CSMS by the node of the
-        /// connection's version, or by every one where it is the node's own - see
-        /// <see cref="QueueSecurityEvent(OCPPVersion, String, String)"/>. Over a
-        /// connection of any other protocol it is not told, until the protocol
-        /// says how.
+        /// The protocol of the connection tells it, and every protocol of the
+        /// node where it is the node's own - see
+        /// <see cref="ConnectingProtocol.ReportSecurityEvent(ConnectionEntry?, String, String)"/>.
+        /// A security event is OCPP's: its connecting tells it to the CSMS by the
+        /// node of the connection's version, or by every one where it is the
+        /// node's own (<see cref="QueueSecurityEvent(OCPPVersion, String, String)"/>).
         /// </remarks>
         /// <param name="Connection">The connection it happened on; null for the node's own.</param>
         /// <param name="Type">What happened, as OCPP names it.</param>
@@ -531,14 +530,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                             String            TechInfo)
         {
 
-            if (Connection is not null && Connection.Use != ConnectionUse.OCPP)
+            if (Connection is not null)
+            {
+                ConnectingOf(Connection).ReportSecurityEvent(Connection, Type, TechInfo);
                 return;
+            }
 
-            if (Connection is null || Connection.OCPPVersion == OCPPVersion.OCPP2_1)
-                QueueSecurityEvent(OCPPVersion.OCPP2_1, Type, TechInfo);
-
-            if (Connection is null || Connection.OCPPVersion == OCPPVersion.OCPP1_6)
-                QueueSecurityEvent(OCPPVersion.OCPP1_6, Type, TechInfo);
+            foreach (var protocol in connectings.Values.Distinct())
+                protocol.ReportSecurityEvent(null, Type, TechInfo);
 
         }
 

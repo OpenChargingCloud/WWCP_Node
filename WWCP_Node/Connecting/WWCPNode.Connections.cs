@@ -792,13 +792,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         /// <summary>
         /// The routing of the node that makes the connection told what the far
-        /// end of its route answers to - see FarEndNameOf. Nothing of a
-        /// connection of OCPI: the overlay network is OCPP's.
+        /// end of its route answers to - see FarEndNameOf. Nothing where the
+        /// protocol has no overlay network (OCPI): it is OCPP's, and its
+        /// connecting says so - see <see cref="ConnectingProtocol.NamesTheFarEndOnTheWire"/>.
         /// </summary>
         private void NamedOnTheWire(ConnectionEntry Connection)
         {
 
-            if (Connection.Use != ConnectionUse.OCPP)
+            if (!ConnectingOf(Connection).NamesTheFarEndOnTheWire)
                 return;
 
             ConnectingNodeOrNoneOf(Connection)?.Routing.SetNameOnTheWire(
@@ -824,71 +825,33 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// back end in charge (section 11.3 of EVQI Transport).
         /// </para>
         /// <para>
-        /// A node of OCPP has a node per version, and each has a CSMS. The
-        /// primary speaks one version; the node of a version the primary does
-        /// not speak is in charge of as it was before there were roles: by the
-        /// oldest connection of its version that connects by itself, or another
-        /// endpoint of the peer it belongs to - the one connected to where that
-        /// cannot be reached.
-        /// </para>
-        /// <para>
-        /// A connection of any other protocol leads to its primary only where
-        /// somebody made its peer one; nor is one of OCPP passed over for it.
+        /// Where no role says so, the protocol may - see
+        /// <see cref="ConnectingProtocol.InChargeWithoutARole(ConnectionEntry)"/>:
+        /// a node of OCPP has a node per version, and the node of a version the
+        /// primary does not speak is in charge of by the oldest connection of
+        /// its version, as before there were roles. Any other leads to its
+        /// primary only where somebody made its peer one.
         /// </para>
         /// </remarks>
         public Boolean IsPrimary(ConnectionEntry Connection)
-        {
 
-            if (Connections.PeerOf(Connection.Id) is PeerEntry own && own.Role == PeerRole.Primary)
-                return true;
-
-            if (Connection.Use != ConnectionUse.OCPP)
-                return false;
-
-            // The version of OCPP the primary speaks: in charge of by the primary alone.
-            if (Connections.Primaries.TryGetValue(ConnectionUse.OCPP, out var primary) &&
-                primary.OCPPVersion == Connection.OCPPVersion)
-                return false;
-
-            var oldest = Connections.Connections.
-                             Where  (one => one.AutoConnect && one.Use == ConnectionUse.OCPP && one.OCPPVersion == Connection.OCPPVersion).
-                             OrderBy(one => one.CreatedAt).
-                             FirstOrDefault();
-
-            if (oldest is null)
-                return false;
-
-            if (oldest.Id == Connection.Id)
-                return true;
-
-            return Connections.PeerOf(oldest.Id) is PeerEntry peer &&
-                   peer.EndpointIds.Contains(Connection.Id);
-
-        }
+            => (Connections.PeerOf(Connection.Id) is PeerEntry own && own.Role == PeerRole.Primary) ||
+               ConnectingOf(Connection).InChargeWithoutARole(Connection);
 
         #endregion
 
         #region (private) CSMSNamesOf(Connection)
 
         /// <summary>
-        /// The names a connection is reached by beside its own: the CSMS's - by
-        /// which a node sends what it has to say, a security event, an event of
-        /// a monitor, a heartbeat - for the primary, and none for any other.
+        /// The names a connection is reached by beside its own, as its protocol
+        /// says - see <see cref="ConnectingProtocol.NamesBesideItsOwn(ConnectionEntry)"/>:
+        /// over OCPP the CSMS's - by which a node sends what it has to say, a
+        /// security event, an event of a monitor, a heartbeat - for the primary,
+        /// and none for any other.
         /// </summary>
-        /// <remarks>
-        /// None either for a connection that names the node at its other
-        /// end: that is no back end of this node, and nothing this node
-        /// says by itself is for it.
-        /// </remarks>
         protected internal virtual NetworkingNode_Id[] CSMSNamesOf(ConnectionEntry Connection)
 
-            => Connection.Use != ConnectionUse.OCPP || (!Connection.Inbound && Connection.RemoteNodeId is not null)
-                   ? []
-                   : IsPrimary(Connection)
-                         ? [ Connection.OCPPVersion == OCPPVersion.OCPP1_6
-                                 ? NetworkingNode_Id.CentralSystem
-                                 : NetworkingNode_Id.CSMS ]
-                         : [];
+            => ConnectingOf(Connection).NamesBesideItsOwn(Connection);
 
         #endregion
 

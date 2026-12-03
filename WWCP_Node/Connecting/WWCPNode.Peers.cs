@@ -689,10 +689,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     else if (live.DialledAgain && Connections.ConnectionSavesOf(entry.Id) != live.Saves)
                         why = $"'{entry.Description.FirstText()}' was saved while it waited after it said no";
 
-                    // The names it is reached by beside its own - the CSMS's - go
-                    // with it: moved onto the line or off it where it is up, and
-                    // connected anew only where the protocol cannot move them.
-                    else if (entry.Use == ConnectionUse.OCPP && IsPrimary(entry) != live.Primary)
+                    // Where the protocol says what goes with the primary - over
+                    // OCPP the names it is reached by beside its own, the CSMS's -
+                    // it is moved onto the line or off it where it is up, and
+                    // connected anew only where the protocol cannot move it.
+                    else if (ConnectingOf(entry).MovesWithThePrimary && IsPrimary(entry) != live.Primary)
                     {
 
                         var nowPrimary = !live.Primary;
@@ -705,7 +706,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         }
 
                         else
-                            why = $"which back end is in charge of OCPP {ConnectionEntry.AsText(entry.OCPPVersion)} changed";
+                            why = $"which back end is in charge of {entry.Protocol} changed";
 
                     }
 
