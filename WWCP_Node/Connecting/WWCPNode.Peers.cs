@@ -69,6 +69,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
             public required ConnectionEntry  Connection      { get; init; }
 
             public required Int64            Revision     { get; init; }
+
+            /// <summary>
+            /// How often its connection was saved when it was made - see
+            /// ConnectionStore.ConnectionSavesOf.
+            /// </summary>
+            public Int64                     Saves        { get; init; }
             public required Boolean          Primary      { get; set; }
 
             /// <summary>
@@ -259,6 +265,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                            PeerId      = Peer.Id,
                            Connection     = connectedAs,
                            Revision    = Connections.ConnectionRevisionOf(entry.Id),
+                           Saves       = Connections.ConnectionSavesOf(entry.Id),
                            Primary     = IsPrimary(connectedAs),
                            ConnectedOn   = WhatItIsConnectedOn(connectedAs),
                            Index       = Index,
@@ -675,6 +682,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                     else if (Connections.ConnectionRevisionOf(entry.Id) != live.Revision)
                         why = $"'{entry.Description.FirstText()}' was changed";
+
+                    // Waiting after an answer that meant no, and saved as it is:
+                    // somebody set it right at its far end, and does not wait
+                    // for the while (Achim, 2026-12-03).
+                    else if (live.DialledAgain && Connections.ConnectionSavesOf(entry.Id) != live.Saves)
+                        why = $"'{entry.Description.FirstText()}' was saved while it waited after it said no";
 
                     // The names it is reached by beside its own - the CSMS's - go
                     // with it: moved onto the line or off it where it is up, and

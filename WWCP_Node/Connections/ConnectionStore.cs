@@ -144,6 +144,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         private readonly Dictionary<String, ConnectionEntry>      connections      = [];
         private readonly Dictionary<String, PeerEntry>            peers            = [];
         private readonly Dictionary<String, Int64>                connectionRevisions    = [];
+        private readonly Dictionary<String, Int64>                connectionSaves        = [];
 
         #endregion
 
@@ -307,6 +308,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         {
             lock (updateLock)
                 return connectionRevisions.GetValueOrDefault(ConnectionId);
+        }
+
+        /// <summary>
+        /// How often the given connection was saved since this store was made,
+        /// changed or not.
+        /// </summary>
+        /// <remarks>
+        /// What the station compares with the count it connected with, to dial
+        /// a connection that waits after an answer that meant no at once when
+        /// somebody saves it as it is - having set it right at the far end
+        /// (Achim, 2026-12-03). A connection that is up is not connected again
+        /// for it.
+        /// </remarks>
+        public Int64 ConnectionSavesOf(String ConnectionId)
+        {
+            lock (updateLock)
+                return connectionSaves.GetValueOrDefault(ConnectionId);
         }
 
         #endregion
@@ -2190,6 +2208,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                     NotSaved = true;
                     return false;
                 }
+
+                connectionSaves[Id] = connectionSaves.GetValueOrDefault(Id) + 1;
 
                 Notice(LogLevel.Info, $"Connection changed: {entry}.");
                 Tell(notes, LogLevel.Notice);
