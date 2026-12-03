@@ -277,15 +277,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// where the protocol asks nothing and the test ends at the handshake.
         /// </summary>
         /// <remarks>
-        /// A Heartbeat over a connection of OCPP, until the connecting of OCPP
-        /// says its own; nothing over any other.
+        /// Nothing: what is asked is the protocol's - OCPP's connecting asks a
+        /// Heartbeat (Node-Connections-Concept.md 3.3).
         /// </remarks>
         /// <param name="Connection">The connection tested.</param>
         public virtual ConnectionProbe? Probe(ConnectionEntry Connection)
 
-            => Connection.Use == ConnectionUse.OCPP
-                   ? new HeartbeatProbe()
-                   : null;
+            => null;
 
         #endregion
 

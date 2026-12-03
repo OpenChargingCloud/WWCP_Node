@@ -49,7 +49,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// <para>
     /// What is made of an answer is the protocol's: a probe that knows more of
     /// its answer says more of it, as the Heartbeat of OCPP says how far the
-    /// clocks are apart (<see cref="HeartbeatProbe"/>).
+    /// clocks are apart (HeartbeatProbe of WWCP_OCPP_Node).
     /// </para>
     /// </remarks>
     /// <param name="Action">The action of the request: "Heartbeat".</param>
@@ -279,76 +279,6 @@ namespace cloud.charging.open.protocols.WWCP.Node
             return json;
 
         }
-
-        #endregion
-
-    }
-
-
-    /// <summary>
-    /// What a connection test asks in OCPP: a Heartbeat - the one request that
-    /// is the same in OCPP 1.6 and 2.x, asks nothing of the back end but the
-    /// time, and changes nothing there; a BootNotification would register a
-    /// node that is only being tried.
-    /// </summary>
-    /// <remarks>
-    /// Said of a connection of OCPP by <see cref="ConnectingProtocol.Probe(Connections.ConnectionEntry)"/>
-    /// until the connecting of OCPP says its own.
-    /// </remarks>
-    public sealed class HeartbeatProbe() : ConnectionProbe("Heartbeat")
-    {
-
-        #region (protected override) SayOfTheResult(Answer, Took_ms, Said, AnsweredAt, Step)
-
-        /// <summary>
-        /// What a Heartbeat is answered with: the time of the back end, which
-        /// says how far this node's clock is from it.
-        /// </summary>
-        protected override void SayOfTheResult(JArray                  Answer,
-                                               Int64                   Took_ms,
-                                               String                  Said,
-                                               DateTimeOffset          AnsweredAt,
-                                               Action<String, String>  Step)
-        {
-
-            var theirs = Answer.Count > 2 && Answer[2] is JObject payload &&
-                         payload["currentTime"] is JValue { Value: not null } currentTime
-                             ? currentTime.Type == JTokenType.Date
-                                   ? new DateTimeOffset(currentTime.Value<DateTime>().ToUniversalTime())
-                                   : DateTimeOffset.TryParse(currentTime.Value<String>(),
-                                                             CultureInfo.InvariantCulture,
-                                                             DateTimeStyles.AssumeUniversal |
-                                                             DateTimeStyles.AdjustToUniversal,
-                                                             out var parsed)
-                                         ? parsed
-                                         : (DateTimeOffset?) null
-                             : null;
-
-            Step("notice", $"Answered after {Took_ms} ms: {Said}" +
-                           (theirs is { } time
-                                ? $" Its clock says {time.UtcDateTime:yyyy-MM-ddTHH:mm:ss.fffZ}, " +
-                                  $"{Math.Abs((Int64) (time - AnsweredAt).TotalMilliseconds)} ms " +
-                                  $"{(time >= AnsweredAt ? "ahead of" : "behind")} this {NodeNoun}'s."
-                                : ""));
-
-        }
-
-        #endregion
-
-        #region (protected override) SayOfTheError(Answer, Took_ms, Said, Step)
-
-        /// <summary>
-        /// A back end that has not accepted a BootNotification of this node may
-        /// answer anything else with a CALLERROR (OCPP 2.x: SecurityError).
-        /// </summary>
-        protected override void SayOfTheError(JArray                  Answer,
-                                              Int64                   Took_ms,
-                                              String                  Said,
-                                              Action<String, String>  Step)
-
-            => Step("warning", $"Answered after {Took_ms} ms, with an error: {Said} OCPP is spoken here. A back end answers so " +
-                                "where it does not take the request - one that has not accepted a BootNotification of this " +
-                               $"{NodeNoun} yet may.");
 
         #endregion
 

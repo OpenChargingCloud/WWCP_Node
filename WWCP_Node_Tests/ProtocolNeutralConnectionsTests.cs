@@ -590,15 +590,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         #endregion
 
 
-        #region AConnectionTest_AsksWhatItsProtocolAsks()
+        #region AConnectionTest_AsksWhatItsProtocolAsks_AndTheNodeNothingOfItsOwn()
 
         /// <summary>
-        /// The protocol says what a connection test asks: a Heartbeat over a
-        /// connection of OCPP, nothing over one of OCPI - until its protocol
-        /// says something.
+        /// The protocol says what a connection test asks; the node asks
+        /// nothing of its own over any connection, OCPP's no more than OCPI's.
+        /// OCPP's Heartbeat is its connecting's (WWCP_OCPP_Node), no longer a
+        /// special case of the node (Node-Connections-Concept.md 3.3).
         /// </summary>
         [Test]
-        public async Task AConnectionTest_AsksWhatItsProtocolAsks()
+        public async Task AConnectionTest_AsksWhatItsProtocolAsks_AndTheNodeNothingOfItsOwn()
         {
 
             await using var node   = new ANode(directory);
@@ -608,8 +609,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var emsp  = Of(store, Add(store, "The EMSP", "EMSP", OCPIVersion: "2.2.1"));
 
             Assert.Multiple(() => {
-                Assert.That(node.ConnectingOf(csms).Probe(csms),               Is.InstanceOf<HeartbeatProbe>());
-                Assert.That(node.ConnectingOf(csms).Probe(csms)!.Message[2].Value<String>(), Is.EqualTo("Heartbeat"));
+                Assert.That(node.ConnectingOf(csms).Probe(csms),               Is.Null, "the node asks a Heartbeat of its own over OCPP");
                 Assert.That(node.ConnectingOf(emsp).Probe(emsp),               Is.Null);
                 Assert.That(node.ConnectingOf(csms).ReadyOnceConnected(csms),  Is.False, "OCPP sends before its back end accepted the node");
                 Assert.That(node.ConnectingOf(emsp).ReadyOnceConnected(emsp),  Is.True);
