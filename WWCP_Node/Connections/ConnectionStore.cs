@@ -1368,6 +1368,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         #region (private) TryUpdate(Id, Description, Kind, Authentication, out Error, out NotSaved) / NeedsASecret(Was, Kind)
 
         /// <summary>
+        /// Whether two versions of credentials prove the same: everything but
+        /// their description and when they were changed.
+        /// </summary>
+        private static Boolean SameProof(AuthenticationEntry Was, AuthenticationEntry Now)
+        {
+
+            var was = Was.ToJSON(IncludeSecrets: true);
+            var now = Now.ToJSON(IncludeSecrets: true);
+
+            foreach (var json in new[] { was, now })
+            {
+                json.Remove("description");
+                json.Remove("lastChangeAt");
+            }
+
+            return JToken.DeepEquals(was, now);
+
+        }
+
+        /// <summary>
         /// What the credentials are to be, worked out from what they were.
         /// Called under the lock.
         /// </summary>
@@ -1406,6 +1426,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 entry.Description     = Description;
                 entry.Authentication  = authentication;
                 entry.LastChangeAt    = TimeProvider.GetUtcNow();
+
+                // What a connection that is up proves itself with is read-only, as
+                // how it is reached is: a new secret is a new connection, migrated to.
+                if (!SameProof(was, entry) &&
+                    connections.Values.Where(connection => connection.AuthenticationId == Id).
+                                       Select(WhyReadOnly).
+                                       FirstOrDefault(why => why is not null) is String readOnly)
+                {
+                    authentications[Id] = was;
+                    Error = $"These credentials are in use: {readOnly}";
+                    return false;
+                }
 
                 if (!TrySaveAuthentications(out Error))
                 {
@@ -2193,6 +2225,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                     if (peer.Description == was.Description)
                         peer.Description = entry.Description;
 
+                }
+
+                // How a connection that is up is reached is read-only. Switching
+                // off that it connects by itself is a hang-up, which may be asked
+                // for; anything else is refused before it is made.
+                if (ChangesHowItIsConnected(was, entry) &&
+                    !OnlyHangsUp(was, entry) &&
+                    WhyReadOnly(was) is String readOnly)
+                {
+                    connections[Id] = was;
+                    RestorePeers(peersBefore);
+                    Error = readOnly;
+                    return false;
                 }
 
                 var notes = Normalize();
@@ -3243,6 +3288,24 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             var was = connectionRevisions.GetValueOrDefault(Id);
             connectionRevisions[Id] = was + 1;
             return was;
+        }
+
+        /// <summary>
+        /// Whether the only change of how a connection is reached is that it
+        /// connects by itself no more: a hang-up.
+        /// </summary>
+        private static Boolean OnlyHangsUp(ConnectionEntry Was, ConnectionEntry Now)
+        {
+
+            if (!Was.AutoConnect || Now.AutoConnect)
+                return false;
+
+            var same = Now.Copy();
+            same.AutoConnect = true;
+            same.KeyRejected = Was.KeyRejected;
+
+            return !ChangesHowItIsConnected(Was, same);
+
         }
 
         /// <summary>

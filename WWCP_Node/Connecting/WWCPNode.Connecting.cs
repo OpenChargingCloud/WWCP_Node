@@ -50,7 +50,33 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// The places this node connects to, and the credentials it proves itself
         /// with when it gets there.
         /// </summary>
-        public ConnectionStore         Connections           { get; protected set; } = default!;
+        public ConnectionStore         Connections
+        {
+            get
+            {
+                return connections;
+            }
+            protected set
+            {
+                connections = value;
+                // How a connection that is up is reached is read-only in it.
+                if (value is not null)
+                    value.IsConnectedNow = IsConnectedNow;
+            }
+        }
+
+        private ConnectionStore connections = default!;
+
+        /// <summary>
+        /// Whether the given connection is up now.
+        /// </summary>
+        /// <param name="ConnectionId">The connection, by its identification.</param>
+        public Boolean IsConnectedNow(String ConnectionId)
+        {
+            lock (connectionStates)
+                return connectionStates.TryGetValue(ConnectionId, out var state) &&
+                       state.Status == ConnectionStatus.Connected;
+        }
 
         /// <summary>
         /// The key this node signs in with when it connects to an ssh://

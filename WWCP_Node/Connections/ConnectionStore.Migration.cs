@@ -56,6 +56,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// </summary>
         private readonly HashSet<String> keptUpOnDemand = [];
 
+        /// <summary>
+        /// Whether a connection is up now, as the node that keeps it says: how a
+        /// connection that is up is reached is read-only ("CSMS Migration with
+        /// EVQI Transport Extensions", section 3.5). Nothing is up where nobody
+        /// says so.
+        /// </summary>
+        public Func<String, Boolean>? IsConnectedNow { get; set; }
+
+        /// <summary>
+        /// Why a change of how the given connection is reached is refused: it is
+        /// up. Null where it may be changed.
+        /// </summary>
+        private String? WhyReadOnly(ConnectionEntry Connection)
+
+            => !Connection.Inbound && IsConnectedNow?.Invoke(Connection.Id) == true
+                   ? $"'{Connection.Description.FirstText()}' is connected now, and how a connection that is up is reached is read-only: " +
+                      "a change would close it and open another. Write a new connection with what is to change, test it, and migrate to it - " +
+                      "or hang this one up first (switch off that it connects by itself, or close it), and change it then."
+                   : null;
+
         #endregion
 
 

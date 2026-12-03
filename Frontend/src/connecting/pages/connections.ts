@@ -1112,6 +1112,15 @@ export const connectionsPage: Page = {
 
                         <summary>Change it</summary>
 
+                        ${entry.inbound !== true && states[entry.id]?.status === 'connected' ? html`
+                            <div class="notice small" data-read-only="${entry.id}">
+                                Connected now: how it is reached - address, credentials, certificate, keys,
+                                version, encoding - is read-only while it is up, as a change would close it and
+                                open another. Its description may be changed, and switching off that it connects
+                                by itself hangs it up; after that it may be changed. To change it without a gap,
+                                write a new connection, test it, and migrate to it.
+                            </div>` : nothing}
+
                         <form class="form-stack" data-id="${entry.id}" data-edit="${entry.id}"
                               @submit=${(event: SubmitEvent) => { event.preventDefault(); void save(entry.id, event.currentTarget as HTMLFormElement); }}>
 
