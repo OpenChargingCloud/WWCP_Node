@@ -63,6 +63,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #region Data
 
+        // The lists are locked in one order: otherServers first, then
+        // messageServers or streamServers - InboundServers, ServersOfTheNode
+        // and AddInboundServer hold otherServers while they take the other
+        // two. Under the lock of messageServers or streamServers nothing else
+        // is locked and no server is asked anything: a server asked whether it
+        // serves a connection looks at all the servers of the node
+        // (InboundServer.Serves, HasAnotherServerOf), which takes otherServers.
         private readonly List<MessageServer>  messageServers  = [];
         private readonly List<StreamServer>   streamServers   = [];
         private readonly List<InboundServer>  otherServers    = [];
@@ -436,22 +443,27 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <summary>
         /// The message server of the protocol of the given connection, or none.
         /// </summary>
+        /// <remarks>
+        /// Asked of a copy of the list, outside its lock: Serves takes the lock
+        /// of the other servers, which a node stopping holds while it waits for
+        /// this one - a connection made while the node stopped hung both (found
+        /// in HostedStreamServerTests.StopAndRemove).
+        /// </remarks>
         /// <param name="Connection">A connection of this node.</param>
         public MessageServer? MessageServerOf(ConnectionEntry Connection)
-        {
-            lock (messageServers)
-                return messageServers.FirstOrDefault(server => server.Serves(Connection));
-        }
+
+            => MessageServers.FirstOrDefault(server => server.Serves(Connection));
 
         /// <summary>
         /// The stream server of the protocol of the given connection, or none.
         /// </summary>
+        /// <remarks>
+        /// Asked of a copy of the list, outside its lock - see <see cref="MessageServerOf"/>.
+        /// </remarks>
         /// <param name="Connection">A connection of this node.</param>
         public StreamServer? StreamServerOf(ConnectionEntry Connection)
-        {
-            lock (streamServers)
-                return streamServers.FirstOrDefault(server => server.Serves(Connection));
-        }
+
+            => StreamServers.FirstOrDefault(server => server.Serves(Connection));
 
         #endregion
 

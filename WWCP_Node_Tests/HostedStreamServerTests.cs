@@ -405,6 +405,44 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region TheStreamServerOfAConnection_IsFound_WhileTheServersOfTheNodeAreLookedAt()
+
+        /// <summary>
+        /// The stream server of a connection is looked for - each server asked
+        /// whether the node has another of its protocol - while the servers of
+        /// the node are looked at, as a node stopping does, and neither waits
+        /// for the other: the first held the lock of the stream servers while
+        /// it asked, the second the lock of the other servers while it took
+        /// that of the stream servers, and a connection made while the node
+        /// stopped hung both (found in StopAndRemove).
+        /// </summary>
+        [Test]
+        public async Task TheStreamServerOfAConnection_IsFound_WhileTheServersOfTheNodeAreLookedAt()
+        {
+
+            node = new TestNode(directory, null);
+
+            var testNode  = node;
+            var rest      = AVEN(testNode, "ven01", RandomExtensions.RandomString(32), OpenADRBinding.REST);
+            var until     = DateTime.UtcNow + TimeSpan.FromSeconds(2);
+
+            var finding   = Task.Factory.StartNew(() => {
+                                while (DateTime.UtcNow < until)
+                                    Assert.That(testNode.StreamServerOf(rest), Is.SameAs(testNode.REST));
+                            }, TaskCreationOptions.LongRunning);
+
+            var looking   = Task.Factory.StartNew(() => {
+                                while (DateTime.UtcNow < until)
+                                    Assert.That(testNode.HasAnotherServerOf(testNode.Messages), Is.True);
+                            }, TaskCreationOptions.LongRunning);
+
+            Assert.That(async () => await Task.WhenAll(finding, looking).WaitAsync(TimeSpan.FromSeconds(30)),
+                        Throws.Nothing);
+
+        }
+
+        #endregion
+
         #region EachBinding_IsHandedItsWebSockets_OnTheOnePort()
 
         /// <summary>
