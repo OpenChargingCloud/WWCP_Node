@@ -439,8 +439,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                     await client.Stream.ReadExactlyAsync(echoed).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 
                     Assert.Multiple(() => {
-                        Assert.That(echoed,              Is.EqualTo(sent),                 "The reader is not let go of yet, and is not served.");
-                        Assert.That(node.Echo.LoginsIn,  Is.EqualTo(new[] { "reader07" }), "The reader is still served, and not one of the logins in.");
+                        Assert.That(echoed,                 Is.EqualTo(sent),                 "The reader is not let go of yet, and is not served.");
+                        Assert.That(node.Echo.LoginsIn,     Is.EqualTo(new[] { "reader07" }), "The reader is still served, and not one of the logins in.");
+                        Assert.That(node.Echo.ConnectedIn,  Is.EqualTo(new[] { "reader07" }), "The reader is still served, and not said to be connected.");
                     });
 
                 }
@@ -449,8 +450,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                     node.ChangesFollowed.Set();
                 }
 
-                Assert.That(await Until(() => node.Echo.LoginsIn.Count == 0),
-                            Is.True, "The change is followed, and the reader is still one of the logins in.");
+                Assert.That(await Until(() => node.Echo.LoginsIn.Count == 0 && node.Echo.ConnectedIn.Count == 0),
+                            Is.True, "The change is followed, and the reader is still one of the logins in, or said to be connected.");
 
                 var read = await client.Stream.ReadAsync(new Byte[16]).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
 

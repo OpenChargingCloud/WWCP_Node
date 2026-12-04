@@ -240,6 +240,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                         Order   (StringComparer.Ordinal)];
 
         /// <inheritdoc/>
+        protected override IEnumerable<String> InNow
+            => LoginsIn;
+
+        /// <inheritdoc/>
         protected override IReadOnlyList<WebSocketServer> WebSocketServers
             => [ Server ];
 

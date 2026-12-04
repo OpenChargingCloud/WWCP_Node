@@ -319,7 +319,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
         /// <summary>
         /// The names of those connected over the protocol right now, over a
-        /// WebSocket or over SSH, in order.
+        /// WebSocket or over SSH, in order: said to be connected, or still in
+        /// (<see cref="InNow"/>) - as one whose connection is taken away is,
+        /// until it is let go of after the store's lock.
         /// </summary>
         public IReadOnlyList<String> ConnectedIn
         {
@@ -335,11 +337,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                                                 states.TryGetValue(entry.Id, out var state) &&
                                                 state.Status == ConnectionStatus.Connected).
                                Select (entry => entry.InboundName!).
+                               Concat (InNow).
                                Distinct(StringComparer.Ordinal).
                                Order  (StringComparer.Ordinal)];
 
             }
         }
+
+        /// <summary>
+        /// The names of those in over the protocol now, as the server itself
+        /// serves them: until they are let go of, also once their connection
+        /// is no longer written down.
+        /// </summary>
+        protected abstract IEnumerable<String> InNow { get; }
 
         /// <summary>
         /// The WebSocket servers of the port: the one that listens first, and

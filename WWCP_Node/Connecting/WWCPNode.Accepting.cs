@@ -98,10 +98,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <summary>
         /// What an inbound connection is in over now: the server, and the
         /// connection - the one that tells its close from the close of one it
-        /// replaced.
+        /// replaced -, and what it came in as: its use and the name it came
+        /// under, also once its entry is taken away and it waits to be let go
+        /// of.
         /// </summary>
         private readonly record struct InboundIn(IWWCPServer         Server,
-                                                 IMessageConnection  Connection);
+                                                 IMessageConnection  Connection,
+                                                 ConnectionUse       Use,
+                                                 String?             Name);
 
         /// <summary>
         /// What each inbound connection is in over now, by the id of its entry.
@@ -671,6 +675,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
             => inboundConnections.ContainsKey(Connection.Id);
 
         /// <summary>
+        /// The names those of the given use came in under who are in now -
+        /// until they are let go of, also once their entry is taken away.
+        /// </summary>
+        /// <param name="Use">The use of a message server.</param>
+        internal IEnumerable<String> InboundNamesIn(ConnectionUse Use)
+
+            => inboundConnections.Values.
+                   Where (inbound => inbound.Use == Use && inbound.Name is not null).
+                   Select(inbound => inbound.Name!);
+
+        /// <summary>
         /// Say of an inbound connection that nothing is in over it: waited
         /// for, or why nothing can come.
         /// </summary>
@@ -736,7 +751,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             var node = ConnectingNodeOf(Connection);
 
-            inboundConnections[Connection.Id] = new InboundIn(Server, MessageConnection);
+            inboundConnections[Connection.Id] = new InboundIn(Server, MessageConnection, Connection.Use, Connection.InboundName);
 
             // Accepted, and the line up of this node all the same: what comes
             // over it in the plain frame of OCPP is for this node, as over a

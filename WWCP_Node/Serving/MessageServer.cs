@@ -158,6 +158,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
             }
         }
 
+        /// <inheritdoc/>
+        protected override IEnumerable<String> InNow
+            => node.InboundNamesIn(Protocol.Use);
+
         #endregion
 
         #region Constructor(s)

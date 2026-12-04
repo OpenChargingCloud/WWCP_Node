@@ -104,6 +104,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             public MessageServer       OCPIServer    { get; }
 
+            /// <summary>
+            /// Holds back what follows a change of the connections - the let-go
+            /// of who is in among it - while it is reset; set, nothing waits.
+            /// </summary>
+            public ManualResetEventSlim  ChangesFollowed { get; } = new (true);
+
             public TestNode(String                       Directory,
                             MessageServerConfiguration?  Configuration,
                             Boolean                      ConnectionsFirst = true)
@@ -119,6 +125,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             {
 
                 if (ConnectionsFirst)
+                {
+
                     UseConnections(new ConnectionRules {
                                        Types                  = [ ConnectionType.CPO, ConnectionType.EMSP ],
                                        OCPP1_6                = false,
@@ -126,6 +134,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                    },
                                    "hub@tests",
                                    "ocpi");
+
+                    // Told before the node follows the inbound connections:
+                    // holding this holds back their let-go as well.
+                    Connections.OnConnectionsChanged += () => ChangesFollowed.Wait(TimeSpan.FromSeconds(10));
+
+                }
 
                 OCPIServer = AddMessageServer(
                                  new MessageServerProtocol(
@@ -495,6 +509,64 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                     Assert.That(json["state"]?["running"]?.Value<Boolean>(),   Is.True);
                     Assert.That(json["connected"]?.ToObject<String[]>(),       Is.EqualTo(new[] { "partner01" }));
                 });
+
+            }
+            finally
+            {
+                await client.Close();
+            }
+
+        }
+
+        #endregion
+
+        #region APartner_WhoseConnectionIsTakenAway_IsConnectedUntilItIsLetGoOf()
+
+        /// <summary>
+        /// A partner whose connection is taken away is let go of once the
+        /// change is followed, after the store's lock: until then it is still
+        /// in, and still said to be connected. Then it is neither.
+        /// </summary>
+        [Test]
+        public async Task APartner_WhoseConnectionIsTakenAway_IsConnectedUntilItIsLetGoOf()
+        {
+
+            var node     = await StartANodeThatLetsPartnersIn();
+            var password = RandomExtensions.RandomString(32);
+            var inbound  = APartnerThatConnects(node, "partner09", password);
+
+            var (client, response) = await ConnectAs(node, "partner09", password, SubprotocolOf("2.2.1"));
+
+            try
+            {
+
+                Assert.That(response.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
+
+                Assert.That(await Until(() => node.OCPIServer.ConnectedIn.Contains("partner09")),
+                            Is.True, "The partner got in, and is not said to be connected.");
+
+                node.ChangesFollowed.Reset();
+
+                try
+                {
+
+                    Assert.That(node.Connections.TryRemoveConnection(inbound, out var error), Is.True, error);
+
+                    Assert.Multiple(() => {
+                        Assert.That(node.OCPIServer.ConnectedIn,                                Is.EqualTo(new[] { "partner09" }),
+                                    "The partner is not let go of yet, and not said to be connected.");
+                        Assert.That(NodeHTTPAPI.MessageServerJSON(node.OCPIServer)["connected"]?.ToObject<String[]>(),
+                                                                                                Is.EqualTo(new[] { "partner09" }));
+                    });
+
+                }
+                finally
+                {
+                    node.ChangesFollowed.Set();
+                }
+
+                Assert.That(await Until(() => node.OCPIServer.ConnectedIn.Count == 0),
+                            Is.True, "The change is followed, and the partner is still said to be connected.");
 
             }
             finally
