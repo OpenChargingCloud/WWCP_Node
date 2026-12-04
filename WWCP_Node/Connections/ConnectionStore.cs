@@ -3623,7 +3623,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             if (!peers.Values.Any(peer => peer.Role == PeerRole.Primary && UseOfUnlocked(peer) == ConnectionUse.OCPP) &&
                 OldestConnected() is PeerEntry next)
             {
-                notes.Add($"Switchover: peer {next.Id} '{next.Description.FirstText()}' is the primary now, as the oldest peer connected to by itself; it was a {next.Role}.");
+                notes.Add($"Switchover: peer {next.Id} '{next.Description.FirstText()}' is the primary now, as the oldest peer connected to by itself; it was {next.Role.WithArticle()}.");
                 next.Role = PeerRole.Primary;
             }
 
@@ -3850,7 +3850,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
                 if (newRole != PeerRole.Service && !IsConnectedTo(peer))
                 {
-                    Error = $"None of the endpoints of '{peer.Description.FirstText()}' connects by itself, and a {newRole} is connected to always. Switch that on for one of them first.";
+                    Error = $"None of the endpoints of '{peer.Description.FirstText()}' connects by itself, and {newRole.WithArticle()} is connected to always. Switch that on for one of them first.";
                     return false;
                 }
 
@@ -3888,7 +3888,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 }
 
                 else if (newRole != peer.Role)
-                    notes.Add($"Peer {peer.Id} '{peer.Description.FirstText()}' is a {newRole} now; it was a {peer.Role}.");
+                    notes.Add($"Peer {peer.Id} '{peer.Description.FirstText()}' is {newRole.WithArticle()} now; it was {peer.Role.WithArticle()}.");
 
                 if (description is not null)  peer.Description  = description;
                 if (Kind        is not null)  peer.Kind         = kind;

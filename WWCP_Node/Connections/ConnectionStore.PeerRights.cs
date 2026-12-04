@@ -236,7 +236,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 peerPresetsWritten.Contains($"{use}/{preset}") &&
                 !peerProfiles.ContainsKey((use, preset)))
             {
-                return $"The preset '{preset}' of {use}, which a {Role} without rights of its own has, was removed. Give '{Peer.Description.FirstText()}' rights of its own, or the name of a rights profile.";
+                return $"The preset '{preset}' of {use}, which {Role.WithArticle()} without rights of its own has, was removed. Give '{Peer.Description.FirstText()}' rights of its own, or the name of a rights profile.";
             }
 
             if (CheckPeerRights is null)
