@@ -229,12 +229,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         public StreamWebSocketServer  Server      { get; }
 
         /// <summary>
-        /// The logins in now, over a WebSocket or over SSH.
+        /// The logins in now, over a WebSocket or over SSH: who is served, until
+        /// it is let go of - also while its connection, taken away, waits for
+        /// that, as the change is followed only after the store's lock.
         /// </summary>
         public IReadOnlyList<String>  LoginsIn
-            => [.. node.Connections.Connections.
-                        Where   (entry => entry.Inbound && in_.ContainsKey(entry.Id) && entry.InboundName is not null).
-                        Select  (entry => entry.InboundName!).
+            => [.. served.Values.
+                        Select  (inNow => inNow.Login.ToString()).
                         Distinct(StringComparer.Ordinal).
                         Order   (StringComparer.Ordinal)];
 

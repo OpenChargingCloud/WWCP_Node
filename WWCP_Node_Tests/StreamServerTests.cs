@@ -59,6 +59,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             public Int32         Served;
 
+            /// <summary>
+            /// Holds back what follows a change of the connections - the let-go
+            /// of the server among it - while it is reset; set, nothing waits.
+            /// </summary>
+            public ManualResetEventSlim  ChangesFollowed { get; } = new (true);
+
             public TestNode(String                       Directory,
                             MessageServerConfiguration?  Configuration,
                             Boolean                      ConnectionsFirst = true)
@@ -74,6 +80,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             {
 
                 if (ConnectionsFirst)
+                {
+
                     UseConnections(new ConnectionRules {
                                        Types                  = [ ConnectionType.MeterReader ],
                                        Outbound               = false,
@@ -82,6 +90,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                    },
                                    "meter@tests",
                                    "echo");
+
+                    // Told before the stream server below is: holding this
+                    // holds back its let-go as well.
+                    Connections.OnConnectionsChanged += () => ChangesFollowed.Wait(TimeSpan.FromSeconds(10));
+
+                }
 
                 Echo = AddStreamServer(
                            new StreamServerProtocol(
@@ -379,6 +393,70 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                         Is.True, "The reader left, and is not waited for again.");
 
             Assert.That(node.Echo.LoginsIn, Is.Empty);
+
+        }
+
+        #endregion
+
+        #region AReader_WhoseConnectionIsTakenAway_IsInUntilItIsLetGoOf()
+
+        /// <summary>
+        /// A reader whose connection is taken away is let go of once the change
+        /// is followed, after the store's lock: until then it is still served,
+        /// and still one of the logins in. Then it is neither.
+        /// </summary>
+        [Test]
+        public async Task AReader_WhoseConnectionIsTakenAway_IsInUntilItIsLetGoOf()
+        {
+
+            var node     = await StartANodeThatLetsReadersIn();
+            var password = RandomExtensions.RandomString(32);
+            var inbound  = AReader(node, "reader07", password);
+
+            var (client, response) = await ConnectAs(node, "reader07", password);
+
+            await using (client)
+            {
+
+                Assert.That(response.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
+
+                Assert.That(await Until(() => node.Echo.LoginsIn.Contains("reader07")),
+                            Is.True, "The reader got in, and is not one of the logins in.");
+
+                node.ChangesFollowed.Reset();
+
+                try
+                {
+
+                    Assert.That(node.Connections.TryRemoveConnection(inbound, out var error), Is.True, error);
+
+                    var sent = "Still there?"u8.ToArray();
+
+                    await client.Stream.WriteAsync(sent);
+                    await client.Stream.FlushAsync();
+
+                    var echoed = new Byte[sent.Length];
+                    await client.Stream.ReadExactlyAsync(echoed).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+                    Assert.Multiple(() => {
+                        Assert.That(echoed,              Is.EqualTo(sent),                 "The reader is not let go of yet, and is not served.");
+                        Assert.That(node.Echo.LoginsIn,  Is.EqualTo(new[] { "reader07" }), "The reader is still served, and not one of the logins in.");
+                    });
+
+                }
+                finally
+                {
+                    node.ChangesFollowed.Set();
+                }
+
+                Assert.That(await Until(() => node.Echo.LoginsIn.Count == 0),
+                            Is.True, "The change is followed, and the reader is still one of the logins in.");
+
+                var read = await client.Stream.ReadAsync(new Byte[16]).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+                Assert.That(read, Is.Zero, "The reader is no longer one of the logins in, and still served.");
+
+            }
 
         }
 
