@@ -143,7 +143,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
         #endregion
 
-        #region Started(this Node, Verbose, AdviceOfTheKind = null, Error = null, SwitchOf = null)
+        #region Started(this Node, Verbose, AdviceOfTheKind = null, Error = null, SwitchOf = null, Systemd = null)
 
         /// <summary>
         /// Start the node: null once it has started, or what Main returns when
@@ -168,17 +168,29 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// password, and the next start found "1 user(s)" and nobody who could
         /// sign in (found by the EMSP, the gateway and the CSMS).
         /// </para>
+        /// <para>
+        /// Started by systemd, whose journal takes every line for an entry of
+        /// its own and every entry without a priority for an informational
+        /// one, it is said the journal's way: each line whole, with the
+        /// priority of an error - and of a notice for the first start's box -,
+        /// on stdout with the rest of the console log. Broken at 80 columns
+        /// and with no priority, why a service did not start was five entries
+        /// of information, which 'journalctl -p warning' left out (found
+        /// running the NTS server under systemd).
+        /// </para>
         /// </remarks>
         /// <param name="Node">The node to start.</param>
         /// <param name="Verbose">Whether --verbose was given: then the whole exception as well.</param>
         /// <param name="AdviceOfTheKind">What to do about a port of the kind's own that is in use - the charging station server's, say, set in the configuration file; null for the web interface's.</param>
-        /// <param name="Error">Where to say it; the console's error stream by default.</param>
+        /// <param name="Error">Where to say it; the console's error stream by default, its output stream into the journal.</param>
         /// <param name="SwitchOf">The switch that sets a port, where it is not --port: "--http-port" for the energy meter's web interface; null where no switch sets it.</param>
+        /// <param name="Systemd">What systemd told this process; <see cref="SystemdEnvironment.Current"/> by default.</param>
         public static async Task<Int32?> Started(this WWCPNode                               Node,
                                                  Boolean                                     Verbose,
                                                  Func<PortUnavailableException, String?>?   AdviceOfTheKind  = null,
                                                  TextWriter?                                 Error            = null,
-                                                 Func<PortUnavailableException, String?>?   SwitchOf         = null)
+                                                 Func<PortUnavailableException, String?>?   SwitchOf         = null,
+                                                 SystemdEnvironment?                         Systemd          = null)
         {
 
             try
@@ -189,24 +201,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             catch (PortUnavailableException problem)
             {
 
-                Error ??= Console.Error;
+                Systemd ??= SystemdEnvironment.Current;
+                Error   ??= Systemd.LogsToJournal ? Console.Out : Console.Error;
 
-                Say(Error, $"The {Node.Kind.Name} could not start: {problem.Message}.");
+                Say(Error, $"The {Node.Kind.Name} could not start: {problem.Message}.", Systemd.LogsToJournal);
 
                 foreach (var line in AdviceOn(Node.Kind, problem, AdviceOfTheKind, OperatingSystem.IsWindows(), Environment.ProcessPath, SwitchOf))
-                    Say(Error, line);
+                    Say(Error, line, Systemd.LogsToJournal);
 
-                return CouldNotStart(Node, problem, Verbose, Error);
+                return CouldNotStart(Node, problem, Verbose, Error, Systemd);
 
             }
             catch (Exception problem)
             {
 
-                Error ??= Console.Error;
+                Systemd ??= SystemdEnvironment.Current;
+                Error   ??= Systemd.LogsToJournal ? Console.Out : Console.Error;
 
-                Say(Error, $"The {Node.Kind.Name} could not start: {problem.Message}");
+                Say(Error, $"The {Node.Kind.Name} could not start: {problem.Message}", Systemd.LogsToJournal);
 
-                return CouldNotStart(Node, problem, Verbose, Error);
+                return CouldNotStart(Node, problem, Verbose, Error, Systemd);
 
             }
 
@@ -245,25 +259,81 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
         }
 
+
+        /// <summary>
+        /// A line of what a start that failed says: into the journal whole and
+        /// as an error, see <see cref="Started"/>; anywhere else as
+        /// <see cref="Say(TextWriter, String)"/> says it.
+        /// </summary>
+        /// <param name="Error">Where it is said.</param>
+        /// <param name="Line">What is said.</param>
+        /// <param name="Journal">Whether it goes into systemd's journal.</param>
+        public static void Say(TextWriter  Error,
+                               String      Line,
+                               Boolean     Journal)
+        {
+
+            if (Journal)
+                ToJournal(Error, Line, JournalError);
+
+            else
+                Say(Error, Line);
+
+        }
+
         #endregion
 
-        #region (private static) CouldNotStart(Node, Problem, Verbose, Error)
+        #region (private static) ToJournal(Error, Text, Priority)
+
+        /// <summary>The priority of an error in the journal (LOG_ERR).</summary>
+        private const String JournalError   = "<3>";
+
+        /// <summary>The priority of a notice in the journal (LOG_NOTICE).</summary>
+        private const String JournalNotice  = "<5>";
+
+        /// <summary>
+        /// Every line of a text with a priority of its own, which the journal
+        /// takes for an entry each.
+        /// </summary>
+        private static void ToJournal(TextWriter  Error,
+                                      String      Text,
+                                      String      Priority)
+        {
+            foreach (var line in Text.ReplaceLineEndings("\n").Split('\n'))
+                Error.WriteLine(Priority + line);
+        }
+
+        #endregion
+
+        #region (private static) CouldNotStart(Node, Problem, Verbose, Error, Systemd)
 
         /// <summary>
         /// The rest of what a start that failed says: the whole exception where
-        /// --verbose asked for it, and the password of a first start's account.
+        /// --verbose asked for it, and the password of a first start's account -
+        /// into the journal, where to read it.
         /// </summary>
-        private static Int32 CouldNotStart(WWCPNode    Node,
-                                           Exception   Problem,
-                                           Boolean     Verbose,
-                                           TextWriter  Error)
+        private static Int32 CouldNotStart(WWCPNode            Node,
+                                           Exception           Problem,
+                                           Boolean             Verbose,
+                                           TextWriter          Error,
+                                           SystemdEnvironment  Systemd)
         {
 
             if (Verbose)
-                Error.WriteLine(Problem);
+            {
+                if (Systemd.LogsToJournal)
+                    ToJournal(Error, Problem.ToString(), JournalError);
+                else
+                    Error.WriteLine(Problem);
+            }
 
-            foreach (var line in Node.FirstStartBox())
-                Error.WriteLine(line);
+            foreach (var line in Node.FirstStartBox(Systemd))
+            {
+                if (Systemd.LogsToJournal)
+                    ToJournal(Error, line, JournalNotice);
+                else
+                    Error.WriteLine(line);
+            }
 
             return 1;
 

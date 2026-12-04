@@ -32,6 +32,7 @@ using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.CommandLine;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
+using cloud.charging.open.protocols.WWCP.Node.Systemd;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
 #endregion
@@ -678,6 +679,56 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                                      "Stop it, or give this one another port with --port <number>."));
                     Assert.That(said.ToString().Split(Environment.NewLine).Where(line => line.Length > NodeUsage.Width), Is.Empty,
                                 "lines wider than a terminal of 80 columns");
+                });
+
+            }
+            finally
+            {
+                squatter.Stop();
+            }
+
+        }
+
+        #endregion
+
+        #region ANodeStartedBySystemd_SaysWhyItDidNotStart_AsErrorsOfTheJournal()
+
+        /// <summary>
+        /// Started by systemd, why a node did not start goes into the journal
+        /// as errors, each line whole: broken at 80 columns and with no
+        /// priority, it was five entries of information, which 'journalctl -p
+        /// warning' left out (found running the NTS server under systemd).
+        /// </summary>
+        [Test]
+        public async Task ANodeStartedBySystemd_SaysWhyItDidNotStart_AsErrorsOfTheJournal()
+        {
+
+            var squatter = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            squatter.Start();
+
+            try
+            {
+
+                var port     = IPPort.Parse(((IPEndPoint) squatter.LocalEndpoint).Port);
+                var said     = new StringWriter();
+                var systemd  = new SystemdEnvironment(name => name is "INVOCATION_ID" or "JOURNAL_STREAM" ? "1" : null, OnLinux: true, ProcessId: 1);
+
+                await using var node = Node(port);
+
+                var exit   = await node.Started(Verbose: false, Error: said, Systemd: systemd);
+                var lines  = said.ToString().ReplaceLineEndings("\n").TrimEnd('\n').Split('\n');
+
+                var errors   = lines.TakeWhile(line => line.StartsWith("<3>")).ToArray();
+                var notices  = lines.Skip(errors.Length).ToArray();
+
+                Assert.Multiple(() => {
+                    Assert.That(exit,      Is.EqualTo(1));
+                    Assert.That(errors,    Has.Length.EqualTo(2),  "the reason and the advice, each in one entry");
+                    Assert.That(errors[0], Does.StartWith($"<3>The WWCP node could not start: The web interface could not be given port {port}"));
+                    Assert.That(errors[1], Is.EqualTo("<3>Another copy of this WWCP node already running is the usual answer. " +
+                                                      "Stop it, or give this one another port with --port <number>."));
+                    Assert.That(notices,   Is.Not.Empty.And.All.StartWith("<5>"),  "the box of the first start, as notices");
+                    Assert.That(notices,   Has.Some.Contains("Its password is not in the journal."));
                 });
 
             }
