@@ -86,6 +86,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
     }
 
+    public static class PeerRoleExtensions
+    {
+
+        /// <summary>
+        /// The role with the article it takes: "an Observer", "an EnergyManager",
+        /// "a Successor".
+        /// </summary>
+        public static String WithArticle(this PeerRole Role)
+        {
+            var name = Role.ToString();
+            return $"{("AEIOU".Contains(name[0]) ? "an" : "a")} {name}";
+        }
+
+    }
+
 
     /// <summary>
     /// What a secondary may ask of this node, and what it is sent (section

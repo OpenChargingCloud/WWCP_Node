@@ -243,7 +243,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                 => List is JArray { Count: > 0 } array ? String.Join(", ", array.Values<String>()) : "nothing";
 
             var lines = new List<String> {
-                            $"Peer '{Peer.Id}', a {Peer.Role}: {(Peer.Role == PeerRole.Primary ? "the primary, with every right" : Peer.Rights?.ToString() ?? "the preset of its role")}.",
+                            $"Peer '{Peer.Id}', {Peer.Role.WithArticle()}: {(Peer.Role == PeerRole.Primary ? "the primary, with every right" : Peer.Rights?.ToString() ?? "the preset of its role")}.",
                             $"    held to:       {effective.Value<String>("profile")}",
                             $"    may ask:       {Said(effective["inbound"])}",
                             $"    is sent:       {Said(effective["outbound"])}"

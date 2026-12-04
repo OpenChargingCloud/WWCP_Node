@@ -442,6 +442,24 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ARole_IsNamedWithTheArticleItTakes()
+
+        /// <summary>
+        /// "an" before a role that begins with a vowel - "a Observer" stood on
+        /// the Peers tab and in the refusals of the rights -, "a" before the
+        /// others.
+        /// </summary>
+        [Test]
+        public void ARole_IsNamedWithTheArticleItTakes()
+        {
+
+            Assert.That(Enum.GetValues<PeerRole>().Select(role => role.WithArticle()),
+                        Is.EqualTo(new[] { "a Primary", "a Successor", "an Observer", "an EnergyManager", "a Service", "a Custom" }));
+
+        }
+
+        #endregion
+
         #region APrimaryOnlyAction_IsRefusedForASecondary_WhenSaved()
 
         /// <summary>
@@ -462,6 +480,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 Assert.That(Update(peer, null, Own([ "Reset" ],     [ ]), out var error),                   Is.False);
                 Assert.That(error,                                                                          Does.Contain("Reset is the primary's alone"));
+                Assert.That(error,                                                                          Does.Contain("'A secondary', an Observer, may ask"));
 
                 Assert.That(Update(peer, null, Own([ "reset:run" ], [ ]), out error),                       Is.False);
                 Assert.That(error,                                                                          Does.Contain("'reset:run'"));

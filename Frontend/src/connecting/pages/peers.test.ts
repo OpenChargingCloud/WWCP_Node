@@ -3,8 +3,9 @@
  * a stand-in node (section 3.6 of Node-Connections-Concept.md): each peer with
  * its role, its rights as written and what it may do, the primary without a
  * chooser; the rights given by a profile's name, as lists of its own and back
- * to the preset; a refusal said with why, what was typed kept; and the rights
- * profiles of peers made and removed.
+ * to the preset; a refusal said with why, what was typed kept; the rights
+ * profiles of peers made and removed; "an" before a role of a vowel, and a long
+ * entry that may break after its colon.
  *
  * Run with `npm test`.
  */
@@ -26,7 +27,8 @@ let changed: PeerToSave | undefined;
 
 const presets: PeerRightsProfile[] = [
     { id: 'peer.observer',   name: 'Observer',   protocol: 'OCPP', inbound: [],                       outbound: [ 'state:read' ] },
-    { id: 'peer.successor',  name: 'Successor',  protocol: 'OCPP', inbound: [ '*:read' ],             outbound: [ '*:read' ] },
+    { id: 'peer.successor',  name: 'Successor',  protocol: 'OCPP', inbound: [ '*:read', 'SetChargingProfile:ChargingStationExternalConstraints' ],
+                                                                    outbound: [ '*:read' ] },
     { id: 'readOnly',        name: 'Read only',  protocol: 'OCPP', inbound: [ '*:read' ],             outbound: [ '*:read' ] }
 ];
 
@@ -69,7 +71,7 @@ function aNode(): StationConnections {
         peers:                  []
     };
     held = node;
-    node.peers = [ aPeer('csms', 'Primary'), aPeer('watcher', 'Observer') ].map(effective);
+    node.peers = [ aPeer('csms', 'Primary'), aPeer('watcher', 'Observer'), aPeer('heir', 'Successor') ].map(effective);
     return node;
 }
 
@@ -80,7 +82,7 @@ function node({ method, path, body }: Asked): unknown {
         changed = asked;
         // WWCPNode.CheckPeerRights
         if (typeof asked.rights === 'object' && asked.rights !== null && asked.rights.inbound.includes('Reset'))
-            return refused(400, "Reset is the primary's alone, and the rights profile 'own' names it for what peer watcher 'peer watcher', a Observer, may ask.");
+            return refused(400, "Reset is the primary's alone, and the rights profile 'own' names it for what peer watcher 'peer watcher', an Observer, may ask.");
         held = { ...held, peers: held.peers!.map(peer => peer.id === asked.id
                                                             ? effective({ ...peer, rights: asked.rights === null ? undefined : asked.rights })
                                                             : peer) };
@@ -122,6 +124,9 @@ const rowOf     = (root: HTMLElement, id: string) => root.querySelector<HTMLElem
 const rightsOf  = (root: HTMLElement, id: string) => root.querySelector(`[data-rights="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
 const asksOf    = (root: HTMLElement, id: string) => root.querySelector(`[data-asks="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
 const rightsButtonOf = (root: HTMLElement, id: string) => rowOf(root, id)?.querySelector<HTMLButtonElement>('button.peer-rights');
+
+/** What an element holds, as markup to compare: no comments of lit. */
+const markupOf  = (element: Element) => element.innerHTML.replace(/<!--[\s\S]*?-->/g, '');
 
 function pick(root: HTMLElement, value: string): void {
     const select = root.querySelector<HTMLSelectElement>('#peer-rights-form select[name="rights"]')!;
@@ -221,6 +226,41 @@ describe('the Peers tab of the Connections page', () => {
 
         root.querySelector<HTMLButtonElement>('#peer-rights-profiles tr[data-profile="OCPP/partners.read"] button.peer-profile-remove')!.click();
         await until(() => root.querySelector('#peer-rights-profiles tr[data-profile="OCPP/partners.read"]') === null, 'the profile was not removed');
+
+    });
+
+    it('says "an" before a role that begins with a vowel, and "a" before the others', async () => {
+
+        const root = await opened();
+
+        rightsButtonOf(root, 'watcher')!.click();
+        await until(() => root.querySelector('#peer-rights-form') !== null, 'the chooser did not open');
+        assert.equal(root.querySelector('#peer-rights-form h3')!.textContent!.replace(/\s+/g, ' ').trim(),
+                     "What 'peer watcher', an Observer, may do");
+
+        rightsButtonOf(root, 'heir')!.click();
+        await until(() => root.querySelector('#peer-rights-form[data-peer="heir"]') !== null, 'the chooser of the successor did not open');
+        assert.equal(root.querySelector('#peer-rights-form h3')!.textContent!.replace(/\s+/g, ' ').trim(),
+                     "What 'peer heir', a Successor, may do");
+
+    });
+
+    it('lets an entry break after its colon, so that a long one does not widen its table past the card', async () => {
+
+        // SetChargingProfile:ChargingStationExternalConstraints of the energy
+        // manager's preset made the profiles table 1015 pixels wide in a card
+        // of 937 at 1280: its buttons were reached only by scrolling sideways.
+        const root  = await opened();
+        const long  = 'SetChargingProfile:ChargingStationExternalConstraints';
+
+        for (const where of [ '#peer-rights-profiles tr[data-profile="OCPP/peer.successor"]', '#peers [data-asks="heir"]' ]) {
+            const code = [ ...root.querySelectorAll(`${where} code`) ].find(one => one.textContent === long);
+            assert.ok(code, `${where}: the entry is not shown whole`);
+            assert.equal(markupOf(code!), 'SetChargingProfile:<wbr>ChargingStationExternalConstraints', `${where}: it may not break after its colon`);
+        }
+
+        const plain = [ ...root.querySelectorAll('#peers [data-asks="heir"] code') ].find(one => one.textContent === '*:read');
+        assert.equal(markupOf(plain!), '*:<wbr>read');
 
     });
 

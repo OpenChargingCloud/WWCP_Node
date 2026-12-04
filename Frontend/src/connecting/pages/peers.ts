@@ -170,8 +170,20 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
 
         return entries.length === 0
                    ? html`<span class="badge warn">nothing</span>`
-                   : html`${entries.map(entry => html`<code>${entry}</code> `)}`;
+                   : html`${entries.map(entry => html`<code>${entryOf(entry)}</code> `)}`;
 
+    }
+
+
+    /**
+     * An entry that may break after its colon, and nowhere else: code in a
+     * table keeps to one piece, and "SetChargingProfile:ChargingStationExternalConstraints"
+     * of the energy manager's preset made the profiles table 1015 pixels wide
+     * in a card of 937 at 1280, its buttons reached only by scrolling sideways.
+     */
+    function entryOf(entry: string): TemplateResult | string {
+        const colon = entry.indexOf(':');
+        return colon < 0 ? entry : html`${entry.slice(0, colon + 1)}<wbr>${entry.slice(colon + 1)}`;
     }
 
 
@@ -191,7 +203,7 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
         return html`
             <form id="peer-rights-form" class="form-stack" data-peer="${peer.id}" @submit=${saveRights}>
 
-                <h3>What '${textOf(peer.description) || peer.id}', a ${peer.role}, may do</h3>
+                <h3>What '${textOf(peer.description) || peer.id}', ${aOrAn(peer.role ?? '')} ${peer.role}, may do</h3>
 
                 <label>Held to
                     <select name="rights" @change=${(event: Event) => { picked = (event.target as HTMLSelectElement).value; draw(); }}>
@@ -496,4 +508,10 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
         took
     };
 
+}
+
+
+/** "an" before a word that begins with a vowel - an Observer, an EnergyManager -, "a" before the others. */
+export function aOrAn(word: string): string {
+    return /^[aeiou]/i.test(word) ? 'an' : 'a';
 }

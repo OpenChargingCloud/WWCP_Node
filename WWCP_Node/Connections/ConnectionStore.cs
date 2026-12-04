@@ -3581,7 +3581,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 var peer = NewPeerOf(entry);
                 peer.Role = IsConnectedTo(peer) ? PeerRole.Observer : PeerRole.Service;
                 peers[peer.Id] = peer;
-                notes.Add($"Connection '{entry.Description.FirstText()}' ({entry.Id}) belonged to no peer and is peer {peer.Id} of its own now, a {peer.Role}.");
+                notes.Add($"Connection '{entry.Description.FirstText()}' ({entry.Id}) belonged to no peer and is peer {peer.Id} of its own now, {peer.Role.WithArticle()}.");
             }
 
             foreach (var peer in peers.Values)

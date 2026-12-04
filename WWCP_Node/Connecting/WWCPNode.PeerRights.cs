@@ -221,7 +221,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return null;
 
             var connecting  = ConnectingOf(Protocol);
-            var who         = $"peer {Peer.Id} '{Peer.Description.FirstText()}', a {Peer.Role},";
+            var who         = $"peer {Peer.Id} '{Peer.Description.FirstText()}', {Peer.Role.WithArticle()},";
 
             var why         = Direction == MessageDirection.In &&
                               connecting.WhyPrimaryOnly(Action, Payload) is String primaryOnly
@@ -275,8 +275,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (PrimaryOnlyOf(Profile, connecting).FirstOrDefault(found => found.By != RightsProfile.Everything) is (String action, String by))
                 return by == action
-                           ? $"{action} is the primary's alone, and the rights profile '{Profile.Id}' names it for what peer {Peer.Id} '{Peer.Description.FirstText()}', a {Peer.Role}, may ask."
-                           : $"{action} is the primary's alone, and '{by}' of the rights profile '{Profile.Id}' covers it for what peer {Peer.Id} '{Peer.Description.FirstText()}', a {Peer.Role}, may ask.";
+                           ? $"{action} is the primary's alone, and the rights profile '{Profile.Id}' names it for what peer {Peer.Id} '{Peer.Description.FirstText()}', {Peer.Role.WithArticle()}, may ask."
+                           : $"{action} is the primary's alone, and '{by}' of the rights profile '{Profile.Id}' covers it for what peer {Peer.Id} '{Peer.Description.FirstText()}', {Peer.Role.WithArticle()}, may ask.";
 
             return null;
 
