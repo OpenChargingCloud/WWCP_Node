@@ -258,6 +258,50 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
+        #region TrySetMayTakeOver(PeerId, MayTakeOver, out Error)
+
+        /// <summary>
+        /// Say whether a peer, as a successor, may take over by putting the
+        /// primary on demand.
+        /// </summary>
+        public Boolean TrySetMayTakeOver(String?                           PeerId,
+                                         Boolean                           MayTakeOver,
+                                         [NotNullWhen(false)] out String?  Error)
+        {
+
+            lock (updateLock)
+            {
+
+                if (PeerId is null || !peers.TryGetValue(PeerId, out var peer))
+                {
+                    Error = "There is no peer here under that identification.";
+                    return false;
+                }
+
+                if (peer.MayTakeOver == MayTakeOver)
+                {
+                    Error = null;
+                    return true;
+                }
+
+                peer.MayTakeOver = MayTakeOver;
+
+                if (!TrySaveConnections(out Error))
+                {
+                    peer.MayTakeOver = !MayTakeOver;
+                    return false;
+                }
+
+                Notice(LogLevel.Notice, $"Peer {peer.Id} '{peer.Description.FirstText()}' {(MayTakeOver ? "may" : "may not")} take over now.");
+
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
         #region IsPersistent(Peer)
 
         /// <summary>
@@ -330,6 +374,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                     if (!takingOver.Enabled)
                     {
                         Error = $"'{takingOver.Description.FirstText()}' is not enabled, and takes over nothing.";
+                        return false;
+                    }
+
+                    if (!takingOver.MayTakeOver)
+                    {
+                        Error = $"'{takingOver.Description.FirstText()}' may not take over: the primary said so.";
                         return false;
                     }
 

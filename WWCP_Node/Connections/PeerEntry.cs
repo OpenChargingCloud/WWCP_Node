@@ -397,6 +397,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// </summary>
         public Boolean                Enabled        { get; internal set; } = true;
 
+        /// <summary>
+        /// Whether the peer, as a successor, may take over by putting the
+        /// primary on demand (section 11 of "CSMS Migration with EVQI Transport
+        /// Extensions", decided 2026-12-05). Only the primary or the node itself
+        /// changes it; true unless it was said otherwise.
+        /// </summary>
+        public Boolean                MayTakeOver    { get; internal set; } = true;
+
         public DateTimeOffset         CreatedAt      { get; }
 
         /// <summary>
@@ -445,7 +453,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             var copy = new PeerEntry(Id, Description, Kind, Role, OCPPVersion, CreatedAt) {
                            Identity  = Identity,
                            Rights    = Rights,
-                           Enabled   = Enabled
+                           Enabled      = Enabled,
+                           MayTakeOver  = MayTakeOver
                        };
 
             copy.endpointIds.AddRange(endpointIds);
@@ -635,7 +644,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                        Identity       = identity,
                        Rights         = rights,
                        DroppedRights  = dropped,
-                       Enabled        = JSON.Value<Boolean?>("enabled") ?? true
+                       Enabled        = JSON.Value<Boolean?>("enabled")     ?? true,
+                       MayTakeOver    = JSON.Value<Boolean?>("mayTakeOver") ?? true
                    };
 
             return true;
@@ -670,6 +680,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             // Only where it says something: a file of peers that are all
             // enabled reads as it did before there was a word for it.
             if (!Enabled)              json.Add(new JProperty("enabled",   false));
+            if (!MayTakeOver)          json.Add(new JProperty("mayTakeOver", false));
 
             json.Add(new JProperty("createdAt",  CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
 
@@ -714,6 +725,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             if (Rights   is not null)  json.Add(new JProperty("rights",    Rights.ToJSON()));
 
             json.Add(new JProperty("enabled",    Enabled));
+            json.Add(new JProperty("mayTakeOver", MayTakeOver));
             json.Add(new JProperty("createdAt",  CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
             json.Add(new JProperty("endpoints",  new JArray(endpointIds)));
 
