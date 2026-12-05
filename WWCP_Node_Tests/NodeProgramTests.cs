@@ -729,6 +729,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                       "Stop it, or give this one another port with --port <number>."));
                     Assert.That(notices,   Is.Not.Empty.And.All.StartWith("<5>"),  "the box of the first start, as notices");
                     Assert.That(notices,   Has.Some.Contains("Its password is not in the journal."));
+                    Assert.That(notices,   Has.Some.Contains("Read it once, then delete the file:"),  "one secret, not two");
                 });
 
             }

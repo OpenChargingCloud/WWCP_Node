@@ -305,7 +305,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                     Node.GeneratedSSHKey is not null
                         ? "  │  Its password and the private key of its SSH key are not in the journal."
                         : "  │  Its password is not in the journal.",
-                    "  │  Read them once, then delete the file:",
+                    Node.GeneratedSSHKey is not null
+                        ? "  │  Read them once, then delete the file:"
+                        : "  │  Read it once, then delete the file:",
                    $"  │    sudo cat {file}",
                     "  └───────────────────────────────────────────────────────────────────────────"
                 ];
