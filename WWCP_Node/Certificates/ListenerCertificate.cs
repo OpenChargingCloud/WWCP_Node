@@ -99,11 +99,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// read is not yet one a handshake can be made with: Windows' TLS stack,
     /// for one, has the curve P-521 switched off unless somebody switched it
     /// on, and reads such an identity without a word. Every certificate is
-    /// asked <see cref="KeyAlgorithm.CanBePresented"/> once, as it is first
-    /// read; one that cannot be presented is said once in the log and passed
-    /// over as one that cannot be read is - also by a listener that keeps
-    /// serving the last, which would otherwise keep on showing what no client
-    /// gets through.
+    /// asked <see cref="KeyAlgorithm.CanBePresented"/> as it is first read,
+    /// until there is an answer; one that cannot be presented is said once in
+    /// the log and passed over as one that cannot be read is - also by a
+    /// listener that keeps serving the last, which would otherwise keep on
+    /// showing what no client gets through.
+    /// </para>
+    /// <para>
+    /// <b>No answer is not a no to keep.</b> The question is a handshake with
+    /// itself, and on a machine too busy to finish it in time it goes
+    /// unanswered. Such a certificate is passed over this once, said nowhere,
+    /// and asked about again the next time - not passed over for as long as
+    /// the listener lives, for want of a moment's time.
     /// </para>
     /// </remarks>
     public sealed class ListenerCertificate : IDisposable
@@ -140,11 +147,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         /// <summary>
         /// Whether this machine can present a certificate with its key over
-        /// TLS, by the identification of its key algorithm - Hermod's
+        /// TLS, by the identification of its key algorithm, or null where that
+        /// could not be found out in time - Hermod's
         /// <see cref="KeyAlgorithm.CanBePresented"/>, which finds out by trying;
         /// a test's own answer in its place.
         /// </summary>
-        internal Func<String, X509Certificate2, Boolean> CanBePresented { get; set; } = KeyAlgorithm.CanBePresented;
+        internal Func<String, X509Certificate2, Boolean?> CanBePresented { get; set; } = AskTheMachine;
 
         /// <summary>
         /// The identities of the store the listener could show now, the one it
@@ -401,10 +409,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                 log.Warning($"The TLS server identity '{Entry.Label}' cannot be shown on {shownOn}: {e.Message}", "tls", "security");
             }
 
-            if (chain is not null && !IsPresentable(Entry, chain))
+            var unanswered = false;
+
+            if (chain is not null && IsPresentable(Entry, chain) is not true and var answer)
             {
                 Release(chain);
-                chain = null;
+                chain      = null;
+                unanswered = answer is null;
             }
 
             lock (cacheLock)
@@ -425,7 +436,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                     return null;
                 }
 
-                loaded[Entry.Thumbprint] = chain;
+                // No answer in time: not shown now, read and asked again next time.
+                if (!unanswered)
+                    loaded[Entry.Thumbprint] = chain;
 
             }
 
@@ -434,11 +447,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         }
 
         /// <summary>
-        /// Whether this machine can present a certificate it read - asked once
-        /// per certificate, and said once in the log where it cannot.
+        /// Whether this machine can present a certificate it read, or null
+        /// where that could not be found out in time - asked per certificate
+        /// until there is an answer, and said once in the log where it cannot.
         /// </summary>
-        private Boolean IsPresentable(CertificateEntry        Entry,
-                                      ServerCertificateChain  Chain)
+        private Boolean? IsPresentable(CertificateEntry        Entry,
+                                       ServerCertificateChain  Chain)
         {
 
             lock (cacheLock)
@@ -456,7 +470,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                 algorithm = Chain.Certificate.PublicKey.Oid.Value ?? "unknown";
             }
 
-            Boolean canBe;
+            Boolean? canBe;
 
             try
             {
@@ -470,8 +484,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             lock (cacheLock)
             {
 
+                // No answer is kept for nobody: unless somebody else got one meanwhile.
+                if (canBe is not Boolean answer)
+                    return presentable.TryGetValue(Entry.Thumbprint, out var meanwhile) ? meanwhile : null;
+
                 // Asked twice at once: the first answer is the one kept, and said.
-                if (presentable.TryAdd(Entry.Thumbprint, canBe) && !canBe)
+                if (presentable.TryAdd(Entry.Thumbprint, answer) && !answer)
                     log.Warning($"The TLS server identity '{Entry.Label}' cannot be shown on {shownOn}: its {Entry.KeyAlgorithm} key cannot be " +
                                 $"presented over TLS by this machine ('{algorithm}'), every handshake would fail - it is passed over.",
                                 "tls", "security");
@@ -481,6 +499,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             }
 
         }
+
+        /// <summary>
+        /// Hermod's answer, or null where it got none in time. Hermod tells the
+        /// one who asked such a question no, and keeps the no for nobody: what
+        /// it keeps for an algorithm it knows tells a refusal from a question
+        /// that went unanswered. One it does not know has nothing to tell it by,
+        /// and its no is taken as it is.
+        /// </summary>
+        private static Boolean? AskTheMachine(String            Algorithm,
+                                              X509Certificate2  Certificate)
+
+            => KeyAlgorithm.CanBePresented(Algorithm, Certificate)
+                   ? true
+                   : KeyAlgorithm.Find(Algorithm) is KeyAlgorithm known
+                         ? known.KnownToBePresentable
+                         : false;
+
 
         /// <summary>
         /// Whether an entry was found to be one this machine cannot present -

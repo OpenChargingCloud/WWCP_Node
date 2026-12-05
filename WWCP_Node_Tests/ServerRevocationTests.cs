@@ -401,6 +401,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         private const String NotAsked = "Whether its chain is revoked could not be asked, which is not held against it.";
 
+        /// <summary>
+        /// How long a judgement may take where the list is never sent: the node's
+        /// wait, and time for a busy machine on top of it.
+        /// </summary>
+        /// <remarks>
+        /// What it tells apart is the node's wait from the operating system's -
+        /// 15 s on Windows, which a judgement without the node's wait would sit
+        /// through. On an idle machine the judgement takes 3.4 s; while the other
+        /// suites ran beside it, 7.3 and 8.8 s, past the 4 s this once allowed.
+        /// 10 s on top still ends 2 s before the operating system's wait.
+        /// </remarks>
+        private static readonly TimeSpan NoLongerThanTheWait = WWCPNode.RevocationWait + TimeSpan.FromSeconds(10);
+
         #endregion
 
 
@@ -557,7 +570,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.Multiple(() => {
                 Assert.That(judgement.Accepted,  Is.True);
                 Assert.That(Texts(judgement),    Has.Some.EqualTo(NotAsked));
-                Assert.That(watch.Elapsed,       Is.LessThan(WWCPNode.RevocationWait + TimeSpan.FromSeconds(4)));
+                Assert.That(watch.Elapsed,       Is.LessThan(NoLongerThanTheWait));
             });
 
         }
@@ -705,7 +718,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                     Assert.That(judgement.Accepted,  Is.True);
                     Assert.That(judgement.AnchoredBy, Is.Not.Null);
                     Assert.That(Texts(judgement),    Has.Some.EqualTo(NotAsked));
-                    Assert.That(watch.Elapsed,       Is.LessThan(WWCPNode.RevocationWait + TimeSpan.FromSeconds(4)));
+                    Assert.That(watch.Elapsed,       Is.LessThan(NoLongerThanTheWait));
                 });
 
             }

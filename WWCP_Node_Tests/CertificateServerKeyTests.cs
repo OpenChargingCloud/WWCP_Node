@@ -863,6 +863,47 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region NoAnswerInTime_PassesAnIdentityOverThisOnce_AndItIsAskedAgain()
+
+        /// <summary>
+        /// Where the machine was too busy to say in time whether it can present
+        /// an identity, the listener shows the next one, says nothing and keeps
+        /// nothing: the next time it asks again, without the store having
+        /// changed, and shows the identity once the answer is yes.
+        /// </summary>
+        [Test]
+        public void NoAnswerInTime_PassesAnIdentityOverThisOnce_AndItIsAskedAgain()
+        {
+
+            var older    = AnIdentity("older.example.org", 30, [ Listener ], Since: -5);
+            var newer    = AnIdentity("newer.example.org", 30, [ Listener ], Since: -1);
+
+            var askedNewer = 0;
+
+            using var chooser = new ListenerCertificate(store, Listener, log) {
+                                    CanBePresented = (algorithm, certificate) =>
+                                        CertificateEntry.ThumbprintOf(certificate) != newer.Thumbprint
+                                            ? true
+                                            : ++askedNewer == 1 ? (Boolean?) null : true
+                                };
+
+            Assert.That(chooser.Choose()?.Entry.Id,                  Is.EqualTo(older.Id), "shown without an answer");
+            Assert.That(chooser.Candidates.Select(entry => entry.Id), Is.EqualTo(new[] { newer.Id, older.Id }), "not offered for want of an answer");
+
+            Assert.Multiple(() => {
+                Assert.That(chooser.Choose()?.Entry.Id,  Is.EqualTo(newer.Id), "kept as a no");
+                Assert.That(chooser.Choose()?.Entry.Id,  Is.EqualTo(newer.Id));
+                Assert.That(askedNewer,                  Is.EqualTo(2),        "not asked again, or asked once more after the answer");
+                Assert.That(log.Recent(200).Count(entry => entry.Level == LogLevel.Warning &&
+                                                           entry.Message.Contains("newer.example.org") &&
+                                                           entry.Message.Contains("cannot be shown")),
+                            Is.Zero, "said as if it could not be presented");
+            });
+
+        }
+
+        #endregion
+
         #region KeepingOnServingTheLast_NeverFallsBackToWhatCannotBePresented()
 
         /// <summary>
@@ -878,7 +919,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var lasting = AnIdentity("lasting.example.org", 20, [ Listener ]);
             var shorter = AnIdentity("shorter.example.org", 10, [ Listener ]);
 
-            Boolean NotTheLasting(String Algorithm, X509Certificate2 Certificate)
+            Boolean? NotTheLasting(String Algorithm, X509Certificate2 Certificate)
                 => CertificateEntry.ThumbprintOf(Certificate) != lasting.Thumbprint;
 
             clock.Advance(TimeSpan.FromDays(30));

@@ -614,8 +614,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                     foreach (var certificate in chain)
                         certificate.Dispose();
 
+                    // No answer in time is not a refusal: it is said as what it is.
                     if (!KeyAlgorithm.CanBePresented(algorithm.Id, loaded))
-                        cannot = $"{algorithm.Name} keys cannot be presented over TLS by this machine - the handshake fails.";
+                        cannot = algorithm.KnownToBePresentable is false
+                                     ? $"{algorithm.Name} keys cannot be presented over TLS by this machine - the handshake fails."
+                                     : $"Whether this machine can present {algorithm.Name} keys over TLS could not be found out in time - try again.";
 
                 }
             }
