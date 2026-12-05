@@ -161,7 +161,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 UseConnections(new ConnectionRules {
                                    Types                  = [ ConnectionType.CPO, ConnectionType.EMSP ],
-                                   OCPP1_6                = false,
                                    NamesTheNodeItLeadsTo  = false
                                },
                                "hub@tests",

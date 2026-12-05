@@ -77,16 +77,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         private ConnectionStore AStore(ConnectionRules? Rules = null)
 
-            => new (Path.Combine(directory, "connections")) {
-                   Rules = Rules ?? new ConnectionRules()
-               };
+            => new (Path.Combine(directory, "connections"), Rules: Rules);
 
         private ConnectionStore AGridOperatorsStore()
 
             => AStore(new ConnectionRules {
                           Types                  = [ ConnectionType.VEN ],
                           Outbound               = false,
-                          OCPP1_6                = false,
                           NamesTheNodeItLeadsTo  = false
                       });
 

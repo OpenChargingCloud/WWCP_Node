@@ -63,8 +63,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         {
 
-            public List<OCPPVersion>                                          Flushed    { get; } = [];
-            public List<(OCPPVersion Version, String Type)>                   Queued     { get; } = [];
             public List<(ConnectionUse Use, String? From, String To)>         Switches   { get; } = [];
 
             public void Keeps(ConnectionStore Store)
@@ -88,24 +86,43 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             public Task TakeTheChanges()
                 => ApplyConnectionChanges();
 
-            protected internal override Task FlushOfflineQueueOf(OCPPVersion Version)
-            {
-                lock (Flushed)
-                    Flushed.Add(Version);
-                return Task.CompletedTask;
-            }
-
-            protected internal override void QueueSecurityEvent(OCPPVersion Version, String Type, String TechInfo)
-            {
-                lock (Queued)
-                    Queued.Add((Version, Type));
-            }
+            public void Gives(ConnectionUse Use, ConnectingProtocol Protocol)
+                => SetConnectingOf(Use, Protocol);
 
             protected internal override Task AfterSwitch(ConnectionUse Use, PeerEntry? From, PeerEntry To)
             {
                 lock (Switches)
                     Switches.Add((Use, From?.Id, To.Id));
                 return Task.CompletedTask;
+            }
+
+        }
+
+        #endregion
+
+        #region (class) ARecordingProtocol
+
+        /// <summary>
+        /// A protocol that writes down what the node asks of it: ReadyToSend
+        /// and the security events it is told of.
+        /// </summary>
+        private sealed class ARecordingProtocol(WWCPNode Node) : ConnectingProtocol(Node)
+        {
+
+            public List<String>                             Ready     { get; } = [];
+            public List<(String? Connection, String Type)>  Reported  { get; } = [];
+
+            public override Task ReadyToSend(ConnectionEntry Connection)
+            {
+                lock (Ready)
+                    Ready.Add(Connection.Id);
+                return Task.CompletedTask;
+            }
+
+            public override void ReportSecurityEvent(ConnectionEntry? Connection, String Type, String TechInfo)
+            {
+                lock (Reported)
+                    Reported.Add((Connection?.Id, Type));
             }
 
         }
@@ -145,15 +162,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         /// <summary>
         /// A store in the directory named as a node names it, unless told otherwise,
-        /// that takes connections to an EMSP as well.
+        /// that takes connections to an EMSP as well, held to what OCPP says of its
+        /// connections, as a CSMS is.
         /// </summary>
         private ConnectionStore AStore(String? Name = null)
 
-            => new (Path.Combine(directory, Name ?? ConnectionStore.DefaultDirectoryName)) {
-                   Rules = new ConnectionRules {
-                               Types = [ .. ConnectionRules.Every, ConnectionType.EMSP ]
-                           }
-               };
+            => new (Path.Combine(directory, Name ?? ConnectionStore.DefaultDirectoryName),
+                    Rules: new ConnectionRules {
+                               Types            = [ .. ConnectionRules.Every, ConnectionType.EMSP ],
+                               PrimaryByItself  = ConnectionUse.OCPP,
+                               RoutesOver       = new HashSet<ConnectionUse> { ConnectionUse.OCPP }
+                           });
 
         private static String Add(ConnectionStore  Store,
                                   String           Description,
@@ -553,6 +572,119 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region APrimaryByItself_IsOnlyOfTheProtocolTheRulesSay()
+
+        /// <summary>
+        /// The store gives a primary by itself only to the protocol its rules
+        /// say: to none, where they say none - a CSMS that connects by itself is
+        /// an observer then -, and to OCPI where they say OCPI, whose EMSP is the
+        /// primary then and the CSMS an observer.
+        /// </summary>
+        [Test]
+        public void APrimaryByItself_IsOnlyOfTheProtocolTheRulesSay()
+        {
+
+            var ofNone       = new ConnectionStore(Path.Combine(directory, "none"),
+                                                   Rules: new ConnectionRules { Types = [ .. ConnectionRules.Every, ConnectionType.EMSP ] });
+
+            var ofOCPI       = new ConnectionStore(Path.Combine(directory, "ocpi"),
+                                                   Rules: new ConnectionRules { Types = [ .. ConnectionRules.Every, ConnectionType.EMSP ], PrimaryByItself = ConnectionUse.OCPI });
+
+            var csmsOfNone   = Add(ofNone, "The CSMS", "CSMS");
+            var emspOfNone   = Add(ofNone, "The EMSP", "EMSP", OCPIVersion: "2.2.1");
+            var csmsOfOCPI   = Add(ofOCPI, "The CSMS", "CSMS");
+            var emspOfOCPI   = Add(ofOCPI, "The EMSP", "EMSP", OCPIVersion: "2.2.1");
+
+            Assert.Multiple(() => {
+
+                Assert.That(ofNone.Primaries,                         Is.Empty, "no protocol's back end is in charge");
+                Assert.That(ofNone.PeerOf(csmsOfNone)!.Role,          Is.EqualTo(PeerRole.Observer));
+                Assert.That(ofNone.PeerOf(emspOfNone)!.Role,          Is.EqualTo(PeerRole.Observer));
+
+                Assert.That(ofOCPI.Primaries.Keys,                    Is.EqualTo(new[] { ConnectionUse.OCPI }));
+                Assert.That(ofOCPI.PeerOf(emspOfOCPI)!.Role,          Is.EqualTo(PeerRole.Primary));
+                Assert.That(ofOCPI.PeerOf(csmsOfOCPI)!.Role,          Is.EqualTo(PeerRole.Observer));
+
+            });
+
+        }
+
+        #endregion
+
+        #region ANodeBeyond_IsNamedOnlyOverWhatTheRulesRouteOver()
+
+        /// <summary>
+        /// A connection names the node it leads to only where its protocol is one
+        /// the rules route over: a store whose rules route over nothing does not
+        /// write down a local controller below it by its name, one that routes
+        /// over OCPP does.
+        /// </summary>
+        [Test]
+        public void ANodeBeyond_IsNamedOnlyOverWhatTheRulesRouteOver()
+        {
+
+            var overNothing  = new ConnectionStore(Path.Combine(directory, "nothing"));
+            var overOCPP     = new ConnectionStore(Path.Combine(directory, "ocpp"),
+                                                   Rules: new ConnectionRules { RoutesOver = new HashSet<ConnectionUse> { ConnectionUse.OCPP } });
+
+            Boolean AddTheControllerBelow(ConnectionStore Store, out String? Error)
+
+                => Store.TryAddConnection(I18NString.Create("The controller below"), URL.Parse($"ws://127.0.0.1:{TestPorts.Free()}/node01"), "LocalController", true, null, null,
+                                          out _, out Error,
+                                          RemoteNodeId: "lc01");
+
+            var notWritten  = AddTheControllerBelow(overNothing, out var whyNot);
+            var written     = AddTheControllerBelow(overOCPP,    out var error);
+
+            Assert.Multiple(() => {
+                Assert.That(notWritten,  Is.False);
+                Assert.That(whyNot,      Does.Contain("carries OCPP, and names no node there"));
+                Assert.That(written,     Is.True, error);
+                Assert.That(overOCPP.Connections.Single().RemoteNodeId, Is.EqualTo("lc01"));
+            });
+
+        }
+
+        #endregion
+
+        #region TheVersionsOfTheRules_AreTheOnesSpoken_AndOffered()
+
+        /// <summary>
+        /// Rules that name a version of OCPP narrow OCPP to it: a connection of
+        /// OCPP 1.6 is not written down, and the page offers OCPP 2.1 alone. A
+        /// protocol none of whose versions they name is spoken in every version:
+        /// OCPI here, and OCPP where they name none.
+        /// </summary>
+        [Test]
+        public void TheVersionsOfTheRules_AreTheOnesSpoken_AndOffered()
+        {
+
+            var of21       = new ConnectionStore(Path.Combine(directory, "of21"),
+                                                 Rules: new ConnectionRules { Types = [ .. ConnectionRules.Every, ConnectionType.EMSP ], Versions = [ OCPPVersion.OCPP2_1 ] });
+            var ofEvery    = new ConnectionStore(Path.Combine(directory, "every"));
+
+            var notWritten = of21.TryAddConnection(I18NString.Create("The CSMS of 1.6"), URL.Parse($"ws://127.0.0.1:{TestPorts.Free()}/node01"), "CSMS", true, null, null,
+                                                   out _, out var whyNot,
+                                                   OCPPVersion: "1.6");
+
+            Add(of21,    "The CSMS of 2.1", "CSMS",  OCPPVersion: "2.1");
+            Add(of21,    "The EMSP",        "EMSP",  OCPIVersion: "2.3.0");
+            Add(ofEvery, "The CSMS of 1.6", "CSMS",  OCPPVersion: "1.6");
+
+            Assert.Multiple(() => {
+
+                Assert.That(notWritten,                                                           Is.False);
+                Assert.That(whyNot,                                                               Does.Contain("speaks OCPP2.1 on its connections, and no OCPP1.6"));
+
+                Assert.That(of21.   ToJSON()["ocppVersions"]!.Select(version => version.Value<String>()), Is.EqualTo(new[] { "OCPP2.1" }));
+                Assert.That(ofEvery.ToJSON()["ocppVersions"]!.Select(version => version.Value<String>()), Is.EqualTo(new[] { "OCPP2.1", "OCPP1.6" }));
+
+            });
+
+        }
+
+        #endregion
+
         #region ASwitch_IsToldToTheProtocol_Once()
 
         /// <summary>
@@ -623,21 +755,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
-        #region ReadyToSend_AndASecurityEvent_AreTheProtocols_NotTheNodes()
+        #region ReadyToSend_AndASecurityEvent_AreAskedOfTheProtocolOfTheConnection()
 
         /// <summary>
-        /// ReadyToSend and a security event are the protocol's to say: a node
-        /// that was given no protocol of OCPP sends no queue of a version of
-        /// OCPP and queues no security event of OCPP, over a connection of OCPP
-        /// no more than over one of OCPI, nor for itself. OCPP's connecting does
-        /// (WWCP_OCPP_Node's OCPPConnectingTests).
+        /// ReadyToSend and a security event are the protocol's to say, and
+        /// the node has nothing of its own to say of them: each is asked of the
+        /// protocol of its connection alone, and a security event of the node
+        /// itself of every protocol it has. What OCPP sends then is OCPP's
+        /// connecting's (WWCP_OCPP_Node's OCPPConnectingTests).
         /// </summary>
         [Test]
-        public async Task ReadyToSend_AndASecurityEvent_AreTheProtocols_NotTheNodes()
+        public async Task ReadyToSend_AndASecurityEvent_AreAskedOfTheProtocolOfTheConnection()
         {
 
             await using var node   = new ANode(directory);
             var             store  = AStore();
+            var             ocpp   = new ARecordingProtocol(node);
+            var             ocpi   = new ARecordingProtocol(node);
+
+            node.Gives(ConnectionUse.OCPP, ocpp);
+            node.Gives(ConnectionUse.OCPI, ocpi);
 
             var of16  = Of(store, Add(store, "The CSMS of 1.6", "CSMS", OCPPVersion: "1.6"));
             var emsp  = Of(store, Add(store, "The EMSP",        "EMSP", OCPIVersion: "2.2.1"));
@@ -650,8 +787,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             node.Report(null, "StartupOfTheDevice");
 
             Assert.Multiple(() => {
-                Assert.That(node.Flushed,  Is.Empty, "the node sends a queue of OCPP of its own");
-                Assert.That(node.Queued,   Is.Empty, "the node queues a security event of OCPP of its own");
+                Assert.That(ocpp.Ready,     Is.EqualTo(new[] { of16.Id }));
+                Assert.That(ocpi.Ready,     Is.EqualTo(new[] { emsp.Id }));
+                Assert.That(ocpp.Reported,  Is.EqualTo(new (String?, String)[] { (of16.Id, "InvalidCsmsCertificate"), (null, "StartupOfTheDevice") }));
+                Assert.That(ocpi.Reported,  Is.EqualTo(new (String?, String)[] { (emsp.Id, "InvalidCsmsCertificate"), (null, "StartupOfTheDevice") }));
             });
 
         }

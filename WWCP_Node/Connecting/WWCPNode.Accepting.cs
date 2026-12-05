@@ -784,7 +784,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // by itself, its BootNotification first. Only where the server
                 // reaches it under that name as well: it finds the connection
                 // a message goes over by the name written on the wire.
-                if (csmsNames.Contains(FarEndNameOf(Connection)))
+                if (FarEndNameOf(Connection) is NetworkingNode_Id farEnd && csmsNames.Contains(farEnd))
                     NamedOnTheWire(Connection);
 
             }

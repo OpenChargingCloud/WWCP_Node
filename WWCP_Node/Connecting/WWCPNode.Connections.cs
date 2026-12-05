@@ -767,8 +767,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <summary>
         /// What the node at the far end of a connection answers to, as the
         /// frame of the overlay network names it: the node the connection
-        /// names, where it names one, and the CSMS otherwise - "CSMS", in
-        /// OCPP 1.6 "CentralSystem".
+        /// names, where it names one, and what the protocol says otherwise -
+        /// see <see cref="ConnectingProtocol.FarEndNameOf(ConnectionEntry)"/>,
+        /// over OCPP the CSMS. Null where the protocol has no overlay network.
         /// </summary>
         /// <remarks>
         /// The connection's own name - see NextHopOf - routes what this node
@@ -778,13 +779,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// pass on, and turned it away. So the routing writes this one in its
         /// place, see Routing.SetNameOnTheWire.
         /// </remarks>
-        protected internal virtual NetworkingNode_Id FarEndNameOf(ConnectionEntry Connection)
+        protected internal virtual NetworkingNode_Id? FarEndNameOf(ConnectionEntry Connection)
 
-            => !Connection.Inbound && Connection.RemoteNodeId is String itsNode
-                   ? NetworkingNode_Id.Parse(itsNode)
-                   : Connection.OCPPVersion == OCPPVersion.OCPP1_6
-                         ? NetworkingNode_Id.CentralSystem
-                         : NetworkingNode_Id.CSMS;
+            => ConnectingOf(Connection).FarEndNameOf(Connection) is not NetworkingNode_Id itsName
+                   ? null
+                   : !Connection.Inbound && Connection.RemoteNodeId is String itsNode
+                         ? NetworkingNode_Id.Parse(itsNode)
+                         : itsName;
 
         #endregion
 
@@ -794,17 +795,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// The routing of the node that makes the connection told what the far
         /// end of its route answers to - see FarEndNameOf. Nothing where the
         /// protocol has no overlay network (OCPI): it is OCPP's, and its
-        /// connecting says so - see <see cref="ConnectingProtocol.NamesTheFarEndOnTheWire"/>.
+        /// connecting says so - see <see cref="ConnectingProtocol.FarEndNameOf(ConnectionEntry)"/>.
         /// </summary>
         private void NamedOnTheWire(ConnectionEntry Connection)
         {
 
-            if (!ConnectingOf(Connection).NamesTheFarEndOnTheWire)
+            if (FarEndNameOf(Connection) is not NetworkingNode_Id farEnd)
                 return;
 
             ConnectingNodeOrNoneOf(Connection)?.Routing.SetNameOnTheWire(
-                NextHopOf   (Connection),
-                FarEndNameOf(Connection)
+                NextHopOf(Connection),
+                farEnd
             );
 
         }
@@ -2357,9 +2358,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (shownKeyPin is not null)
                     result.Add(new JProperty("serverKeyPin", shownKeyPin.ToHex()));
 
-                // Under the name of the protocol it was asked in: "ocpp".
-                if (asked is not null && asked.WasSent)
-                    result.Add(new JProperty((Connection?.Use ?? ConnectionUse.OCPP).ToString().ToLowerInvariant(), asked.ToJSON()));
+                // Under the name of the protocol of the connection it was asked
+                // over: "ocpp". Only what was sent is said, over a connection.
+                if (asked is not null && asked.WasSent && Connection is not null)
+                    result.Add(new JProperty(Connection.Use.ToString().ToLowerInvariant(), asked.ToJSON()));
 
                 return result;
 

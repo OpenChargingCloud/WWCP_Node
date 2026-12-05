@@ -23,6 +23,7 @@ using System.Security.Cryptography.X509Certificates;
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
@@ -63,18 +64,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region Connecting / ConnectingOf(Use) / ConnectingOf(Connection) / SetConnectingOf(Use, Protocol)
-
-        /// <summary>
-        /// What OCPP says of the connections of this node that carry it. One
-        /// that speaks none until a kind of node gives itself one - OCPP's,
-        /// where it connects over OCPP.
-        /// </summary>
-        public ConnectingProtocol Connecting
-        {
-            get           => ConnectingOf(ConnectionUse.OCPP);
-            protected set => SetConnectingOf(ConnectionUse.OCPP, value);
-        }
+        #region ConnectingOf(Use) / ConnectingOf(Connection) / SetConnectingOf(Use, Protocol)
 
         /// <summary>
         /// What the protocol of the given use says of the connections that
@@ -110,6 +100,28 @@ namespace cloud.charging.open.protocols.WWCP.Node
             WritePeerPresetsOf(Protocol);
 
         }
+
+        #endregion
+
+        #region (protected) SignsInAtSSHPeersWithItsKey / DefaultSSHPeerUserOfItsProtocols
+
+        /// <summary>
+        /// Whether a protocol of this node signs in at its SSH peers with the key
+        /// of its connections - see <see cref="ConnectingProtocol.SignsInAtSSHPeersWithItsKey"/>.
+        /// </summary>
+        protected Boolean SignsInAtSSHPeersWithItsKey
+
+            => connectings.Values.Any(protocol => protocol.SignsInAtSSHPeersWithItsKey);
+
+        /// <summary>
+        /// The user this node signs in as at an SSH peer that says none, as a
+        /// protocol of it says - or null for the node's own default.
+        /// </summary>
+        protected User_Id? DefaultSSHPeerUserOfItsProtocols
+
+            => connectings.Values.
+                   Select        (protocol => protocol.DefaultSSHPeerUser).
+                   FirstOrDefault(user     => user is not null);
 
         #endregion
 
@@ -272,14 +284,23 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         /// <summary>
         /// Why the given request is not executed while the key pin of its
-        /// connection is on probation - or null, where it may be. Asked of
-        /// OCPP, whose messages the gate of a probation is in front of.
+        /// connection is on probation - or null, where it may be. Asked of the
+        /// protocol of the connection, whose messages the gate of a probation
+        /// is in front of; of every protocol of this node where the connection
+        /// is none of its store - a connection test's -, and the first that
+        /// refuses it says why.
         /// </summary>
         protected internal virtual String? ProbationRules(Probation  Probation,
                                                           String     Action,
                                                           JObject?   Payload)
 
-            => Connecting.ProbationRules(Probation, Action, Payload);
+            => Connections?.CopyOf(Probation.EndpointId) is ConnectionEntry connection
+                   ? ConnectingOf(connection).ProbationRules(Probation, Action, Payload)
+                   : connectings.IsEmpty
+                         ? new ConnectingProtocol(this).ProbationRules(Probation, Action, Payload)
+                         : connectings.Values.Distinct().
+                                       Select        (protocol => protocol.ProbationRules(Probation, Action, Payload)).
+                                       FirstOrDefault(why      => why is not null);
 
         #endregion
 
@@ -452,8 +473,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <para>
         /// What waits is the protocol's to send - see
         /// <see cref="ConnectingProtocol.ReadyToSend(ConnectionEntry)"/>: OCPP's
-        /// connecting sends the queue of the node of the connection's version,
-        /// as <see cref="FlushOfflineQueueOf(OCPPVersion)"/> says.
+        /// connecting sends the queue of the node of the connection's version.
         /// </para>
         /// </remarks>
         /// <param name="Connection">The connection whose peer is ready.</param>
@@ -520,7 +540,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <see cref="ConnectingProtocol.ReportSecurityEvent(ConnectionEntry?, String, String)"/>.
         /// A security event is OCPP's: its connecting tells it to the CSMS by the
         /// node of the connection's version, or by every one where it is the
-        /// node's own (<see cref="QueueSecurityEvent(OCPPVersion, String, String)"/>).
+        /// node's own.
         /// </remarks>
         /// <param name="Connection">The connection it happened on; null for the node's own.</param>
         /// <param name="Type">What happened, as OCPP names it.</param>
@@ -550,41 +570,6 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// for: they are let go of.
         /// </summary>
         protected internal virtual void EndRegistrations(params AWWCPNetworkingNode?[] Nodes)
-        { }
-
-        #endregion
-
-        #region (protected internal virtual) FlushOfflineQueueOf(Version)
-
-        /// <summary>
-        /// Send what the node of the given version kept for its CSMS while it
-        /// was out of reach.
-        /// </summary>
-        /// <remarks>
-        /// Asked by <see cref="ReadyToSend(ConnectionEntry)"/> for a connection
-        /// of OCPP; superseded by it, once OCPP's queues are the generic ones
-        /// (round 3 of Node-Connections-Concept.md, step B).
-        /// </remarks>
-        protected internal virtual Task FlushOfflineQueueOf(OCPPVersion Version)
-
-            => Task.CompletedTask;
-
-        #endregion
-
-        #region (protected internal virtual) QueueSecurityEvent(Version, Type, TechInfo)
-
-        /// <summary>
-        /// Tell the CSMS of a security event, by the node of the given
-        /// version, now or once it is in reach.
-        /// </summary>
-        /// <remarks>
-        /// Asked by <see cref="ReportSecurityEvent(ConnectionEntry, String, String)"/>
-        /// for a connection of OCPP; superseded by it, once OCPP says its own
-        /// (round 3 of Node-Connections-Concept.md, step B).
-        /// </remarks>
-        protected internal virtual void QueueSecurityEvent(OCPPVersion  Version,
-                                                           String       Type,
-                                                           String       TechInfo)
         { }
 
         #endregion

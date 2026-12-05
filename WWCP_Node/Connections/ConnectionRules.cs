@@ -33,7 +33,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
     /// <remarks>
     /// <para>
     /// One rule for every kind of node: a connection may lead to any kind of
-    /// node, over ws://, wss:// and ssh://, in OCPP 1.6 and 2.1, made by
+    /// node, over ws://, wss:// and ssh://, in every version of its protocol, made by
     /// this node or by the other end. A connection that names the node at its
     /// other end is spoken to by that name - a node below, say, which this node
     /// connects to; one that names none leads to a back end, spoken to as that. A
@@ -52,11 +52,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
     /// no node at its other end: nothing is routed beyond it.
     /// </para>
     /// <para>
+    /// What a protocol says of its connections is said here as well, by the
+    /// protocol and not by the store: whose back end is in charge of the node
+    /// (<see cref="PrimaryByItself"/>), over what a node beyond the other end
+    /// is reached (<see cref="RoutesOver"/>), and which of its versions are
+    /// spoken (<see cref="Versions"/>). Untold, none of it: a node of OCPP is
+    /// given its rules by WWCP_OCPP_Node.
+    /// </para>
+    /// <para>
     /// Held against what is written, not against what is read: a file of
     /// before is read as it is.
     /// </para>
     /// </remarks>
-    public sealed class ConnectionRules
+    public sealed record ConnectionRules
     {
 
         #region Data
@@ -125,15 +133,32 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         public Boolean                        SSH                    { get; init; } = true;
 
         /// <summary>
-        /// Whether a connection may speak OCPP 1.6.
+        /// The versions a connection may speak, of the protocols among them: a
+        /// protocol none of whose versions is among them is spoken in every
+        /// version. Untold, every version of every protocol.
         /// </summary>
-        public Boolean                        OCPP1_6                { get; init; } = true;
+        public IReadOnlyList<ProtocolVersion> Versions               { get; init; } = [];
 
         /// <summary>
         /// Whether a connection may name the node at its other end, which it
         /// is spoken to by then.
         /// </summary>
         public Boolean                        NamesTheNodeItLeadsTo  { get; init; } = true;
+
+        /// <summary>
+        /// The protocols over whose connections a node beyond the other end is
+        /// reached: only a connection of one of them may name the node it leads
+        /// to. Untold, none - nothing is routed beyond a connection.
+        /// </summary>
+        public IReadOnlySet<ConnectionUse>    RoutesOver             { get; init; } = new HashSet<ConnectionUse>();
+
+        /// <summary>
+        /// The protocol whose back end is in charge of this node: the oldest of
+        /// its peers that is connected to by itself is made the primary, by
+        /// itself, where none is. Untold, none - a primary is only ever one
+        /// somebody makes.
+        /// </summary>
+        public ConnectionUse?                 PrimaryByItself        { get; init; }
 
         /// <summary>
         /// The kind of connection one that says nothing is.
@@ -146,14 +171,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
-        #region Check(URL, Type, Version, Inbound, RemoteNodeId, out Error)
+        #region Speaks(Protocol)
+
+        /// <summary>
+        /// Whether a connection may speak the given version of its protocol.
+        /// </summary>
+        /// <param name="Protocol">The protocol and its version.</param>
+        public Boolean Speaks(ProtocolVersion Protocol)
+
+            => !Versions.Any(version => version.Use == Protocol.Use) ||
+                Versions.Contains(Protocol);
+
+        #endregion
+
+        #region Check(URL, Type, Protocol, Inbound, RemoteNodeId, out Error)
 
         /// <summary>
         /// What of a connection this kind of node does not write down.
         /// </summary>
         public Boolean Check(URL                               URL,
                              ConnectionType                    Type,
-                             OCPPVersion                       Version,
+                             ProtocolVersion                   Protocol,
                              Boolean                           Inbound,
                              String?                           RemoteNodeId,
                              [NotNullWhen(false)] out String?  Error,
@@ -172,9 +210,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 return false;
             }
 
-            if (Version == OCPPVersion.OCPP1_6 && !OCPP1_6 && ConnectionEntry.UseOf(Type) == ConnectionUse.OCPP)
+            if (!Speaks(Protocol))
             {
-                Error = $"This {NodeNoun ?? NodeWording.Noun} speaks {ConnectionEntry.AsText(OCPPVersion.OCPP2_1)} on its connections, and no OCPP 1.6.";
+                Error = $"This {NodeNoun ?? NodeWording.Noun} speaks {String.Join(" and ", Versions.Where(version => version.Use == Protocol.Use))} on its connections, and no {Protocol}.";
                 return false;
             }
 
@@ -191,12 +229,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 return false;
             }
 
-            // Nothing is routed beyond a connection of OCPI, of Modbus or of
-            // OpenADR: an EMSP, a CPO, an energy meter, a grid operator is the
-            // end of it.
-            if (ConnectionEntry.UseOf(Type) != ConnectionUse.OCPP && RemoteNodeId is not null)
+            // Nothing is routed beyond a connection of a protocol that does not
+            // say so - of OCPI, of Modbus, of OpenADR: an EMSP, a CPO, an energy
+            // meter, a grid operator is the end of it.
+            if (!RoutesOver.Contains(Protocol.Use) && RemoteNodeId is not null)
             {
-                Error = $"A connection to what is at the other end, '{Type}', carries {ConnectionEntry.UseOf(Type)}, and names no node there: nothing is reached through it.";
+                Error = $"A connection to what is at the other end, '{Type}', carries {Protocol.Use}, and names no node there: nothing is reached through it.";
                 return false;
             }
 

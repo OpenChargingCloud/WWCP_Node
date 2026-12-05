@@ -440,19 +440,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region NamesTheFarEndOnTheWire / LetsInWhomItDoesNotKnowOverSSH
+        #region FarEndNameOf(Connection) / LetsInWhomItDoesNotKnowOverSSH
 
         /// <summary>
-        /// Whether the routing of the node that makes a connection of this
-        /// protocol is told what the far end answers to - an overlay network
-        /// whose messages name whom they are for.
+        /// What the far end of the given connection answers to in the overlay
+        /// network of this protocol, whose messages name whom they are for,
+        /// where the connection names no node at its other end - see
+        /// <see cref="WWCPNode.FarEndNameOf(ConnectionEntry)"/>. Null where
+        /// the protocol has no overlay network: the routing of the node that
+        /// makes the connection is told nothing then.
         /// </summary>
         /// <remarks>
-        /// No: the overlay network is OCPP's, and its connecting says so.
+        /// None: the overlay network is OCPP's, and its connecting names the
+        /// far end "CSMS", in OCPP 1.6 "CentralSystem".
         /// </remarks>
-        public virtual Boolean NamesTheFarEndOnTheWire
+        /// <param name="Connection">The connection.</param>
+        public virtual NetworkingNode_Id? FarEndNameOf(ConnectionEntry Connection)
 
-            => false;
+            => null;
 
         /// <summary>
         /// Whether a server of this protocol over SSH leaves one that comes under

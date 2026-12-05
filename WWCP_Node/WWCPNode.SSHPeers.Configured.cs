@@ -95,7 +95,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// names none.
         /// </summary>
         protected virtual User_Id DefaultSSHPeerUser
-            => Connecting.DefaultSSHPeerUser ?? User_Id.Parse(Kind.Tag);
+            => DefaultSSHPeerUserOfItsProtocols ?? User_Id.Parse(Kind.Tag);
 
         /// <summary>
         /// The key this node signs in with at its SSH peers: its own, read from
@@ -110,7 +110,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 // A node that connects signs in at its peers with the key of its
                 // connections, as a peer it connected to over ssh:// shares it.
-                if (Connecting.SignsInAtSSHPeersWithItsKey)
+                if (SignsInAtSSHPeersWithItsKey)
                 {
                     try
                     {
@@ -184,7 +184,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         public virtual String? SSHPeerClientPublicKey
 
-            => Connecting.SignsInAtSSHPeersWithItsKey
+            => SignsInAtSSHPeersWithItsKey
                    ? SSHPeerClientKey is not null
                          ? SshKey.PublicKeyLine
                          : null

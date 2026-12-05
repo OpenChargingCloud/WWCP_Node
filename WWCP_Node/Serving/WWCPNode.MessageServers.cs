@@ -159,10 +159,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
             Connections = new ConnectionStore(
                               Path.Combine(directory, ConnectionStore.DefaultDirectoryName),
                               TimeProvider,
-                              NodeNoun
-                          ) {
-                              Rules = Rules
-                          };
+                              NodeNoun,
+                              Rules
+                          );
 
             Connections.OnConnectionsChanged += () => {
                                                     if (connectsByItself)

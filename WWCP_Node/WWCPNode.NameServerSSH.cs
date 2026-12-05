@@ -368,7 +368,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // Asked while the node is still being made, by what configures
             // its name servers: a node that has no connections yet has none
             // over SSH.
-            => Connecting.SignsInAtSSHPeersWithItsKey && Connections is not null
+            => SignsInAtSSHPeersWithItsKey && Connections is not null
                    ? [.. Connections.Connections.Where (entry => entry.IsSSH).
                                                  Select(entry => entry.URL.Host.ToString())]
                    : [];

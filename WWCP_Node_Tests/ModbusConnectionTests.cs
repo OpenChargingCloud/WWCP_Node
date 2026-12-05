@@ -76,9 +76,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         private ConnectionStore AStore(ConnectionRules? Rules = null)
 
-            => new (Path.Combine(directory, "connections")) {
-                   Rules = Rules ?? new ConnectionRules()
-               };
+            => new (Path.Combine(directory, "connections"), Rules: Rules);
 
         #endregion
 
@@ -173,9 +171,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var store = AStore(new ConnectionRules {
                                    Types     = [ ConnectionType.MeterReader ],
-                                   Outbound  = false,
-                                   OCPP1_6   = false
-                               });
+                                   Outbound  = false
+                                                                  });
 
             Assert.That(store.TryAddConnection(I18NString.Create("The station"), URL.Parse("ssh://cs001@127.0.0.1:2222"), "MeterReader", true, null, null,
                                                out var inbound, out var error,

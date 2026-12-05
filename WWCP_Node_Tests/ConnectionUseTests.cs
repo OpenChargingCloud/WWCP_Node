@@ -77,11 +77,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// </summary>
         private ConnectionStore AStore(ConnectionRules? Rules = null)
 
-            => new (Path.Combine(directory, "connections")) {
-                   Rules = Rules ?? new ConnectionRules {
-                                        Types = [ .. ConnectionRules.Every, ConnectionType.EMSP ]
-                                    }
-               };
+            => new (Path.Combine(directory, "connections"),
+                    Rules: Rules ?? new ConnectionRules {
+                                        Types            = [ .. ConnectionRules.Every, ConnectionType.EMSP ],
+                                        PrimaryByItself  = ConnectionUse.OCPP,
+                                        RoutesOver       = new HashSet<ConnectionUse> { ConnectionUse.OCPP }
+                                    });
 
         #endregion
 

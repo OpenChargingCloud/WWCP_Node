@@ -186,10 +186,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         public Func<String, String?>?              WhyInboundNameIsTaken     { get; set; }
 
         /// <summary>
-        /// What this kind of node writes down as a connection, and what
-        /// not. Untold, everything a node that connects to its back end does.
+        /// What this kind of node writes down as a connection, and what not,
+        /// and what its protocols say of their connections - given when the
+        /// store is made, so the first read of the files holds to them.
         /// </summary>
-        public ConnectionRules                     Rules                     { get; set; } = new ();
+        public ConnectionRules                     Rules                     { get; }
 
         /// <summary>
         /// What the node calls itself in what this store says: "this station
@@ -259,8 +260,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         }
 
         /// <summary>
-        /// What the endpoints of the given peer carry - OCPP for one without
-        /// endpoints.
+        /// What the endpoints of the given peer carry - for one without
+        /// endpoints, what a connection that says nothing does.
         /// </summary>
         public ConnectionUse UseOf(PeerEntry Peer)
         {
@@ -269,9 +270,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         }
 
         /// <summary>
-        /// The primary of every protocol that has one: OCPP's - the back end in
-        /// charge of this node -, and that of any other protocol somebody made
-        /// one of (round 3 of Node-Connections-Concept.md).
+        /// The primary of every protocol that has one: that of the protocol the
+        /// rules give one by itself - the back end in charge of this node -, and
+        /// that of any other protocol somebody made one of (round 3 of
+        /// Node-Connections-Concept.md).
         /// </summary>
         public IReadOnlyDictionary<ConnectionUse, PeerEntry> Primaries
         {
@@ -400,13 +402,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// yet, beside one named <see cref="OldDirectoryName"/>, is that one: it
         /// is moved, once, as a whole - see <see cref="MoveTheOldDirectory"/>.
         /// </remarks>
-        public ConnectionStore(String?        Path           = null,
-                               TimeProvider?  TimeProvider   = null,
-                               String?        NodeNoun       = null)
+        /// <param name="Path">The directory.</param>
+        /// <param name="TimeProvider">What the time is.</param>
+        /// <param name="NodeNoun">What the node calls itself.</param>
+        /// <param name="Rules">What this kind of node writes down as a connection, and what its protocols say of their connections; untold, nothing a protocol says.</param>
+        public ConnectionStore(String?           Path           = null,
+                               TimeProvider?     TimeProvider   = null,
+                               String?           NodeNoun       = null,
+                               ConnectionRules?  Rules          = null)
         {
 
             this.TimeProvider  = TimeProvider ?? System.TimeProvider.System;
             this.nodeNoun      = NodeNoun;
+            this.Rules         = Rules ?? new ();
             this.Path          = MoveTheOldDirectory(System.IO.Path.GetFullPath(Path ?? DefaultDirectoryName));
 
             Reload();
@@ -1731,7 +1739,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             if (inbound)
                 remoteNodeId = null;
 
-            if (!Rules.Check(url, type, version, inbound, remoteNodeId, out Error, NodeNoun))
+            if (!Rules.Check(url, type, ProtocolOf(type, version, ocpiVersion, openADRBinding), inbound, remoteNodeId, out Error, NodeNoun))
                 return false;
 
             if (remoteNodeId is not null && WhyItLeadsToNoSuchNode?.Invoke(remoteNodeId) is String noSuchNode)
@@ -1788,14 +1796,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 connections[entry.Id] = entry;
 
                 // A peer of its own, with this one endpoint: the primary if it
-                // connects by itself and nothing else of OCPP is in charge, an
-                // observer if it connects by itself, a service if not. A
-                // connection of any other protocol is the primary of it only
-                // where somebody makes it one: an observer.
+                // connects by itself, carries the protocol whose back end is in
+                // charge of the node and nothing else of it is, an observer if
+                // it connects by itself, a service if not. A connection of any
+                // other protocol is the primary of it only where somebody makes
+                // it one: an observer.
                 var peer = NewPeerOf(entry);
                 peer.Role = !entry.AutoConnect
                                 ? PeerRole.Service
-                                : entry.Use != ConnectionUse.OCPP || peers.Values.Any(other => other.Role == PeerRole.Primary && UseOfUnlocked(other) == ConnectionUse.OCPP)
+                                : entry.Use != Rules.PrimaryByItself || peers.Values.Any(other => other.Role == PeerRole.Primary && UseOfUnlocked(other) == entry.Use)
                                       ? PeerRole.Observer
                                       : PeerRole.Primary;
                 peers[peer.Id] = peer;
@@ -2066,15 +2075,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 if (inbound)
                     remoteNodeId = null;
 
-                if (!Rules.Check(url, type, version, inbound, remoteNodeId, out Error, NodeNoun))
-                    return false;
-
-                if (remoteNodeId is not null && WhyItLeadsToNoSuchNode?.Invoke(remoteNodeId) is String noSuchNode)
-                {
-                    Error = noSuchNode;
-                    return false;
-                }
-
                 // Kept where the change does not say, and it carries OCPI still.
                 if (!ConnectionEntry.ValidateOCPIVersion(type,
                                                          OCPIVersion ?? (ConnectionEntry.UseOf(type) == ConnectionUse.OCPI ? entry.OCPIVersion : null),
@@ -2094,6 +2094,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                                      out var ven,
                                                      out Error))
                     return false;
+
+                if (!Rules.Check(url, type, ProtocolOf(type, version, ocpiVersion, openADRBinding), inbound, remoteNodeId, out Error, NodeNoun))
+                    return false;
+
+                if (remoteNodeId is not null && WhyItLeadsToNoSuchNode?.Invoke(remoteNodeId) is String noSuchNode)
+                {
+                    Error = noSuchNode;
+                    return false;
+                }
 
                 if (inbound &&
                     (!CheckInbound(url, hostKey, keyPins, rawPublicKeys, keyTrustOnFirstUse, pins, httpVersion ?? entry.HTTPVersion, out Error) ||
@@ -3463,10 +3472,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// on. Every connection becomes a peer of its own, but a CSMSBackup,
         /// which becomes the next endpoint of the one CSMS of its OCPP version,
         /// where there is exactly one. The oldest connection that connects by
-        /// itself makes its peer the primary; the oldest of the other OCPP
-        /// version makes its peer a successor, since the model has one back end
-        /// in charge where there were two, one per OCPP node; every other peer
-        /// connected to by itself is an observer, and one that is not a service.
+        /// itself, of the protocol the rules give a primary by itself, makes its
+        /// peer the primary; the oldest of the other OCPP version makes its peer
+        /// a successor, since the model has one back end in charge where there
+        /// were two, one per OCPP node; every other peer connected to by itself
+        /// is an observer, and one that is not a service.
         ///
         /// connections.json is left as it was, for a station of an older
         /// version; it is not read again. The migration is told, line by line,
@@ -3512,17 +3522,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             foreach (var peer in peers.Values)
                 peer.Role = IsConnectedTo(peer) ? PeerRole.Observer : PeerRole.Service;
 
-            if (OldestConnected() is PeerEntry primary)
+            if (Rules.PrimaryByItself is ConnectionUse inCharge &&
+                OldestConnected(inCharge) is PeerEntry primary)
             {
 
                 primary.Role = PeerRole.Primary;
 
-                var otherVersion = primary.OCPPVersion == OCPPVersion.OCPP1_6 ? OCPPVersion.OCPP2_1 : OCPPVersion.OCPP1_6;
-
-                if (OldestConnected(otherVersion) is PeerEntry successor)
+                if (OldestConnected(inCharge, Besides: primary.OCPPVersion) is PeerEntry successor)
                 {
                     successor.Role = PeerRole.Successor;
-                    notes.Add($"Peer {successor.Id} '{successor.Description.FirstText()}' was in charge of the {ConnectionEntry.AsText(otherVersion)} node, " +
+                    notes.Add($"Peer {successor.Id} '{successor.Description.FirstText()}' was in charge of the {ConnectionEntry.AsText(successor.OCPPVersion)} node, " +
                               $"as '{primary.Description.FirstText()}' was of the {ConnectionEntry.AsText(primary.OCPPVersion)} one. The {NodeNoun} has one primary now, " +
                               $"so it is a successor: connected to and registered with as before, and held to a successor's rights once they apply.");
                 }
@@ -3618,10 +3627,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 }
             }
 
-            // Only OCPP is given a primary by itself: the back end in charge of
-            // the station.
-            if (!peers.Values.Any(peer => peer.Role == PeerRole.Primary && UseOfUnlocked(peer) == ConnectionUse.OCPP) &&
-                OldestConnected() is PeerEntry next)
+            // Only the protocol the rules say is given a primary by itself: the
+            // back end in charge of the node.
+            if (Rules.PrimaryByItself is ConnectionUse inCharge &&
+                !peers.Values.Any(peer => peer.Role == PeerRole.Primary && UseOfUnlocked(peer) == inCharge) &&
+                OldestConnected(inCharge) is PeerEntry next)
             {
                 notes.Add($"Switchover: peer {next.Id} '{next.Description.FirstText()}' is the primary now, as the oldest peer connected to by itself; it was {next.Role.WithArticle()}.");
                 next.Role = PeerRole.Primary;
@@ -3655,14 +3665,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         /// <summary>
         /// What the endpoints of the given peer carry: what its first endpoint
-        /// does - they are alternatives of one another -, and OCPP for a peer
-        /// without endpoints. Called under the lock.
+        /// does - they are alternatives of one another -, and for a peer without
+        /// endpoints what a connection that says nothing does: what the rules
+        /// make the first kind of connection. Called under the lock.
         /// </summary>
         private ConnectionUse UseOfUnlocked(PeerEntry Peer)
 
             => Peer.EndpointIds.
                    Select        (id => connections.GetValueOrDefault(id)).
-                   FirstOrDefault(entry => entry is not null)?.Use ?? ConnectionUse.OCPP;
+                   FirstOrDefault(entry => entry is not null)?.Use ?? ConnectionEntry.UseOf(Rules.DefaultType);
 
         /// <summary>
         /// Whether one of the endpoints of the given peer connects by itself.
@@ -3670,14 +3681,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         private Boolean IsConnectedTo(PeerEntry Peer)
 
             => Peer.EndpointIds.Any(id => connections.TryGetValue(id, out var entry) && entry.AutoConnect);
-
-        /// <summary>
-        /// Whether the endpoints of the given peer carry OCPP - or what they
-        /// carry is not known, as of a peer without endpoints.
-        /// </summary>
-        private Boolean CarriesOCPP(PeerEntry Peer)
-
-            => !Peer.EndpointIds.Any(id => connections.TryGetValue(id, out var entry) && entry.Use != ConnectionUse.OCPP);
 
         /// <summary>
         /// The protocol and version a connection to what is at the given end
@@ -3708,13 +3711,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                    Min();
 
         /// <summary>
-        /// The peer this station has connected to first, of the given OCPP version
-        /// or of both - of OCPP: a peer of OCPI is in charge of nothing.
+        /// The peer of the given protocol this node has connected to first - of
+        /// every version of it, or of all but the given one.
         /// </summary>
-        private PeerEntry? OldestConnected(OCPPVersion? Version = null)
+        /// <param name="Use">The protocol.</param>
+        /// <param name="Besides">The version the peer does not speak.</param>
+        private PeerEntry? OldestConnected(ConnectionUse  Use,
+                                           OCPPVersion?   Besides   = null)
 
             => peers.Values.
-                   Where  (peer => peer.Enabled && IsConnectedTo(peer) && CarriesOCPP(peer) && (Version is null || peer.OCPPVersion == Version)).
+                   Where  (peer => peer.Enabled && IsConnectedTo(peer) && UseOfUnlocked(peer) == Use && (Besides is null || peer.OCPPVersion != Besides)).
                    OrderBy(FirstConnectedAt).
                    ThenBy (peer => peer.Id, StringComparer.Ordinal).
                    FirstOrDefault();
@@ -4401,7 +4407,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                pinSetSigners.Select(signer => signer.ToJSON()))),
 
                            new JProperty("connectionTypes",        new JArray(Rules.Types.Select(type => type.ToString()))),
-                           new JProperty("ocppVersions",           Rules.OCPP1_6 ? new JArray("OCPP2.1", "OCPP1.6") : new JArray("OCPP2.1")),
+                           new JProperty("ocppVersions",           new JArray(Enum.GetValues<OCPPVersion>().
+                                                                                   Where  (version => Rules.Speaks(version)).
+                                                                                   Reverse().                               // the newest first
+                                                                                   Select (version => ConnectionEntry.AsText(version)))),
 
                            // What this kind of node writes down, for the page
                            // that offers it.
