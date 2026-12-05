@@ -63,8 +63,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         private static readonly Permission  UseNTSKE   = Permission.Run("ntske");
 
-        private static readonly IPPort      ntsKEPort  = TestPorts.Free();
-        private static readonly IPPort      ntpPort    = FindFreeUDPPort();
+        private Socket?                     ntsKESocket;
+        private Socket?                     ntpSocket;
+        private IPPort                      ntpPort;
 
         private NTSServer?                  server;
 
@@ -119,16 +120,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         /// <summary>
         /// The NTS server whose keys and cookies the node hands out: no SSH listener of its own, the
-        /// node's is the one.
+        /// node's is the one. It is handed sockets the fixture holds (<see cref="TestSockets"/>), not
+        /// ports it would have to bind after the fixture let go of them.
         /// </summary>
         [OneTimeSetUp]
         public async Task StartTheTimeServer()
         {
 
+            ntsKESocket = TestSockets.ListeningTCP();
+            ntpSocket   = TestSockets.BoundUDP();
+            ntpPort     = TestSockets.PortOf(ntpSocket);
+
             server = new NTSServer(
-                         NTSKEPort:           ntsKEPort,
-                         NTSPort:             ntpPort,
-                         MasterKeysFilePath:  null
+                         MasterKeysFilePath:     null,
+                         InheritedNTPSockets:    [ ntpSocket ],
+                         InheritedNTSKESockets:  [ ntsKESocket ]
                      );
 
             await server.Start();
@@ -138,8 +144,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         [OneTimeTearDown]
         public async Task StopTheTimeServer()
         {
+
             if (server is not null)
                 await server.DisposeAsync();
+
+            // The server never closes a socket it was handed.
+            ntsKESocket?.Dispose();
+            ntpSocket?.  Dispose();
+
         }
 
         [SetUp]
@@ -442,7 +454,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                           Credentials    = [ Key ]
                                       });
 
-        private static NTSClient NewNTSClient()
+        private NTSClient NewNTSClient()
 
             => new (
                    DomainName.Localhost,
@@ -531,12 +543,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             return Said(What);
 
-        }
-
-        private static IPPort FindFreeUDPPort()
-        {
-            using var udpClient = new UdpClient(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
-            return IPPort.Parse(((IPEndPoint) udpClient.Client.LocalEndPoint!).Port);
         }
 
         #endregion
