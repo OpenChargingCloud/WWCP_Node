@@ -188,8 +188,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// <summary>
         /// What this kind of node writes down as a connection, and what
         /// not. Untold, everything a node that connects to its back end does.
+        /// Best given when the store is made, so that its first read of the
+        /// files holds to them.
         /// </summary>
-        public ConnectionRules                     Rules                     { get; set; } = new ();
+        public ConnectionRules                     Rules                     { get; set; }
 
         /// <summary>
         /// What the node calls itself in what this store says: "this station
@@ -400,13 +402,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// yet, beside one named <see cref="OldDirectoryName"/>, is that one: it
         /// is moved, once, as a whole - see <see cref="MoveTheOldDirectory"/>.
         /// </remarks>
-        public ConnectionStore(String?        Path           = null,
-                               TimeProvider?  TimeProvider   = null,
-                               String?        NodeNoun       = null)
+        /// <param name="Path">The directory.</param>
+        /// <param name="TimeProvider">What the time is.</param>
+        /// <param name="NodeNoun">What the node calls itself.</param>
+        /// <param name="Rules">What this kind of node writes down as a connection, and what not; untold, everything a node that connects to its back end does.</param>
+        public ConnectionStore(String?           Path           = null,
+                               TimeProvider?     TimeProvider   = null,
+                               String?           NodeNoun       = null,
+                               ConnectionRules?  Rules          = null)
         {
 
             this.TimeProvider  = TimeProvider ?? System.TimeProvider.System;
             this.nodeNoun      = NodeNoun;
+            this.Rules         = Rules ?? new ();
             this.Path          = MoveTheOldDirectory(System.IO.Path.GetFullPath(Path ?? DefaultDirectoryName));
 
             Reload();
