@@ -232,6 +232,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
         }
 
         /// <summary>
+        /// After how many attempts of a connection in a row its far end refused
+        /// because another connection of this node's identity is alive there -
+        /// a WebSocket upgrade answered 409, an SSH HELLO refused with
+        /// "connection-exists" - the Connections page warns of it beside the
+        /// connection (white paper "EVQI Transport", section 12.6). Zero warns
+        /// never; a connection closed with 4000 is warned of at once.
+        /// </summary>
+        public UInt32 DuplicateRefusalsToWarn { get; set; } = 3;
+
+        /// <summary>
         /// How many WebSocket clients the two OCPP nodes are holding.
         /// </summary>
         /// <remarks>
@@ -673,6 +683,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                               ? $"{where} was not believed: {keyPins.WhyRefused()}"
                               : unreached
                               ? $"{where} could not be reached: the attempt ended before anything could be asked of it"
+                              : response.HTTPStatusCode == HTTPStatusCode.Conflict
+                              ? $"{where} did not become a WebSocket connection: {response.HTTPStatusCode}, another connection of this {NodeNoun}'s identity is alive there"
                               : $"{where} did not become a WebSocket connection: {response.HTTPStatusCode}") +
                          (keepsTrying
                               ? "; it is tried again by itself, and said here when it gets through."
@@ -1582,6 +1594,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             };
 
+            // What its far end says of another connection of this node's
+            // identity: a HELLO refused with "connection-exists", and a CLOSE
+            // with 4000 or 4001.
+            Client.OnDuplicateSignal  += (timestamp, client, signal, refusalsInARow, nextAttemptIn, cancellationToken) => {
+
+                if (!IsLetGo(Client))
+                    HeardOfAnotherConnection(Connection, "HELLO refused with \"connection-exists\"", signal, refusalsInARow);
+
+                return Task.CompletedTask;
+
+            };
+
             // After every attempt the client made by itself that failed: before
             // the first connection, and to come back after a drop.
             Client.OnConnectFailed    += (timestamp, client, error, attempt, nextAttemptIn, cancellationToken) => {
@@ -2025,6 +2049,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             };
 
+            // What its far end says of another connection of this node's
+            // identity: a 409, and a close with 4000 or 4001.
+            Client.OnDuplicateSignal += (timestamp, sender, signal, refusalsInARow, nextAttemptIn, cancellationToken) => {
+
+                if (Client.ReconnectPolicy is not null)
+                    HeardOfAnotherConnection(Connection, "409", signal, refusalsInARow);
+
+                return Task.CompletedTask;
+
+            };
+
             // Sent for every connection the client opens from here on: the first
             // one a connection that failed at the start gets, or the next one
             // after a loss.
@@ -2190,6 +2225,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         }
 
+        /// <remarks>
+        /// What its far end said of another connection of this node's identity
+        /// stays beside it, as long as it is connected to the same place - see
+        /// <see cref="HeardOfAnotherConnection"/>.
+        /// </remarks>
         /// <returns>The while after which an answer that meant no is dialled again, if it is.</returns>
         protected TimeSpan? Record(ConnectionEntry Connection, ConnectionStatus Status, String What)
         {
@@ -2201,7 +2241,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                              What,
                                              Connection.Description,
                                              Connection.URL,
-                                             Connection.OCPPVersion
+                                             Connection.OCPPVersion,
+                                             AnotherConnection: connectionStates.TryGetValue(Connection.Id, out var before) && before.URL == Connection.URL
+                                                                    ? before.AnotherConnection
+                                                                    : null
                                          );
 
             // Whether its peer goes on to its next endpoint.
@@ -2230,6 +2273,61 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // One attempt too many, and its peer goes on to its next endpoint.
             EndpointRetries(Connection);
+
+        }
+
+        #endregion
+
+        #region (protected) HeardOfAnotherConnection(Connection, Refused, Signal, RefusalsInARow)
+
+        /// <summary>
+        /// Say what the far end of a connection said of another connection of
+        /// this node's identity (white paper "EVQI Transport", section 12.6): in
+        /// the sentence beside the connection, and as a warning the Connections
+        /// page shows until this node starts again, or the connection is changed
+        /// to another place - after a 4000 at once, after refusals once there
+        /// were <see cref="DuplicateRefusalsToWarn"/> in a row. A 4001 is not
+        /// said: this node's own connection did not answer the probe of its far
+        /// end, which is a network problem, and its loss says so already.
+        /// </summary>
+        /// <param name="Connection">The connection, as it is written down.</param>
+        /// <param name="Refused">How its transport refuses: "409", "HELLO refused with "connection-exists"".</param>
+        /// <param name="Signal">What its far end said.</param>
+        /// <param name="RefusalsInARow">How many attempts in a row were refused since it was last connected.</param>
+        protected void HeardOfAnotherConnection(ConnectionEntry           Connection,
+                                                String                    Refused,
+                                                WebSocketDuplicateSignal  Signal,
+                                                UInt32                    RefusalsInARow)
+        {
+
+            if (Signal == WebSocketDuplicateSignal.Unresponsive)
+                return;
+
+            var superseded  = Signal == WebSocketDuplicateSignal.Superseded;
+
+            var warned      = superseded ||
+                              (DuplicateRefusalsToWarn > 0 && RefusalsInARow >= DuplicateRefusalsToWarn);
+
+            var said        = superseded
+                                  ? $"'{Connection.Description.FirstText()}' was closed by its far end with 4000: another connection of this {NodeNoun}'s identity " +
+                                     "took its place. It stays away for a while, and comes back by itself."
+                                  : $"'{Connection.Description.FirstText()}' was refused {RefusalsInARow} time(s) in a row ({Refused}): another connection of " +
+                                    $"this {NodeNoun}'s identity is alive at its far end. It is tried again by itself, no sooner than its far end asked.";
+
+            lock (connectionStates)
+                if (connectionStates.TryGetValue(Connection.Id, out var state))
+                    connectionStates[Connection.Id] = state with {
+                                                 Said               = said,
+                                                 AnotherConnection  = warned
+                                                                          ? new AnotherConnection(Signal, TimeProvider.GetUtcNow(), RefusalsInARow, Refused)
+                                                                          : state.AnotherConnection
+                                             };
+
+            if (warned)
+                Log.Warning(said, TagsOf(Connection, "connections"));
+
+            else
+                Log.Info   (said, TagsOf(Connection, "connections"));
 
         }
 
@@ -2321,17 +2419,54 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // station pins it to.
             KeyPin? shownKeyPin = null;
 
+            // The stage the test is at (TestStages): what a step is said under
+            // where nothing else is named for it - what arrives on another
+            // thread, a message received, included.
+            var stage = TestStages.Configuration;
+
+            void EnterStage(String Stage)
+            {
+                lock (steps)
+                {
+                    stage = Stage;
+                }
+            }
+
             void Step(String Level, String Text)
+                => StepAt(null, Level, Text);
+
+            // A step of a stage other than the one the test is at: what went
+            // wrong in a stage passed, found out later.
+            void StepAt(String? Stage, String Level, String Text)
             {
                 lock (steps)
                 {
                     if (!done)
                         steps.Add(new JObject(
                             new JProperty("at_ms",  clock.ElapsedMilliseconds),
+                            new JProperty("stage",  Stage ?? stage),
                             new JProperty("level",  Level),
                             new JProperty("text",   Text)
                         ));
                 }
+            }
+
+            // A stage passed is said as a Notice: once, where no step of
+            // that stage said so already.
+            void Passed(String Stage, String Text)
+            {
+
+                Boolean said;
+
+                lock (steps)
+                {
+                    said = steps.Any(step => step.Value<String>("stage") == Stage &&
+                                             step.Value<String>("level") == "notice");
+                }
+
+                if (!said)
+                    StepAt(Stage, "notice", Text);
+
             }
 
             JObject Done(ConnectionEntry? Connection, Boolean OK)
@@ -2340,11 +2475,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 clock.Stop();
 
                 JArray said;
+                String failedAt;
 
                 lock (steps)
                 {
-                    done = true;
-                    said = new JArray(steps);
+
+                    done      = true;
+                    said      = new JArray(steps);
+
+                    // Where it went wrong: the first error, and not what
+                    // followed from it - a key not believed is why the
+                    // handshake that follows fails.
+                    failedAt  = steps.FirstOrDefault(step => step.Value<String>("level") == "error")?.
+                                      Value<String>("stage") ?? stage;
+
                 }
 
                 var result = new JObject(
@@ -2354,6 +2498,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  new JProperty("runtime_ms",   clock.ElapsedMilliseconds),
                                  new JProperty("steps",        said)
                              );
+
+                if (!OK)
+                    result.Add(new JProperty("failedAt", failedAt));
 
                 if (shownKeyPin is not null)
                     result.Add(new JProperty("serverKeyPin", shownKeyPin.ToHex()));
@@ -2486,6 +2633,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             SshHostKeyTrust?      sshTrust      = null;
             ServerKeyPinTrust?    keyPins       = null;
             SslPolicyErrors?      caSaid        = null;
+            String?               provesWith    = null;
 
             if (connection.IsSSH)
             {
@@ -2564,15 +2712,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 Step("info", $"It will prove itself with {proves}.");
 
+                if (basic is not null || totp is not null || certificates is not null)
+                    provesWith = proves;
+
             }
 
             if (!connection.AutoConnect)
                 Step("info", $"This is not one the {NodeNoun} connects to by itself. A test that gets through does not " +
                              "change that - it only says that it could.");
 
+            Passed(TestStages.Configuration, "Nothing in its settings keeps it from being tried.");
+
             #endregion
 
             #region Does the name resolve
+
+            EnterStage(TestStages.NameResolution);
 
             var host = connection.URL.Host.ToString();
 
@@ -2589,8 +2744,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 addresses = [.. await NameResolution.ResolveAsync(host, NameResolver, CancellationToken)];
 
-                if (!System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _))
-                    Step("info", $"'{host}' resolves to {String.Join(", ", addresses.Take(8).Select(address => address.ToString()))}.");
+                Step("notice", System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _)
+                                   ? $"'{host}' is an address: there is no name to look up."
+                                   : $"'{host}' resolves to {String.Join(", ", addresses.Take(8).Select(address => address.ToString()))}.");
 
             }
             catch (OperationCanceledException)
@@ -2623,6 +2779,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // one. Measured, against a port nothing was listening on. So the
             // reachable-or-not question is settled here, before anything can
             // invent an answer to it.
+            EnterStage(TestStages.Connection);
+
             var port = connection.URL.Port?.ToUInt16() ?? (connection.IsSSH    ? (UInt16)  22
                                                          : connection.IsSecure ? (UInt16) 443
                                                                                : (UInt16)  80);
@@ -2634,7 +2792,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 await probe.ConnectAsync(addresses, port, CancellationToken);
 
-                Step("info", $"A TCP connection to {host}:{port} was accepted.");
+                Step("notice", $"A TCP connection to {host}:{port} was accepted.");
 
             }
             catch (OperationCanceledException)
@@ -2665,7 +2823,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             #endregion
 
             if (connection.IsSSH)
-                return await TestOverSSH(connection, sshLogin!, sshTrust!, asked, Step, Done, CancellationToken);
+                return await TestOverSSH(connection, sshLogin!, sshTrust!, asked, Step, StepAt, EnterStage, Passed, Done, CancellationToken);
 
             WebSocketClient? client = null;
 
@@ -2758,6 +2916,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // As the connecting would: over the version of HTTP the form names.
                 client.WebSocketOver = connection.HTTPVersion;
 
+                // One call makes the TLS handshake and the upgrade both: what
+                // it says of the server is said under ServerAuthentication
+                // below, once it is known.
+                EnterStage(TestStages.Handshake);
+
                 Step("info", $"Connecting, offering {String.Join(", ", SubProtocolsOf(connection))}" +
                              connection.HTTPVersion switch {
                                  WebSocketHTTPVersion.HTTP3    => ", over HTTP/3 and nothing else",
@@ -2784,7 +2947,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     shownKeyPin = keyPins.Shown;
 
                 if (keyPins?.LastValidation is KeyPinValidation validation)
-                    Step(validation.IsAccepted ? "info" : "error",
+                    StepAt(TestStages.ServerAuthentication,
+                           validation.IsAccepted ? "notice" : "error",
                          validation.Outcome switch {
                              KeyPinOutcome.Accepted  => $"The server showed a key whose key pin is {validation.Pin}, one of those pinned.",
                              KeyPinOutcome.Learned   => $"The server showed a key whose key pin is {validation.Pin}. None is pinned, so it was believed for this test. " +
@@ -2795,7 +2959,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 else if (judged is not null)
                 {
 
-                    Step(judged.Accepted ? "info" : "error",
+                    StepAt(TestStages.ServerAuthentication,
+                           judged.Accepted ? "notice" : "error",
                          judged.Accepted
                              ? $"The server showed the certificate {judged.CertificateFingerprint}, which this {NodeNoun} accepts" +
                                (judged.RootFingerprint is not null ? $": its chain ends at the root {judged.RootFingerprint} ({judged.RootKeyPin})" : "") +
@@ -2807,15 +2972,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     // which root vouched for it, what it is held to, what it
                     // showed instead.
                     foreach (var (level, text) in judged.Steps)
-                        Step(level, text);
+                        StepAt(TestStages.ServerAuthentication, level, text);
 
                     if (judged.Accepted && connection.Pins is { TrustOnFirstUse: not protocols.WWCP.Node.Configuration.TrustOnFirstUse.None } learning)
-                        Step("info", $"A test writes nothing down: the first connection this {NodeNoun} makes holds the server to its {protocols.WWCP.Node.Configuration.TrustOnFirstUseExtensions.AsText(learning.TrustOnFirstUse)}.");
+                        StepAt(TestStages.ServerAuthentication, "info", $"A test writes nothing down: the first connection this {NodeNoun} makes holds the server to its {protocols.WWCP.Node.Configuration.TrustOnFirstUseExtensions.AsText(learning.TrustOnFirstUse)}.");
 
                 }
 
                 else if (shownKeyPin is not null)
-                    Step(caSaid == SslPolicyErrors.None ? "info" : "error",
+                    StepAt(TestStages.ServerAuthentication,
+                           caSaid == SslPolicyErrors.None ? "notice" : "error",
                          caSaid == SslPolicyErrors.None
                              ? $"The server showed a certificate this {NodeNoun}'s trust store accepts, for a key whose key pin is {shownKeyPin}."
                              : $"The server showed a certificate this {NodeNoun}'s trust store does not accept ({caSaid}), for a key whose key pin is " +
@@ -2824,7 +2990,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (response.HTTPStatusCode != HTTPStatusCode.SwitchingProtocols)
                 {
 
-                    Step("error", $"It did not become a WebSocket connection: {response.HTTPStatusCode}.");
+                    // A 401 or a 403 is the server not letting this node in:
+                    // its password, its one-time password or its certificate.
+                    StepAt(response.HTTPStatusCode == HTTPStatusCode.Unauthorized ||
+                           response.HTTPStatusCode == HTTPStatusCode.Forbidden
+                               ? TestStages.ClientAuthentication
+                               : null,
+                           "error", $"It did not become a WebSocket connection: {response.HTTPStatusCode}.");
 
                     // The socket was accepted a moment ago, so whatever is
                     // there either refused the upgrade or dropped the
@@ -2853,6 +3025,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     Step("info", $"The WebSocket was opened over HTTP/{ConnectionEntry.AsText(over)}" +
                                  (connection.HTTPVersion == WebSocketHTTPVersion.Auto && connection.IsSecure ? ", which the server chose" : "") +
                                  ".");
+
+                // Let in: what it proved itself with was taken.
+                if (provesWith is not null)
+                    StepAt(TestStages.ClientAuthentication, "notice", $"The server let it in. It proved itself with {provesWith}.");
 
                 var agreedOn = response.FirstOrDefault(header => header.Key.Equals("Sec-WebSocket-Protocol",
                                                                                    StringComparison.OrdinalIgnoreCase)).
@@ -2889,6 +3065,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // The handshake says that something took the connection. Whether
                 // it speaks OCPP on it - whether a request goes there, is read,
                 // and its answer comes back - is only known once it was asked.
+                EnterStage(TestStages.Probe);
+
                 var answered = asked is null ||
                                await asked.Ask(
                                          async text => speaksCBOR
@@ -2903,9 +3081,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 #region Hold it briefly, then let go
 
+                // An answer with an error is said as a warning: the protocol
+                // is spoken there all the same.
+                if (answered && asked is not null)
+                    Passed(TestStages.Probe, $"The {asked.Action} was answered: {asked.Protocol} is spoken here.");
+
                 Step("info", $"Staying connected for {TestHoldsFor.TotalSeconds:0.#} second(s), to see whether anything is said.");
 
                 await Task.Delay(TestHoldsFor, CancellationToken);
+
+                EnterStage(TestStages.Close);
 
                 Step("info", "Closing.");
 
@@ -2918,7 +3103,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (!answered)
                 {
 
-                    Step("error", $"Closed. The connection can be made, and what the {NodeNoun} asked on it was not answered.");
+                    StepAt(TestStages.Probe, "error", $"Closed. The connection can be made, and what the {NodeNoun} asked on it was not answered.");
 
                     Log.Warning($"The connection test for '{connection.Description.FirstText()}' got through, and its {asked!.Action} was not answered.",
                                 TagsOf(connection, "connections", "test"));
@@ -2942,9 +3127,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 shownKeyPin ??= keyPins?.Shown;
 
                 if (keyPins is not null && keyPins.Refused)
-                    Step("error", $"Not believed: {keyPins.WhyRefused()}. Nothing was asked of it.");
+                    StepAt(TestStages.ServerAuthentication, "error", $"Not believed: {keyPins.WhyRefused()}. Nothing was asked of it.");
 
-                Step("error", $"{e.GetType().Name}: {e.Message}");
+                // A TLS handshake that failed is the server not believed.
+                StepAt(e.GetBaseException() is System.Security.Authentication.AuthenticationException ||
+                       judged?.Accepted == false ||
+                       (caSaid is not null && caSaid != SslPolicyErrors.None)
+                           ? TestStages.ServerAuthentication
+                           : null,
+                       "error", $"{e.GetType().Name}: {e.Message}");
 
                 Log.Warning($"The connection test for '{connection.Description.FirstText()}' failed: {e.Message}", TagsOf(connection, "connections", "test"));
 
@@ -3005,9 +3196,44 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         public const String TestRequestKey = "ocppRequest";
 
+        /// <summary>
+        /// The stages a step of a connection test belongs to, said as "stage"
+        /// of each step and as "failedAt" of a test that did not get through:
+        /// ConnectionTestStageEnumType of the white paper "CSMS Migration",
+        /// section 5.1, in its words.
+        /// </summary>
+        public static class TestStages
+        {
+
+            /// <summary>The connection's settings: URL, credentials, certificate, what will be offered.</summary>
+            public const String Configuration         = "Configuration";
+
+            /// <summary>The host name and the addresses it resolves to.</summary>
+            public const String NameResolution        = "NameResolution";
+
+            /// <summary>The TCP connection.</summary>
+            public const String Connection            = "Connection";
+
+            /// <summary>The TLS handshake, the chain, trust anchors and pins, or the SSH host key.</summary>
+            public const String ServerAuthentication  = "ServerAuthentication";
+
+            /// <summary>HTTP Basic, TOTP, the client certificate, the SSH sign-in.</summary>
+            public const String ClientAuthentication  = "ClientAuthentication";
+
+            /// <summary>The WebSocket upgrade or the SSH subsystem, and the sub-protocol.</summary>
+            public const String Handshake             = "Handshake";
+
+            /// <summary>What is asked once connected, and its answer.</summary>
+            public const String Probe                 = "Probe";
+
+            /// <summary>The close.</summary>
+            public const String Close                 = "Close";
+
+        }
+
         #endregion
 
-        #region (private) TestOverSSH(Connection, Login, Trust, Asked, Step, Done, CancellationToken)
+        #region (private) TestOverSSH(Connection, Login, Trust, Asked, Step, StepAt, EnterStage, Passed, Done, CancellationToken)
 
         /// <summary>
         /// The rest of a connection test over SSH, once a TCP connection could
@@ -3023,6 +3249,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                 SshHostKeyTrust                      Trust,
                                                 ConnectionProbe?                     Asked,
                                                 Action<String, String>               Step,
+                                                Action<String?, String, String>      StepAt,
+                                                Action<String>                       EnterStage,
+                                                Action<String, String>               Passed,
                                                 Func<ConnectionEntry?, Boolean, JObject>  Done,
                                                 CancellationToken                    CancellationToken)
         {
@@ -3078,6 +3307,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
             try
             {
 
+                // One call makes the key exchange, the sign-in and the
+                // subsystem: where it fails is said by what it failed with.
+                EnterStage(TestStages.Handshake);
+
                 Step("info", $"Connecting as '{Login.Username}', asking for {SshSubsystemOf(Connection)} " +
                              $"and offering {String.Join(", ", subprotocols)} ...");
 
@@ -3099,13 +3332,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 }
 
-                Step(Trust.Mismatched ? "warning" : "info",
+                StepAt(TestStages.ServerAuthentication,
+                       Trust.Mismatched ? "warning" : "notice",
                      Trust.Mismatched
                          ? $"The server showed the host key {ShownKey()}, which is none of those pinned; it was believed all the same, as OnPinMismatch " +
                            $"says '{Trust.OnPinMismatch}'. A host key pin is the only check of the server, so it may be anybody."
                          : Trust.Pinned is not null
                                ? $"The server showed the host key {ShownKey()}, one of those pinned."
                                : $"The server showed the host key {ShownKey()}. None is pinned, so it was believed for this test. Pin it to decide yourself.");
+
+                StepAt(TestStages.ClientAuthentication, "notice", $"The server let '{Login.Username}' in.");
 
                 Step("notice", connection.Subprotocol is String agreedOn && agreedOn.Length > 0
                                    ? $"Connected. The server let '{Login.Username}' in and took {agreedOn}."
@@ -3114,6 +3350,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 // As over a WebSocket: whether OCPP is spoken on it is only
                 // known once it was asked.
+                EnterStage(TestStages.Probe);
+
                 var answered = Asked is null ||
                                await Asked.Ask(
                                          async text => (speaksCBOR
@@ -3130,9 +3368,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                          CancellationToken
                                      );
 
+                // An answer with an error is said as a warning: the protocol
+                // is spoken there all the same.
+                if (answered && Asked is not null)
+                    Passed(TestStages.Probe, $"The {Asked.Action} was answered: {Asked.Protocol} is spoken here.");
+
                 Step("info", $"Staying connected for {TestHoldsFor.TotalSeconds:0.#} second(s), to see whether anything is said.");
 
                 await Task.Delay(TestHoldsFor, CancellationToken);
+
+                EnterStage(TestStages.Close);
 
                 Step("info", "Closing.");
 
@@ -3141,7 +3386,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (!answered)
                 {
 
-                    Step("error", $"Closed. The connection can be made, and what the {NodeNoun} asked on it was not answered.");
+                    StepAt(TestStages.Probe, "error", $"Closed. The connection can be made, and what the {NodeNoun} asked on it was not answered.");
 
                     Log.Warning($"The connection test for '{Connection.Description.FirstText()}' got through, and its {Asked!.Action} was not answered.",
                                 TagsOf(Connection, "connections", "test"));
@@ -3161,17 +3406,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
 
                 if (Trust.Refused)
-                    Step("error", $"Not believed: {Trust.WhyRefused()}. Nothing was signed in.");
+                    StepAt(TestStages.ServerAuthentication, "error", $"Not believed: {Trust.WhyRefused()}. Nothing was signed in.");
 
                 else
                 {
 
                     if (Trust.Shown is not null)
-                        Step("info", $"The server showed the host key {ShownKey()}{(Trust.Pinned is not null ? ", one of those pinned" : "")}.");
+                        StepAt(TestStages.ServerAuthentication, "info", $"The server showed the host key {ShownKey()}{(Trust.Pinned is not null ? ", one of those pinned" : "")}.");
 
                     var error = FinalOrNot(e) ?? e;
 
-                    Step("error", error switch {
+                    StepAt(error switch {
+                               SshAuthenticationException     => TestStages.ClientAuthentication,
+                               SshStrictKexRequiredException  => TestStages.ServerAuthentication,
+                               _                              => null
+                           },
+                           "error", error switch {
                                       SshAuthenticationException  => $"The server did not let '{Login.Username}' in: {error.Message} " +
                                                                       $"Its authorized_keys needs this {NodeNoun}'s key: {SshKey.PublicKeyLine}",
                                       SshStrictKexRequiredException

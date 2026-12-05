@@ -300,6 +300,84 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         public PeerMigration? Migration { get; private set; }
 
         /// <summary>
+        /// How many CloseConnection requests one sender may make of this node
+        /// in a minute, unless it was said otherwise ("CSMS Migration with
+        /// EVQI Transport Extensions", section 11, decided 2026-12-05).
+        /// </summary>
+        public const UInt32 DefaultCloseConnectionsPerMinute  = 3;
+
+        /// <summary>
+        /// How many TestConnection requests one sender may make of this node in
+        /// a minute, unless it was said otherwise.
+        /// </summary>
+        public const UInt32 DefaultTestConnectionsPerMinute   = 5;
+
+        /// <summary>
+        /// How many CloseConnection requests one sender may make of this node
+        /// in a minute; 0 refuses every one.
+        /// </summary>
+        public UInt32 CloseConnectionsPerMinute { get; private set; } = DefaultCloseConnectionsPerMinute;
+
+        /// <summary>
+        /// How many TestConnection requests one sender may make of this node in
+        /// a minute; 0 refuses every one.
+        /// </summary>
+        public UInt32 TestConnectionsPerMinute  { get; private set; } = DefaultTestConnectionsPerMinute;
+
+        /// <summary>
+        /// Say how many CloseConnection and TestConnection requests one sender
+        /// may make of this node in a minute; null leaves one as it is.
+        /// </summary>
+        public Boolean TrySetConnectionRequestLimits(UInt32?                           CloseConnectionsPerMinute,
+                                                     UInt32?                           TestConnectionsPerMinute,
+                                                     [NotNullWhen(false)] out String?  Error)
+        {
+
+            lock (updateLock)
+            {
+
+                var close  = this.CloseConnectionsPerMinute;
+                var test   = this.TestConnectionsPerMinute;
+
+                this.CloseConnectionsPerMinute  = CloseConnectionsPerMinute ?? close;
+                this.TestConnectionsPerMinute   = TestConnectionsPerMinute  ?? test;
+
+                if (this.CloseConnectionsPerMinute == close && this.TestConnectionsPerMinute == test)
+                {
+                    Error = null;
+                    return true;
+                }
+
+                if (!TrySaveConnections(out Error))
+                {
+                    this.CloseConnectionsPerMinute  = close;
+                    this.TestConnectionsPerMinute   = test;
+                    return false;
+                }
+
+                Notice(LogLevel.Notice, $"One sender may ask this node to close {this.CloseConnectionsPerMinute} and to test {this.TestConnectionsPerMinute} connections a minute now.");
+                return true;
+
+            }
+
+        }
+
+        private JObject? ConnectionRequestLimitsJSON()
+        {
+
+            var json = new JObject();
+
+            if (CloseConnectionsPerMinute != DefaultCloseConnectionsPerMinute)
+                json.Add(new JProperty("closeConnectionsPerMinute", CloseConnectionsPerMinute));
+
+            if (TestConnectionsPerMinute  != DefaultTestConnectionsPerMinute)
+                json.Add(new JProperty("testConnectionsPerMinute",  TestConnectionsPerMinute));
+
+            return json.Count > 0 ? json : null;
+
+        }
+
+        /// <summary>
         /// How often the way the given connection is made was changed since
         /// this store was made: its address, its version, whether it connects by
         /// itself, the credentials it names or what they hold, its certificate,
@@ -654,6 +732,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             if (Migration is not null)
                 json.Add(new JProperty("migration", Migration.ToJSON()));
+
+            // Only where it says something other than the defaults.
+            if (ConnectionRequestLimitsJSON() is JObject limits)
+                json.Add(new JProperty("requestLimits", limits));
 
             PeerProfilesJSON(json);
 
@@ -3437,6 +3519,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             Migration = PeerMigration.TryParse(file["migration"]);
 
+            var requestLimits = file["requestLimits"] as JObject;
+
+            CloseConnectionsPerMinute  = requestLimits?.Value<UInt32?>("closeConnectionsPerMinute") ?? DefaultCloseConnectionsPerMinute;
+            TestConnectionsPerMinute   = requestLimits?.Value<UInt32?>("testConnectionsPerMinute")  ?? DefaultTestConnectionsPerMinute;
+
             ReadPeerProfiles(file);
 
             var droppedRights = false;
@@ -4448,6 +4535,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                            new JProperty("peerRoles",              new JArray(Enum.GetNames<PeerRole>())),
 
                            new JProperty("migration",              Migration?.ToJSON()),
+
+                           new JProperty("requestLimits",          new JObject(
+                               new JProperty("closeConnectionsPerMinute", CloseConnectionsPerMinute),
+                               new JProperty("testConnectionsPerMinute",  TestConnectionsPerMinute)
+                           )),
 
                            new JProperty("pinSetSigners",          new JArray(
                                pinSetSigners.Select(signer => signer.ToJSON()))),

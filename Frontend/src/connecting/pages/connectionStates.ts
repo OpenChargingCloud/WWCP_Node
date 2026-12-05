@@ -1,4 +1,4 @@
-import type { ConnectionState, StationConnection } from '../api/connections';
+import type { AnotherConnection, ConnectionState, StationConnection } from '../api/connections';
 import { nodeNoun } from '../settings';
 
 /**
@@ -28,6 +28,8 @@ export interface StateLine {
     said:   string;
     /** What somebody looking at a connection changed since the start needs to know. */
     notes:  string[];
+    /** What its far end said of another connection of this node's identity, where it said anything worth a warning. */
+    warning?:  string;
 }
 
 
@@ -116,7 +118,39 @@ export function stateLine(entry:  Pick<StationConnection, 'url' | 'ocppVersion' 
     if (entry.inbound !== true && !entry.autoConnect && (state.status === 'connected' || state.status === 'lost' || state.status === 'trying'))
         notes.push(`No longer set to connect by itself. It is hung up as soon as this ${nodeNoun()} has taken the change.`);
 
-    return { chip, tone, when, said: state.said, notes };
+    return state.anotherConnection === undefined
+               ? { chip, tone, when, said: state.said, notes }
+               : { chip, tone, when, said: state.said, notes, warning: anotherConnectionWarning(state.anotherConnection, now) };
+
+}
+
+
+/**
+ * The warning beside a connection whose far end said that another connection
+ * of this node's identity took its place, or kept it out (white paper "EVQI
+ * Transport", section 12.6).
+ *
+ * Said as what it may be, and not as what it is: from here a stolen password
+ * looks the same as a copy of this node, or one it replaced that is still
+ * switched on. Its back end sees the address of the other connection, and so is
+ * where to look. And it stays when the connection is back: what happened
+ * happened, and somebody arriving later is the one who needs to know.
+ *
+ * @param another  what the far end said, as the station sent it.
+ * @param now      the station's clock when it said so.
+ */
+export function anotherConnectionWarning(another: AnotherConnection, now: string): string {
+
+    const ago   = `${between(another.at, now)} ago`;
+
+    const what  = another.signal === 'superseded'
+                      ? `${ago}, its back end closed this connection with 4000: another connection of this ${nodeNoun()}'s identity took its place.`
+                      : `Its back end refused this connection ${another.refusalsInARow} times in a row (${another.refused}), the last ${ago}: ` +
+                        `another connection of this ${nodeNoun()}'s identity was alive there.`;
+
+    return `${what} Either another ${nodeNoun()} connects as this one - a copy of it, or one it replaced that is still switched on - ` +
+           `or somebody else has its credentials. Its back end sees the address of the other connection. ` +
+           `This stays here until this ${nodeNoun()} starts again, or the connection is changed.`;
 
 }
 

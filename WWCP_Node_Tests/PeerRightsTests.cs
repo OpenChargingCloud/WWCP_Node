@@ -791,11 +791,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task TheAPI_ShowsAndChangesTheRightsOfAPeer()
         {
 
-            node = new ANode(directory, TestPorts.Free());
-
-            _ = new AnAPI(node);
-
-            await node.Start();
+            // On fresh ports where one was taken under it before it was bound.
+            node = await TestPorts.StartedOnFreshPorts(() => {
+                       var made = new ANode(directory, TestPorts.Free());
+                       _ = new AnAPI(made);
+                       return made;
+                   });
 
             var peer = Peer("A partner");
 

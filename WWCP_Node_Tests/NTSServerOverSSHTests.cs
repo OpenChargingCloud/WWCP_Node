@@ -33,6 +33,7 @@ using org.GraphDefined.Vanaheimr.Norn.NTS;
 
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
+using cloud.charging.open.protocols.WWCP.Node.TestKit;
 
 #endregion
 
@@ -250,6 +251,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
     /// A node whose time server makes its key exchange over SSH: a server of
     /// Norn's own with an SSH listener of its own, which lets the node's key in,
     /// on the loopback interface under a name the node's resolver knows.
+    /// The server is handed sockets the fixture holds (<see cref="TestSockets"/>),
+    /// not ports it would have to bind after the fixture let go of them.
     /// </summary>
     [TestFixture]
     [NonParallelizable]
@@ -260,13 +263,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         private static readonly DomainName   timeServer  = DomainName.Parse("time-ssh.test");
 
-        private static readonly IPPort       tlsPort     = FindFreeTCPPort();
-        private static readonly IPPort       sshPort     = FindFreeTCPPort();
-        private static readonly IPPort       ntpPort     = FindFreeUDPPort();
-
         private static readonly ISshHostKey  nodeKey     = SshHostKey.GenerateEd25519();
         private static readonly String       pinA        = "SHA256:" + new String('A', 43);
         private static readonly String       pinB        = "SHA256:" + new String('B', 43);
+
+        private Socket?     tlsSocket;
+        private Socket?     sshSocket;
+        private Socket?     ntpSocket;
+        private IPPort      sshPort;
+        private IPPort      ntpPort;
 
         private NTSServer?  server;
         private String      hostKey    = "";
@@ -280,13 +285,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task StartTheTimeServer()
         {
 
-            server  = new NTSServer(
-                          NTSKEPort:           tlsPort,
-                          NTSPort:             ntpPort,
-                          MasterKeysFilePath:  null,
-                          SSHPort:             sshPort,
-                          SSHAuthenticator:    SshUserAuthenticator.ForAuthorizedKeys(nodeKey.PublicKeyBlob)
-                      );
+            tlsSocket  = TestSockets.ListeningTCP();
+            sshSocket  = TestSockets.ListeningTCP();
+            ntpSocket  = TestSockets.BoundUDP();
+
+            sshPort    = TestSockets.PortOf(sshSocket);
+            ntpPort    = TestSockets.PortOf(ntpSocket);
+
+            server     = new NTSServer(
+                             MasterKeysFilePath:     null,
+                             SSHAuthenticator:       SshUserAuthenticator.ForAuthorizedKeys(nodeKey.PublicKeyBlob),
+                             InheritedNTPSockets:    [ ntpSocket ],
+                             InheritedNTSKESockets:  [ tlsSocket ],
+                             InheritedSSHSocket:     sshSocket
+                         );
 
             await server.Start();
 
@@ -297,8 +309,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         [OneTimeTearDown]
         public async Task StopTheTimeServer()
         {
+
             if (server is not null)
                 await server.DisposeAsync();
+
+            // The server never closes a socket it was handed.
+            tlsSocket?.Dispose();
+            sshSocket?.Dispose();
+            ntpSocket?.Dispose();
+
         }
 
         [SetUp]
@@ -891,24 +910,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(said,                         Does.Not.Contain("over TLS"));
             });
 
-        }
-
-        #endregion
-
-
-        #region (private static) FindFreeTCPPort() / FindFreeUDPPort()
-
-        private static IPPort FindFreeTCPPort()
-        {
-            using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            return IPPort.Parse(((IPEndPoint) listener.LocalEndpoint).Port);
-        }
-
-        private static IPPort FindFreeUDPPort()
-        {
-            using var udpClient = new UdpClient(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
-            return IPPort.Parse(((IPEndPoint) udpClient.Client.LocalEndPoint!).Port);
         }
 
         #endregion
