@@ -39,6 +39,7 @@ using NTSKeyPair = org.GraphDefined.Vanaheimr.Norn.NTS.KeyPair;
 
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.TestKit;
 using cloud.charging.open.protocols.WWCP.Node.Logging;
 
 using BCBigInteger = Org.BouncyCastle.Math.BigInteger;
@@ -251,8 +252,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         private static readonly DomainName  hostname   = DomainName.Parse("ntske.test");
 
-        private static readonly IPPort      ntsKEPort  = FindFreeTCPPort();
-        private static readonly IPPort      ntpPort    = FindFreeUDPPort();
+        private Socket?                     ntsKESocket;
+        private Socket?                     ntpSocket;
+        private IPPort                      ntsKEPort;
+        private IPPort                      ntpPort;
 
         private readonly Ahead              clock      = new ();
 
@@ -278,9 +281,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var parameters = key.ExportParameters(includePrivateParameters: true);
 
+            // Sockets the fixture holds (TestSockets), not ports the server would
+            // have to bind after the fixture let go of them.
+            ntsKESocket  = TestSockets.ListeningTCP();
+            ntpSocket    = TestSockets.BoundUDP();
+            ntsKEPort    = TestSockets.PortOf(ntsKESocket);
+            ntpPort      = TestSockets.PortOf(ntpSocket);
+
             server  = new NTSServer(
-                          NTSKEPort:           ntsKEPort,
-                          NTSPort:             ntpPort,
                           MasterKeysFilePath:  null,
                           TLSCertificate:      new X509CertificateParser().ReadCertificate(served.RawData),
                           TLSPrivateKey:       new ECPrivateKeyParameters("ECDSA", new BCBigInteger(1, parameters.D), SecObjectIdentifiers.SecP256r1),
@@ -294,7 +302,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                    NotBefore:           Timestamp.Now,
                                                    NotAfter:            Timestamp.Now.AddMonths(1)
                                                ),
-                          TimeProvider:        clock
+                          TimeProvider:        clock,
+                          InheritedNTSKESockets:  [ ntsKESocket ],
+                          InheritedNTPSockets:    [ ntpSocket ]
                       );
 
             await server.Start();
@@ -307,6 +317,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             server?.Dispose();
             ca.    Dispose();
             served.Dispose();
+
+            // The server never closes a socket it was handed.
+            ntsKESocket?.Dispose();
+            ntpSocket?.  Dispose();
         }
 
         [SetUp]
@@ -521,23 +535,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             public override DateTimeOffset GetUtcNow()
                 => TimeProvider.System.GetUtcNow() + By;
 
-        }
-
-        #endregion
-
-        #region (private static) FindFreeTCPPort() / FindFreeUDPPort()
-
-        private static IPPort FindFreeTCPPort()
-        {
-            using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            return IPPort.Parse(((IPEndPoint) listener.LocalEndpoint).Port);
-        }
-
-        private static IPPort FindFreeUDPPort()
-        {
-            using var udpClient = new UdpClient(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
-            return IPPort.Parse(((IPEndPoint) udpClient.Client.LocalEndPoint!).Port);
         }
 
         #endregion
