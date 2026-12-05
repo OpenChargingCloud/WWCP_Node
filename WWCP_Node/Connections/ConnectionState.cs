@@ -21,6 +21,7 @@ using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
 
 #endregion
 
@@ -98,6 +99,49 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
 
     /// <summary>
+    /// What the far end of a connection last said of another connection of
+    /// this node's identity (white paper "EVQI Transport", section 12.6): that
+    /// one took the place of this one - closed with 4000 -, or this one was
+    /// refused again and again while that one is alive - a WebSocket upgrade
+    /// answered 409, an SSH HELLO refused with "connection-exists".
+    /// </summary>
+    /// <remarks>
+    /// Either is what a stolen password looks like from here, or a copy of the
+    /// node, or one it replaced that is still switched on. The node cannot tell
+    /// which; its back end sees the address of the other connection. So it is
+    /// not forgotten once the connection is back: it stays beside it until the
+    /// node starts again, or the connection is changed or removed.
+    /// </remarks>
+    /// <param name="Signal">What the far end said: superseded or refused.</param>
+    /// <param name="At">When it said so, the last time.</param>
+    /// <param name="RefusalsInARow">How many attempts in a row it refused, where it refused.</param>
+    /// <param name="Refused">How the transport refuses: "409", "HELLO refused with "connection-exists"".</param>
+    public sealed record AnotherConnection(WebSocketDuplicateSignal  Signal,
+                                           DateTimeOffset            At,
+                                           UInt32                    RefusalsInARow,
+                                           String                    Refused)
+    {
+
+        #region ToJSON()
+
+        /// <summary>
+        /// What the web interface is told about it.
+        /// </summary>
+        public JObject ToJSON()
+
+            => new (
+                   new JProperty("signal",          Signal == WebSocketDuplicateSignal.Superseded ? "superseded" : "refused"),
+                   new JProperty("at",              At.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")),
+                   new JProperty("refusalsInARow",  RefusalsInARow),
+                   new JProperty("refused",         Refused)
+               );
+
+        #endregion
+
+    }
+
+
+    /// <summary>
     /// What became of one connection this station made, and since when.
     /// </summary>
     /// <remarks>
@@ -115,14 +159,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
     /// <param name="OCPPVersion">Which of the two nodes made it.</param>
     /// <param name="Attempt">While it is tried again: which attempt comes next.</param>
     /// <param name="NextAttemptAt">While it is tried again: when that attempt is made.</param>
-    public sealed record ConnectionState(ConnectionStatus  Status,
-                                         DateTimeOffset    Since,
-                                         String            Said,
-                                         I18NString        Description,
-                                         URL               URL,
-                                         OCPPVersion       OCPPVersion,
-                                         UInt32?           Attempt         = null,
-                                         DateTimeOffset?   NextAttemptAt   = null)
+    /// <param name="AnotherConnection">What its far end last said of another connection of this node's identity, if it said anything worth a warning.</param>
+    public sealed record ConnectionState(ConnectionStatus    Status,
+                                         DateTimeOffset      Since,
+                                         String              Said,
+                                         I18NString          Description,
+                                         URL                 URL,
+                                         OCPPVersion         OCPPVersion,
+                                         UInt32?             Attempt             = null,
+                                         DateTimeOffset?     NextAttemptAt       = null,
+                                         AnotherConnection?  AnotherConnection   = null)
     {
 
         #region AsText(Status)
@@ -167,6 +213,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             if (NextAttemptAt.HasValue)
                 json.Add(new JProperty("nextAttemptAt",  NextAttemptAt.Value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
+
+            if (AnotherConnection is not null)
+                json.Add(new JProperty("anotherConnection",  AnotherConnection.ToJSON()));
 
             return json;
 

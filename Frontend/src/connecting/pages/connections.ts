@@ -1627,6 +1627,7 @@ export const connectionsPage: Page = {
                     <span class="hint">${line.when}</span>
                 </div>
                 <div class="hint">${line.said}</div>
+                ${line.warning === undefined ? nothing : html`<div class="notice warn small">${line.warning}</div>`}
                 ${line.notes.map(note => html`<div class="notice small">${note}</div>`)}
             `;
 
