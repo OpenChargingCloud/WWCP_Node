@@ -5,14 +5,16 @@
  * while somebody relies on it: how long and how soon are counted on the
  * station's clock and not the browser's, a connection changed is said to be
  * connected as it was until the station has taken the change, one in reserve is
- * said to be, and one removed but still connected is not left out.
+ * said to be, one removed but still connected is not left out, and what a far
+ * end said of another connection of the station's identity is warned of, and
+ * stays.
  */
 
 import { strict as assert }  from 'node:assert';
 import { describe, it }      from 'node:test';
 
 import type { ConnectionState } from '../api/connections';
-import { between, noLongerWrittenDown, stateLine } from './connectionStates.ts';
+import { anotherConnectionWarning, between, noLongerWrittenDown, stateLine } from './connectionStates.ts';
 
 
 const connectedTo = { url: 'ws://csms.example.org/cs001', ocppVersion: 'OCPP2.1', autoConnect: true };
@@ -208,6 +210,50 @@ describe('a connection that waits for an admin', () => {
         assert.equal(line?.chip, 'awaiting confirmation');
         assert.equal(line?.tone, 'warn');
         assert.match(line?.when ?? '', /not tried again until an admin confirms the key of its server/);
+
+    });
+
+});
+
+
+describe('another connection of this identity', () => {
+
+    const now = '2020-01-01T01:00:00.000Z';
+
+    it('superseded: when, and what it may be', () => {
+
+        const line = stateLine(connectedTo,
+                               state('lost', { anotherConnection: { signal: 'superseded', at: '2020-01-01T00:55:00.000Z', refusalsInARow: 0, refused: '409' } }),
+                               now);
+
+        assert.match(line?.warning ?? '', /^5 min ago, its back end closed this connection with 4000: another connection of this \S+'s identity took its place\./);
+        assert.match(line?.warning ?? '', /somebody else has its credentials/);
+        assert.match(line?.warning ?? '', /sees the address of the other connection/);
+
+    });
+
+    it('refused: how often in a row, how, and when the last time', () => {
+
+        const warning = anotherConnectionWarning({ signal: 'refused', at: '2020-01-01T00:59:30.000Z', refusalsInARow: 3, refused: 'HELLO refused with "connection-exists"' }, now);
+
+        assert.match(warning, /^Its back end refused this connection 3 times in a row \(HELLO refused with "connection-exists"\), the last 30 s ago: /);
+
+    });
+
+    it('stays beside a connection that is back, since what happened happened', () => {
+
+        const line = stateLine(connectedTo,
+                               state('connected', { anotherConnection: { signal: 'refused', at: '2020-01-01T00:00:00.000Z', refusalsInARow: 4, refused: '409' } }),
+                               now);
+
+        assert.equal(line?.chip, 'connected');
+        assert.match(line?.warning ?? '', /refused this connection 4 times in a row \(409\), the last 1 h 0 min ago/);
+
+    });
+
+    it('is not there where nothing was said of another connection', () => {
+
+        assert.equal(stateLine(connectedTo, state('lost'), now)?.warning, undefined);
 
     });
 

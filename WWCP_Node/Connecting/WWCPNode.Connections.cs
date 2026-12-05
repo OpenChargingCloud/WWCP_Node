@@ -232,6 +232,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
         }
 
         /// <summary>
+        /// After how many attempts of a connection in a row its far end refused
+        /// because another connection of this node's identity is alive there -
+        /// a WebSocket upgrade answered 409, an SSH HELLO refused with
+        /// "connection-exists" - the Connections page warns of it beside the
+        /// connection (white paper "EVQI Transport", section 12.6). Zero warns
+        /// never; a connection closed with 4000 is warned of at once.
+        /// </summary>
+        public UInt32 DuplicateRefusalsToWarn { get; set; } = 3;
+
+        /// <summary>
         /// How many WebSocket clients the two OCPP nodes are holding.
         /// </summary>
         /// <remarks>
@@ -673,6 +683,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                               ? $"{where} was not believed: {keyPins.WhyRefused()}"
                               : unreached
                               ? $"{where} could not be reached: the attempt ended before anything could be asked of it"
+                              : response.HTTPStatusCode == HTTPStatusCode.Conflict
+                              ? $"{where} did not become a WebSocket connection: {response.HTTPStatusCode}, another connection of this {NodeNoun}'s identity is alive there"
                               : $"{where} did not become a WebSocket connection: {response.HTTPStatusCode}") +
                          (keepsTrying
                               ? "; it is tried again by itself, and said here when it gets through."
@@ -1582,6 +1594,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             };
 
+            // What its far end says of another connection of this node's
+            // identity: a HELLO refused with "connection-exists", and a CLOSE
+            // with 4000 or 4001.
+            Client.OnDuplicateSignal  += (timestamp, client, signal, refusalsInARow, nextAttemptIn, cancellationToken) => {
+
+                if (!IsLetGo(Client))
+                    HeardOfAnotherConnection(Connection, "HELLO refused with \"connection-exists\"", signal, refusalsInARow);
+
+                return Task.CompletedTask;
+
+            };
+
             // After every attempt the client made by itself that failed: before
             // the first connection, and to come back after a drop.
             Client.OnConnectFailed    += (timestamp, client, error, attempt, nextAttemptIn, cancellationToken) => {
@@ -2025,6 +2049,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             };
 
+            // What its far end says of another connection of this node's
+            // identity: a 409, and a close with 4000 or 4001.
+            Client.OnDuplicateSignal += (timestamp, sender, signal, refusalsInARow, nextAttemptIn, cancellationToken) => {
+
+                if (Client.ReconnectPolicy is not null)
+                    HeardOfAnotherConnection(Connection, "409", signal, refusalsInARow);
+
+                return Task.CompletedTask;
+
+            };
+
             // Sent for every connection the client opens from here on: the first
             // one a connection that failed at the start gets, or the next one
             // after a loss.
@@ -2190,6 +2225,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         }
 
+        /// <remarks>
+        /// What its far end said of another connection of this node's identity
+        /// stays beside it, as long as it is connected to the same place - see
+        /// <see cref="HeardOfAnotherConnection"/>.
+        /// </remarks>
         /// <returns>The while after which an answer that meant no is dialled again, if it is.</returns>
         protected TimeSpan? Record(ConnectionEntry Connection, ConnectionStatus Status, String What)
         {
@@ -2201,7 +2241,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                              What,
                                              Connection.Description,
                                              Connection.URL,
-                                             Connection.OCPPVersion
+                                             Connection.OCPPVersion,
+                                             AnotherConnection: connectionStates.TryGetValue(Connection.Id, out var before) && before.URL == Connection.URL
+                                                                    ? before.AnotherConnection
+                                                                    : null
                                          );
 
             // Whether its peer goes on to its next endpoint.
@@ -2230,6 +2273,61 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // One attempt too many, and its peer goes on to its next endpoint.
             EndpointRetries(Connection);
+
+        }
+
+        #endregion
+
+        #region (protected) HeardOfAnotherConnection(Connection, Refused, Signal, RefusalsInARow)
+
+        /// <summary>
+        /// Say what the far end of a connection said of another connection of
+        /// this node's identity (white paper "EVQI Transport", section 12.6): in
+        /// the sentence beside the connection, and as a warning the Connections
+        /// page shows until this node starts again, or the connection is changed
+        /// to another place - after a 4000 at once, after refusals once there
+        /// were <see cref="DuplicateRefusalsToWarn"/> in a row. A 4001 is not
+        /// said: this node's own connection did not answer the probe of its far
+        /// end, which is a network problem, and its loss says so already.
+        /// </summary>
+        /// <param name="Connection">The connection, as it is written down.</param>
+        /// <param name="Refused">How its transport refuses: "409", "HELLO refused with "connection-exists"".</param>
+        /// <param name="Signal">What its far end said.</param>
+        /// <param name="RefusalsInARow">How many attempts in a row were refused since it was last connected.</param>
+        protected void HeardOfAnotherConnection(ConnectionEntry           Connection,
+                                                String                    Refused,
+                                                WebSocketDuplicateSignal  Signal,
+                                                UInt32                    RefusalsInARow)
+        {
+
+            if (Signal == WebSocketDuplicateSignal.Unresponsive)
+                return;
+
+            var superseded  = Signal == WebSocketDuplicateSignal.Superseded;
+
+            var warned      = superseded ||
+                              (DuplicateRefusalsToWarn > 0 && RefusalsInARow >= DuplicateRefusalsToWarn);
+
+            var said        = superseded
+                                  ? $"'{Connection.Description.FirstText()}' was closed by its far end with 4000: another connection of this {NodeNoun}'s identity " +
+                                     "took its place. It stays away for a while, and comes back by itself."
+                                  : $"'{Connection.Description.FirstText()}' was refused {RefusalsInARow} time(s) in a row ({Refused}): another connection of " +
+                                    $"this {NodeNoun}'s identity is alive at its far end. It is tried again by itself, no sooner than its far end asked.";
+
+            lock (connectionStates)
+                if (connectionStates.TryGetValue(Connection.Id, out var state))
+                    connectionStates[Connection.Id] = state with {
+                                                 Said               = said,
+                                                 AnotherConnection  = warned
+                                                                          ? new AnotherConnection(Signal, TimeProvider.GetUtcNow(), RefusalsInARow, Refused)
+                                                                          : state.AnotherConnection
+                                             };
+
+            if (warned)
+                Log.Warning(said, TagsOf(Connection, "connections"));
+
+            else
+                Log.Info   (said, TagsOf(Connection, "connections"));
 
         }
 
