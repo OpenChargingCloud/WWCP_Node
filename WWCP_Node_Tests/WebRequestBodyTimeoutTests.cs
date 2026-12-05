@@ -225,10 +225,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ABodyIsGivenWhatTheFileSaysAndNoMore()
         {
 
-            await using (var node = Node(Section: """{ "requestBodyTimeout": 10 }"""))
+            // On a fresh port where one was taken under it before it was bound.
+            await using (var node = await TestKit.TestPorts.StartedOnFreshPorts(() => Node(Section: """{ "requestBodyTimeout": 10 }""")))
             {
-
-                await node.Start();
 
                 var status = await StatusOfASlowBody(node, TimeSpan.FromSeconds(3));
 
@@ -236,10 +235,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             }
 
-            await using (var node = Node(Section: """{ "requestBodyTimeout": 1 }"""))
+            // On a fresh port where one was taken under it before it was bound.
+            await using (var node = await TestKit.TestPorts.StartedOnFreshPorts(() => Node(Section: """{ "requestBodyTimeout": 1 }""")))
             {
-
-                await node.Start();
 
                 var status = await StatusOfASlowBody(node, TimeSpan.FromSeconds(3));
 

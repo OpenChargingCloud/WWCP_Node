@@ -385,17 +385,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task AConnection_IsAskedByTheLoginItCameInUnder()
         {
 
-            node = new TestNode(
-                       directory,
-                       new MessageServerConfiguration(
-                           Enabled:               true,
-                           Address:               IPv4Address.Parse("127.0.0.1"),
-                           TCPPort:               TestPorts.Free(),
-                           ClientAuthentication:  [ WebSocketClientAuthentication.HTTPAuthWithoutTLS ]
-                       )
-                   );
-
-            await node.Start();
+            // On fresh ports where one was taken under it before it was bound.
+            node = await TestPorts.StartedOnFreshPorts(() => new TestNode(
+                                                                 directory,
+                                                                 new MessageServerConfiguration(
+                                                                     Enabled:               true,
+                                                                     Address:               IPv4Address.Parse("127.0.0.1"),
+                                                                     TCPPort:               TestPorts.Free(),
+                                                                     ClientAuthentication:  [ WebSocketClientAuthentication.HTTPAuthWithoutTLS ]
+                                                                 )
+                                                             ));
 
             var password = RandomExtensions.RandomString(32);
             var login    = User_Id.Parse("cpo02");
