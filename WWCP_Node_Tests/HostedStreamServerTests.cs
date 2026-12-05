@@ -213,18 +213,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private async Task<TestNode> StartTheNode(Boolean SSH = false)
         {
 
-            node = new TestNode(
-                       directory,
-                       new MessageServerConfiguration(
-                           Enabled:               true,
-                           Address:               IPv4Address.Parse("127.0.0.1"),
-                           TCPPort:               TestPorts.Free(),
-                           ClientAuthentication:  [ WebSocketClientAuthentication.HTTPAuthWithoutTLS ],
-                           SSH:                   SSH ? new MessageServerSSH(Enabled: true) : null
-                       )
-                   );
-
-            await node.Start();
+            // On fresh ports where one was taken under it before it was bound.
+            node = await TestPorts.StartedOnFreshPorts(() => new TestNode(
+                                                                 directory,
+                                                                 new MessageServerConfiguration(
+                                                                     Enabled:               true,
+                                                                     Address:               IPv4Address.Parse("127.0.0.1"),
+                                                                     TCPPort:               TestPorts.Free(),
+                                                                     ClientAuthentication:  [ WebSocketClientAuthentication.HTTPAuthWithoutTLS ],
+                                                                     SSH:                   SSH ? new MessageServerSSH(Enabled: true) : null
+                                                                 )
+                                                             ));
 
             Assert.Multiple(() => {
                 Assert.That(node.Messages.Running,  Is.True, "The port of OpenADR is switched on, and not running.");

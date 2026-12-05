@@ -200,17 +200,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private async Task<TestNode> StartANodeThatLetsReadersIn()
         {
 
-            node = new TestNode(
-                       directory,
-                       new MessageServerConfiguration(
-                           Enabled:               true,
-                           Address:               IPv4Address.Parse("127.0.0.1"),
-                           TCPPort:               TestPorts.Free(),
-                           ClientAuthentication:  [ WebSocketClientAuthentication.HTTPAuthWithoutTLS ]
-                       )
-                   );
-
-            await node.Start();
+            // On fresh ports where one was taken under it before it was bound.
+            node = await TestPorts.StartedOnFreshPorts(() => new TestNode(
+                                                                 directory,
+                                                                 new MessageServerConfiguration(
+                                                                     Enabled:               true,
+                                                                     Address:               IPv4Address.Parse("127.0.0.1"),
+                                                                     TCPPort:               TestPorts.Free(),
+                                                                     ClientAuthentication:  [ WebSocketClientAuthentication.HTTPAuthWithoutTLS ]
+                                                                 )
+                                                             ));
 
             Assert.That(node.Echo.Running, Is.True, "The WebSocket server of the echo is switched on, and not running.");
 
@@ -328,16 +327,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ASwitchedOffServer_DoesNotListen_AndSaysWhyNothingCanCome()
         {
 
-            node = new TestNode(directory, null);
+            // On fresh ports where one was taken under it before it was bound:
+            // the reader is written down once, and a node made again reads it
+            // back from the connection store.
+            String? inbound = null;
 
-            var inbound = AReader(node, "reader01", RandomExtensions.RandomString(32));
-
-            await node.Start();
+            node = await TestPorts.StartedOnFreshPorts(() => {
+                       var made = new TestNode(directory, null);
+                       inbound ??= AReader(made, "reader01", RandomExtensions.RandomString(32));
+                       return made;
+                   });
 
             Assert.Multiple(() => {
                 Assert.That(node.Echo.Running,                                     Is.False);
                 Assert.That(node.StreamServers,                                    Is.EqualTo(new[] { node.Echo }));
-                Assert.That(node.ConnectionStates.GetValueOrDefault(inbound)?.Said, Does.Contain("is not listening"));
+                Assert.That(node.ConnectionStates.GetValueOrDefault(inbound!)?.Said, Does.Contain("is not listening"));
             });
 
         }
