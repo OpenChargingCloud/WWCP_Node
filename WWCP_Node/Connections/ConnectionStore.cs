@@ -91,8 +91,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         IPinnedTLSEndpoint? IPinnedTLSEndpoints.CopyOf(String Id)
             => CopyOf(Id);
 
-        void IPinnedTLSEndpoints.ConnectAgain(String Id)
-            => ConnectAgain(Id);
+        void IPinnedTLSEndpoints.ConnectAgain(String Id, Boolean AtTheNextConnect)
+            => ConnectAgain(Id, AtTheNextConnect);
 
         #endregion
 
@@ -145,6 +145,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         private readonly Dictionary<String, PeerEntry>            peers            = [];
         private readonly Dictionary<String, Int64>                connectionRevisions    = [];
         private readonly Dictionary<String, Int64>                connectionSaves        = [];
+
+        // The revision from which on a connection that is up is hung up for
+        // the change: one the system made by itself is taken at the next
+        // connect - see HangsUpFromRevisionOf.
+        private readonly Dictionary<String, Int64>                hangsUpFromRevisions   = [];
 
         #endregion
 
@@ -310,6 +315,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         {
             lock (updateLock)
                 return connectionRevisions.GetValueOrDefault(ConnectionId);
+        }
+
+        /// <summary>
+        /// The revision of the given connection from which on one that is up
+        /// is hung up for the change - see <see cref="ConnectionRevisionOf"/>.
+        /// </summary>
+        /// <remarks>
+        /// A change the system makes by itself - the certificate a CSMS signed,
+        /// a signed pin set that makes a connection key-pinned or no longer -
+        /// closes no connection that is up: only an explicit command does
+        /// ("CSMS Migration with EVQI Transport Extensions", section 3.5). It
+        /// raises the revision, but not this one, and is taken the next time
+        /// the connection is made: when it dropped, or was hung up. A
+        /// connection that is up with a revision at or above this one stays
+        /// up.
+        /// </remarks>
+        public Int64 HangsUpFromRevisionOf(String ConnectionId)
+        {
+            lock (updateLock)
+                return Math.Min(hangsUpFromRevisions.GetValueOrDefault(ConnectionId),
+                                connectionRevisions. GetValueOrDefault(ConnectionId));
         }
 
         /// <summary>
@@ -2291,8 +2317,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// certificate a station asked its CSMS for has come.
         /// </summary>
         /// <remarks>
-        /// The connection is connected again, as after a change of its
-        /// certificate by somebody's hand.
+        /// Shown at the next connect: one that is up stays up with the
+        /// certificate it showed, as nobody asked for it to be closed - see
+        /// <see cref="HangsUpFromRevisionOf"/>. One that is not up is
+        /// connected again with it at once.
         /// </remarks>
         /// <param name="Id">The connection.</param>
         /// <param name="CertificateId">The key whose certificate it shows from now on.</param>
@@ -2339,7 +2367,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 }
 
                 var was          = entry.Copy();
-                var revisionWas  = BumpConnectionRevision(Id);
+                var revisionWas  = BumpConnectionRevision(Id, AtTheNextConnect: true);
 
                 entry.Identities = shownNow;
 
@@ -2353,7 +2381,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 Notice(LogLevel.Notice,
                        $"'{entry.Description.FirstText()}' shows the certificate of the key {CertificateId} from now on" +
                        (was.CertificateId is not null ? $", and no longer that of {was.CertificateId}" : "") +
-                        ". It is connected again.");
+                        ", from its next connect on.");
 
                 Error = null;
                 return true;
@@ -3041,9 +3069,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// key-pinned that was checked by its CA, or the other way round - whose
         /// client was made with the validator of the one or the other, and would
         /// go on with it until the next start. That is said in
-        /// <paramref name="KeyPinnedChanged"/>, and the caller connects it again
-        /// with <see cref="ConnectAgain"/> once it answered what asked for the
-        /// change, over the very connection that is hung up then. Every other
+        /// <paramref name="KeyPinnedChanged"/>, and the caller has it connected
+        /// again with <see cref="ConnectAgain"/> once it answered what asked for
+        /// the change: at its next connect, where it is up and its server still
+        /// believed, and at once where not. Every other
         /// change is read at the next handshake, as the key pins are, and drops
         /// nothing.
         /// </para>
@@ -3141,7 +3170,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// follows the connections is told, as after a change written down.
         /// </remarks>
         /// <param name="Id">The connection.</param>
-        public void ConnectAgain(String Id)
+        /// <param name="AtTheNextConnect">Whether one that is up stays up, and is connected again only when it is made next - see <see cref="HangsUpFromRevisionOf"/>.</param>
+        public void ConnectAgain(String   Id,
+                                 Boolean  AtTheNextConnect   = false)
         {
 
             lock (updateLock)
@@ -3150,7 +3181,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 if (!connections.ContainsKey(Id))
                     return;
 
-                BumpConnectionRevision(Id);
+                BumpConnectionRevision(Id, AtTheNextConnect);
 
             }
 
@@ -3298,11 +3329,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// lock; says what the revision was, to put it back where the change
         /// could not be written.
         /// </summary>
-        private Int64 BumpConnectionRevision(String Id)
+        /// <param name="Id">The connection.</param>
+        /// <param name="AtTheNextConnect">Whether it is a change the system made by itself, which a connection that is up takes at its next connect - see <see cref="HangsUpFromRevisionOf"/>.</param>
+        private Int64 BumpConnectionRevision(String   Id,
+                                             Boolean  AtTheNextConnect   = false)
         {
+
             var was = connectionRevisions.GetValueOrDefault(Id);
+
             connectionRevisions[Id] = was + 1;
+
+            // Never above the revision before: one that was put back, as the
+            // change it was raised for could not be written, hangs up nothing.
+            if (!AtTheNextConnect)
+                hangsUpFromRevisions[Id] = was + 1;
+
+            else if (hangsUpFromRevisions.GetValueOrDefault(Id) > was)
+                hangsUpFromRevisions[Id] = was;
+
             return was;
+
         }
 
         /// <summary>

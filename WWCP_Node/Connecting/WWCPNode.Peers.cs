@@ -118,6 +118,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
             /// </summary>
             public Boolean                   DialledAgain { get; set; }
 
+            /// <summary>
+            /// Whether it was up since it was made.
+            /// </summary>
+            public Boolean                   WasUp        { get; set; }
+
+            /// <summary>
+            /// Whether it stays up for a change the system made by itself,
+            /// and is connected again as it is written down when it drops -
+            /// see ConnectionStore.HangsUpFromRevisionOf. Said once.
+            /// </summary>
+            public Boolean                   KeptUpForTheNextConnect  { get; set; }
+
+            /// <summary>
+            /// Whether it dropped while it was changed: what is written down
+            /// now is taken, and its client does not come back as it was.
+            /// </summary>
+            public Boolean                   DroppedWhileChanged      { get; set; }
+
             public CancellationTokenSource   Pause        { get; } = new ();
 
         }
@@ -326,6 +344,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (LiveOf(Connection) is not LiveEndpoint live)
                 return null;
+
+            // Kept up for a change the system made by itself, and down now:
+            // made anew as it is written down, before its client comes back
+            // as it was.
+            if (Status == ConnectionStatus.Connected)
+                live.WasUp = true;
+
+            else if (live.WasUp && !live.DroppedWhileChanged &&
+                     Connections.ConnectionRevisionOf(live.Connection.Id) != live.Revision)
+            {
+                live.DroppedWhileChanged = true;
+                _ = Task.Run(ApplyConnectionChanges);
+            }
 
             switch (Status)
             {
@@ -680,7 +711,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     else if (entry is null || !peer.EndpointIds.Contains(entry.Id))
                         why = $"'{live.Connection.Description.FirstText()}' is no longer an endpoint of '{peer.Description.FirstText()}'";
 
-                    else if (Connections.ConnectionRevisionOf(entry.Id) != live.Revision)
+                    else if (Connections.ConnectionRevisionOf(entry.Id) != live.Revision && !KeptUpForTheNextConnect(live, entry))
                         why = $"'{entry.Description.FirstText()}' was changed";
 
                     // Waiting after an answer that meant no, and saved as it is:
@@ -843,6 +874,41 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 }
 
             }
+
+        }
+
+        #endregion
+
+        #region (private) KeptUpForTheNextConnect(Live, Connection)
+
+        /// <summary>
+        /// Whether the given connection, changed since it was made, stays up
+        /// as it is: it is up, and every change since was one the system made by
+        /// itself - the certificate a CSMS signed, a signed pin set - which is
+        /// taken at its next connect ("CSMS Migration with EVQI Transport
+        /// Extensions", section 3.5: only an explicit command closes a
+        /// connection that is up). Where it drops, it is made anew as it is
+        /// written down then - see EndpointStatus.
+        /// </summary>
+        /// <param name="Live">What is connected to.</param>
+        /// <param name="Connection">The connection as it is written down now.</param>
+        private Boolean KeptUpForTheNextConnect(LiveEndpoint     Live,
+                                                ConnectionEntry  Connection)
+        {
+
+            if (Live.DroppedWhileChanged                                       ||
+                Connections.HangsUpFromRevisionOf(Connection.Id) > Live.Revision ||
+                !IsConnectedNow(Connection.Id))
+                return false;
+
+            if (!Live.KeptUpForTheNextConnect)
+            {
+                Live.KeptUpForTheNextConnect = true;
+                Log.Info($"'{Connection.Description.FirstText()}' was changed by this {NodeNoun} itself, and stays up as it is: it is connected as it is " +
+                          "written down now when it is made next.", TagsOf(Connection, "connections"));
+            }
+
+            return true;
 
         }
 

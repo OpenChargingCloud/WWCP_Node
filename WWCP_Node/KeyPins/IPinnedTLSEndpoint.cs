@@ -207,7 +207,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.KeyPins
         /// Hang the connection up and connect it again, as it is written down now.
         /// </summary>
         /// <param name="Id">The connection.</param>
-        void ConnectAgain(String Id);
+        /// <param name="AtTheNextConnect">Whether one that is up stays up, and is connected as it is written down only when it is made next.</param>
+        void ConnectAgain(String Id, Boolean AtTheNextConnect);
 
         /// <summary>
         /// Write down the key pin of the key the server of a connection that

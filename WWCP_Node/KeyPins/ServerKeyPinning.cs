@@ -644,13 +644,22 @@ namespace cloud.charging.open.protocols.WWCP.Node.KeyPins
         /// A signed SetVariables changed how a wss:// connection believes its server beyond its pins. Where
         /// that forgot a key pin learned on probation - trust on first use switched off - the probation ends
         /// with it: nothing believes that key any more. Where the connection is key-pinned now and was not,
-        /// or the other way round, it is connected again, once the answer is out.
+        /// or the other way round, it is connected again as it is written down now - at its next connect,
+        /// where it is up and its server is still believed.
         /// </summary>
         /// <remarks>
-        /// A connection made with a key that is no longer believed is refused everything until it is hung
-        /// up - the gate let nothing but a pin set through while it was on probation, and would let
-        /// everything through once it is not. It is hung up by being connected again: as one that is no longer
-        /// key-pinned, it is checked by its CA.
+        /// <para>
+        /// A change the system makes by itself closes no connection that is up: only an explicit command
+        /// does ("CSMS Migration with EVQI Transport Extensions", section 3.5). The server of a connection
+        /// that is up was checked when it was made, and is believed until the connection drops; made next,
+        /// it is checked as it is written down then.
+        /// </para>
+        /// <para>
+        /// Not a connection made with a key that is no longer believed: it is refused everything until it
+        /// is hung up - the gate let nothing but a pin set through while it was on probation, and would let
+        /// everything through once it is not. It is hung up once the answer is out, and connected again: as
+        /// one that is no longer key-pinned, it is checked by its CA.
+        /// </para>
         /// </remarks>
         /// <param name="EndpointId">The connection.</param>
         /// <param name="Forgotten">The key pin learned on probation that went with trust on first use; null where none did.</param>
@@ -690,7 +699,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.KeyPins
             if (KeyPinnedChanged)
                 _ = Task.Run(async () => {
                         await AfterAnswer;
-                        Endpoints.ConnectAgain(EndpointId);
+                        Endpoints.ConnectAgain(EndpointId, AtTheNextConnect: Forgotten is null);
                     });
 
         }
