@@ -144,7 +144,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 var rules = new ConnectionRules {
                                 Types                  = [ ConnectionType.CPO, ConnectionType.EMSP ],
-                                OCPP1_6                = false,
                                 NamesTheNodeItLeadsTo  = false
                             };
 
@@ -159,9 +158,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                     Connections = new ConnectionStore(Path.Combine(Directory, ConnectionStore.DefaultDirectoryName),
                                                       TimeProvider,
-                                                      NodeNoun) {
-                                      Rules = rules
-                                  };
+                                                      NodeNoun,
+                                                      rules);
 
                     UsePeerRights();
 
@@ -366,6 +364,65 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             node = new ANode(directory);
 
             Assert.That(node.Connections.GetPeerRightsProfile(ConnectionUse.OCPI, "peer.successor"), Is.Null);
+
+        }
+
+        #endregion
+
+        #region APresetAsAnEarlierVersionWroteIt_IsBroughtUpToDate_AChangedOneStays()
+
+        /// <summary>
+        /// A preset that a later version of its protocol brings with more in
+        /// it: where the node still has it as the earlier version wrote it, it
+        /// is given what the protocol brings now, also after the next start,
+        /// and its peers are held to that. One the node changed stays as it
+        /// was changed, and one it removed stays removed.
+        /// </summary>
+        [Test]
+        public async Task APresetAsAnEarlierVersionWroteIt_IsBroughtUpToDate_AChangedOneStays()
+        {
+
+            node = new ANode(directory);
+
+            var successor = Peer("A successor");
+
+            Assert.That(Update(successor, "Successor", null, out var error), Is.True, error);
+
+            Assert.That(node.Connections.TryAddOrUpdatePeerRightsProfile(
+                            new RightsProfile("readOnly", "Read only", ConnectionUse.OCPI, [ "GetThings" ], [ "*:read" ]),
+                            out error),
+                        Is.True, error);
+
+            Assert.That(node.Connections.TryRemovePeerRightsProfile(ConnectionUse.OCPI, "peer.observer", out error), Is.True, error);
+
+            // What a later version of the protocol brings, and what it said before.
+            RightsProfile Later(String Id, String Name, String[] Inbound, String[] Outbound, String[] InboundBefore, String[] OutboundBefore)
+                => new (Id, Name, ConnectionUse.OCPI, Inbound, Outbound) { Replaces = [ new (InboundBefore, OutboundBefore) ] };
+
+            Assert.That(node.Connections.WritePeerPresets([
+                            Later("peer.successor", "Successor", [ "*:read", "InstallRoot", "SetThings" ], [ "*:read" ], [ "InstallRoot", "*:read" ], [ "*:read" ]),
+                            Later("peer.observer",  "Observer",  [ "Status" ],                             [ "Status" ], [ ],                         [ "Status" ]),
+                            Later("readOnly",       "Read only", [ "*:read", "Status" ],                   [ "*:read" ], [ "*:read" ],                [ "*:read" ])
+                        ]),
+                        Is.Null);
+
+            void ItIsAsItShouldBe()
+            {
+                Assert.Multiple(() => {
+                    Assert.That(node!.Connections.GetPeerRightsProfile(ConnectionUse.OCPI, "peer.successor")!.Inbound, Is.EqualTo(new[] { "*:read", "InstallRoot", "SetThings" }));
+                    Assert.That(node.PeerProfileOf(PeerEntryOf(successor)).Inbound,                                    Does.Contain("SetThings"));
+                    Assert.That(node.Connections.GetPeerRightsProfile(ConnectionUse.OCPI, "readOnly")!.Inbound,         Is.EqualTo(new[] { "GetThings" }), "a profile the node changed was overwritten");
+                    Assert.That(node.Connections.GetPeerRightsProfile(ConnectionUse.OCPI, "peer.observer"),             Is.Null,                           "a profile the node removed was written again");
+                });
+            }
+
+            ItIsAsItShouldBe();
+
+            await node.DisposeAsync();
+
+            node = new ANode(directory);
+
+            ItIsAsItShouldBe();
 
         }
 

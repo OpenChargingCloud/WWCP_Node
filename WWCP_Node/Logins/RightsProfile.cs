@@ -126,6 +126,38 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
         #endregion
 
+        #region Replaces / (record) Earlier(Inbound, Outbound)
+
+        /// <summary>
+        /// What a preset said in the versions a protocol brought it in before,
+        /// oldest first. A node that wrote one of them, and still has it as it
+        /// was written - nobody changed it -, is given this one in its place.
+        /// One that was changed stays as it is: it is the node's.
+        /// </summary>
+        public IReadOnlyList<Earlier> Replaces { get; init; } = [];
+
+        /// <summary>
+        /// What a preset said in a version before: what a login of it might
+        /// ask, and what it was sent.
+        /// </summary>
+        /// <param name="Inbound">What it might ask of the node.</param>
+        /// <param name="Outbound">What the node sent to it.</param>
+        public sealed record Earlier(IReadOnlyList<String>  Inbound,
+                                     IReadOnlyList<String>  Outbound);
+
+        /// <summary>
+        /// Whether the given profile says what the given lists say, in any
+        /// order.
+        /// </summary>
+        public static Boolean SameEntries(RightsProfile          Profile,
+                                          IReadOnlyList<String>  Inbound,
+                                          IReadOnlyList<String>  Outbound)
+
+            => new HashSet<String>(Profile.Inbound,  StringComparer.Ordinal).SetEquals(Inbound) &&
+               new HashSet<String>(Profile.Outbound, StringComparer.Ordinal).SetEquals(Outbound);
+
+        #endregion
+
 
         #region (static) TryCreate(Id, Name, Protocol, Inbound, Outbound, Description, out Profile, out Error)
 

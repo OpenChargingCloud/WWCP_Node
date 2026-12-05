@@ -259,12 +259,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// was never written before: from then on the node's, to change or to
         /// remove.
         /// </summary>
+        /// <remarks>
+        /// A preset written before, by an earlier version of the protocol, and
+        /// still as it was written then - one of <see cref="RightsProfile.Replaces"/> -
+        /// is brought up to what the protocol brings now: nobody changed it, so
+        /// nobody chose it. Its name and description stay. One that was changed,
+        /// or removed, stays so.
+        /// </remarks>
         /// <param name="Presets">The rights profiles a protocol brings for its peers.</param>
         /// <returns>Why the file could not be written, or null.</returns>
         public String? WritePeerPresets(IEnumerable<RightsProfile> Presets)
         {
 
-            var added = new List<RightsProfile>();
+            var added    = new List<RightsProfile>();
+            var updated  = new List<RightsProfile>();
 
             lock (updateLock)
             {
@@ -278,7 +286,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                         continue;
 
                     if (!peerPresetsWritten.Add($"{preset.Protocol}/{preset.Id}"))
+                    {
+
+                        if (peerProfiles.TryGetValue((preset.Protocol, preset.Id), out var stored) &&
+                            !RightsProfile.SameEntries(stored, preset.Inbound, preset.Outbound) &&
+                            preset.Replaces.Any(earlier => RightsProfile.SameEntries(stored, earlier.Inbound, earlier.Outbound)))
+                        {
+                            peerProfiles[(preset.Protocol, preset.Id)] = stored with { Inbound = preset.Inbound, Outbound = preset.Outbound };
+                            updated.Add(preset);
+                            written = true;
+                        }
+
                         continue;
+
+                    }
 
                     written = true;
 
@@ -297,6 +318,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             if (added.Count > 0)
                 Notice(LogLevel.Info, $"The rights profiles of peers {String.Join(", ", added.Select(profile => $"'{profile.Id}' of {profile.Protocol}"))} were written, as their protocols bring them.");
+
+            if (updated.Count > 0)
+                Notice(LogLevel.Notice, $"The rights profiles of peers {String.Join(", ", updated.Select(profile => $"'{profile.Id}' of {profile.Protocol}"))} were brought up to what their protocols bring now: they were as an earlier version wrote them, unchanged.");
 
             return null;
 
