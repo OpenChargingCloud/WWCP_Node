@@ -2916,11 +2916,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // As the connecting would: over the version of HTTP the form names.
                 client.WebSocketOver = connection.HTTPVersion;
 
-                // One call makes the TLS handshake and the upgrade both: what
-                // it says of the server is said under ServerAuthentication
-                // below, once it is known.
-                EnterStage(TestStages.Handshake);
-
+                // One call makes the TLS handshake and the upgrade both. It is
+                // begun in Connection, and what it says of the server and of
+                // this node is said once it is known - under
+                // ServerAuthentication and ClientAuthentication, before what it
+                // says of the handshake: in the order they are gone through.
                 Step("info", $"Connecting, offering {String.Join(", ", SubProtocolsOf(connection))}" +
                              connection.HTTPVersion switch {
                                  WebSocketHTTPVersion.HTTP3    => ", over HTTP/3 and nothing else",
@@ -2933,6 +2933,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                                       : ", over HTTP/1.1: without TLS there is nothing to agree on another with"
                              } +
                              " ...");
+
+                EnterStage(TestStages.Handshake);
 
                 var (_, response) = await client.Connect(
                                               MaxNumberOfRetries:  0,
@@ -3016,6 +3018,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 }
 
+                // Let in: what it proved itself with was taken.
+                if (provesWith is not null)
+                    StepAt(TestStages.ClientAuthentication, "notice", $"The server let it in. It proved itself with {provesWith}.");
+
                 // Read out of the headers rather than off a typed property:
                 // on a response this is a single header that may simply not be
                 // there, which is what a server that ignores sub-protocols
@@ -3025,10 +3031,6 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     Step("info", $"The WebSocket was opened over HTTP/{ConnectionEntry.AsText(over)}" +
                                  (connection.HTTPVersion == WebSocketHTTPVersion.Auto && connection.IsSecure ? ", which the server chose" : "") +
                                  ".");
-
-                // Let in: what it proved itself with was taken.
-                if (provesWith is not null)
-                    StepAt(TestStages.ClientAuthentication, "notice", $"The server let it in. It proved itself with {provesWith}.");
 
                 var agreedOn = response.FirstOrDefault(header => header.Key.Equals("Sec-WebSocket-Protocol",
                                                                                    StringComparison.OrdinalIgnoreCase)).
@@ -3308,13 +3310,26 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
 
                 // One call makes the key exchange, the sign-in and the
-                // subsystem: where it fails is said by what it failed with.
-                EnterStage(TestStages.Handshake);
-
+                // subsystem. It is begun in Connection; where it fails is said
+                // by what it failed with, and what it says of the server and of
+                // the sign-in before what it says of the subsystem.
                 Step("info", $"Connecting as '{Login.Username}', asking for {SshSubsystemOf(Connection)} " +
                              $"and offering {String.Join(", ", subprotocols)} ...");
 
+                EnterStage(TestStages.Handshake);
+
                 var connection = await client.Connect(CancellationToken);
+
+                StepAt(TestStages.ServerAuthentication,
+                       Trust.Mismatched ? "warning" : "notice",
+                     Trust.Mismatched
+                         ? $"The server showed the host key {ShownKey()}, which is none of those pinned; it was believed all the same, as OnPinMismatch " +
+                           $"says '{Trust.OnPinMismatch}'. A host key pin is the only check of the server, so it may be anybody."
+                         : Trust.Pinned is not null
+                               ? $"The server showed the host key {ShownKey()}, one of those pinned."
+                               : $"The server showed the host key {ShownKey()}. None is pinned, so it was believed for this test. Pin it to decide yourself.");
+
+                StepAt(TestStages.ClientAuthentication, "notice", $"The server let '{Login.Username}' in.");
 
                 speaksCBOR = IsCBORSubprotocol(Connection, connection.Subprotocol);
 
@@ -3331,17 +3346,6 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     return Done(Connection, false);
 
                 }
-
-                StepAt(TestStages.ServerAuthentication,
-                       Trust.Mismatched ? "warning" : "notice",
-                     Trust.Mismatched
-                         ? $"The server showed the host key {ShownKey()}, which is none of those pinned; it was believed all the same, as OnPinMismatch " +
-                           $"says '{Trust.OnPinMismatch}'. A host key pin is the only check of the server, so it may be anybody."
-                         : Trust.Pinned is not null
-                               ? $"The server showed the host key {ShownKey()}, one of those pinned."
-                               : $"The server showed the host key {ShownKey()}. None is pinned, so it was believed for this test. Pin it to decide yourself.");
-
-                StepAt(TestStages.ClientAuthentication, "notice", $"The server let '{Login.Username}' in.");
 
                 Step("notice", connection.Subprotocol is String agreedOn && agreedOn.Length > 0
                                    ? $"Connected. The server let '{Login.Username}' in and took {agreedOn}."
