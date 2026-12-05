@@ -429,6 +429,22 @@ export interface FoundServices {
 
 export type ConnectionStatus = 'connected' | 'lost' | 'trying' | 'refused' | 'notConnected' | 'failed' | 'standby' | 'waiting' | 'awaitingConfirmation';
 
+/**
+ * What the far end of a connection last said of another connection of this
+ * node's identity (white paper "EVQI Transport", section 12.6): that it took
+ * the place of this one, or that this one was refused again and again while it
+ * is alive.
+ */
+export interface AnotherConnection {
+    signal:          'superseded' | 'refused';
+    /** When it said so, the last time. */
+    at:              string;
+    /** How many attempts in a row it refused, where it refused. */
+    refusalsInARow:  number;
+    /** How the transport refuses: "409", "HELLO refused with "connection-exists"". */
+    refused:         string;
+}
+
 /** What became of one connection this station made, and since when. */
 export interface ConnectionState {
     status:          ConnectionStatus;
@@ -442,6 +458,8 @@ export interface ConnectionState {
     /** While it is tried again: which attempt comes next, and when. */
     attempt?:        number;
     nextAttemptAt?:  string;
+    /** What its far end last said of another connection of this node's identity, where it is worth a warning. */
+    anotherConnection?:  AnotherConnection;
 }
 
 /** Where every connection this station made stands, and what time it is there. */
