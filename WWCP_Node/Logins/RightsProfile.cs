@@ -116,6 +116,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
         #endregion
 
+        #region ResolveDNS
+
+        /// <summary>
+        /// What its logins may ask for with "ResolveDNS", beside the right to
+        /// send it: which names and types, and how often (white paper "DNS over
+        /// OCPP", section 5.2). Null: any name and type, at the default rate.
+        /// </summary>
+        public ResolveDNSLimits? ResolveDNS { get; init; }
+
+        #endregion
+
         #region IsFull
 
         /// <summary>
@@ -442,7 +453,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 return false;
             }
 
-            return TryCreate(
+            // The names, types and rate beside the right to ResolveDNS.
+            ResolveDNSLimits? resolveDNS = null;
+
+            if (JSON[ResolveDNSLimits.Key] is JToken resolveDNSToken && resolveDNSToken.Type != JTokenType.Null &&
+                !ResolveDNSLimits.TryParse(resolveDNSToken, $"the rights profile '{JSON.Value<String>("id")}'", out resolveDNS, out Error))
+            {
+                return false;
+            }
+
+            if (!TryCreate(
                        JSON.Value<String>("id"),
                        JSON.Value<String>("name"),
                        protocols.First(),
@@ -454,7 +474,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                            : null,
                        out Profile,
                        out Error
-                   );
+                   ))
+            {
+                return false;
+            }
+
+            if (resolveDNS is not null)
+                Profile = Profile with { ResolveDNS = resolveDNS };
+
+            return true;
 
         }
 
@@ -501,6 +529,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             if (IsFull)
                 json.Add("builtIn", true);
+
+            if (ResolveDNS is not null)
+                json.Add(ResolveDNSLimits.Key, ResolveDNS.ToJSON());
 
             if (Description.IsNotNullOrEmpty())
                 json.Add("description", Description.ToJSON());

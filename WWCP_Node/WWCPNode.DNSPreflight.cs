@@ -26,6 +26,7 @@ using org.GraphDefined.Vanaheimr.Hermod.DNS;
 
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Connections;
 
 #endregion
 
@@ -145,6 +146,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                      ? candidate.SSH ?? new Dictionary<DNSServerConfig, NTSServerSSH>()
                                      : dnsSSH;
 
+            // And those over a connection of this node, by the same rule.
+            var overOCPP = candidate.RemovesServers
+                               ? new Dictionary<DNSServerConfig, DNSOverOCPP>()
+                               : candidate.Servers is not null
+                                     ? candidate.OCPP ?? new Dictionary<DNSServerConfig, DNSOverOCPP>()
+                                     : dnsOCPP;
+
             if (!enabled || servers.Count == 0)
                 return new DNSPreflight(names.ToDictionary(name => name, _ => false, StringComparer.OrdinalIgnoreCase), []);
 
@@ -152,16 +160,25 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // The servers on the connection of an SSH peer, by the host that
             // connection is connected to by: none of them is asked for that name.
+            // The same for a server over a connection of this node: it cannot
+            // be asked for the name its own connection is dialled by.
             Boolean CarriedBy(DNSServerConfig Server, String Name)
 
-                => overSSH.GetValueOrDefault(Server) is { IsShared: true } &&
-                   String.Equals(SSHHostOf(Server), Name, StringComparison.OrdinalIgnoreCase);
+                => (overSSH.GetValueOrDefault(Server) is { IsShared: true } &&
+                    String.Equals(SSHHostOf(Server), Name, StringComparison.OrdinalIgnoreCase)) ||
+
+                   (overOCPP.GetValueOrDefault(Server) is DNSOverOCPP ocpp &&
+                    ConnectionOfNameServer(ocpp) is ConnectionEntry connection &&
+                    String.Equals(connection.URL.Host.ToString().Trim('[', ']'), Name, StringComparison.OrdinalIgnoreCase));
 
             DNSClient ClientAsking(IEnumerable<DNSServerConfig> Asked)
 
                 => new (Asked.Select(server => server.Transport == DNSTransport.SSH && server.SSH is null && overSSH.GetValueOrDefault(server) is NTSServerSSH ssh
                                                    ? ForADryRun(server, ssh)
-                                                   : server),
+                                                   : overOCPP.GetValueOrDefault(server) is DNSOverOCPP ocpp
+                                                         ? ocpp.ServerConfig((queries, timeout, context, cancellationToken) => AskOverConnectionAsync(ocpp, queries, timeout, context, cancellationToken, Record: false),
+                                                                             server.QueryTimeout)
+                                                         : server),
                         QueryTimeout:   candidate.QueryTimeout ?? dnsClient.QueryTimeout,
                         UseQueryCache:  false) {
 

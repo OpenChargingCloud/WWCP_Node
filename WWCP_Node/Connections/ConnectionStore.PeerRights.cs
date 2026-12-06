@@ -585,7 +585,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             => A.Id       == B.Id       &&
                A.Protocol == B.Protocol &&
                A.Inbound. SequenceEqual(B.Inbound,  StringComparer.Ordinal) &&
-               A.Outbound.SequenceEqual(B.Outbound, StringComparer.Ordinal);
+               A.Outbound.SequenceEqual(B.Outbound, StringComparer.Ordinal) &&
+               (A.ResolveDNS?.SameAs(B.ResolveDNS) ?? B.ResolveDNS is null);
 
         #endregion
 

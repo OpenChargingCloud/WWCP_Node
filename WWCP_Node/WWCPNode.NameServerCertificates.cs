@@ -310,7 +310,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 // With how those over SSH are asked: the list is written as a
                 // whole, and a server over SSH written without it is none.
-                var update   = new DNSConfiguration(Servers: configuredDNSServers, Pins: nowPins, ServerIds: dnsServerIdsGiven, SSH: dnsSSH);
+                var update   = new DNSConfiguration(Servers: configuredDNSServers, Pins: nowPins, ServerIds: dnsServerIdsGiven, SSH: dnsSSH, OCPP: dnsOCPP);
 
                 if (!ConfigFile.TryMergeSection(DNSConfiguration.SectionName, update.ToJSON(), out var error))
                 {

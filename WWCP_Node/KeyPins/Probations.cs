@@ -202,6 +202,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.KeyPins
 
             => onProbation.Values.Any(probation => ReferenceEquals(probation.Client, Client) && probation.OnIt());
 
+        /// <summary>
+        /// Whether a connection of the given endpoint - a connection of the
+        /// node's list, by its id - is on probation, or held on it.
+        /// </summary>
+        public Boolean IsEndpointOnProbation(String EndpointId)
+
+            => IsHeld(EndpointId) ||
+               onProbation.Values.Any(probation => probation.EndpointId == EndpointId && probation.OnIt());
+
         #endregion
 
         #region OfTrust(Trust) / OfEndpoint(EndpointId)

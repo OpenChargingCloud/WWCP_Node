@@ -861,6 +861,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             this.OwnsDNSClient         = DNSClient is null;
             this.dnsClient             = DNSClient ?? new DNSClient();
+
+            // Answers kept for a day beyond their time to live, for when no
+            // name server answers (RFC 8767; white paper "DNS over OCPP",
+            // section 7.4): "dns.serveStaleSeconds" says otherwise.
+            this.dnsClient.ServeStale  = TimeSpan.FromSeconds(DNSConfiguration.DefaultServeStaleSeconds);
             this.configuredDNSServers  = [.. dnsClient.DNSServers];
             this.startDNSServers       = configuredDNSServers;
 
@@ -1792,7 +1797,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                            var pins  = PinsOf(server);
                            var ssh   = NameServerSSHOf(server);
-                           var json  = DNSConfiguration.ServerJSON(server, pins, ssh, DNSServerIds.ElementAtOrDefault(index));
+                           var ocpp  = NameServerOCPPOf(server);
+                           var json  = DNSConfiguration.ServerJSON(server, pins, ssh, ocpp, DNSServerIds.ElementAtOrDefault(index));
+
+                           // Over a connection of this node, what its last
+                           // request came to - its OCPPStatus - and the
+                           // connection it is asked over now.
+                           if (ocpp is not null)
+                           {
+                               json.Add("ocppStatus",      NameServerOCPPStatusOf(server)?.ToString());
+                               json.Add("ocppConnection",  ConnectionOfNameServer(ocpp)?.Id);
+                           }
 
                            // Over SSH, what its last attempt came to, the host
                            // key it showed then, and the key the node signs in
@@ -1834,6 +1849,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                    // one can be given "connection": "shared".
                    new JProperty("sshPeers",          new JArray(NameServerSSHPeerHosts)),
 
+                   // The OCPP connections this node dials, which a name server
+                   // over OCPP may name - and no other.
+                   new JProperty("ocppConnections",   new JArray(OCPPConnectionIds)),
+
                    new JProperty("settings",          new JObject(
                        new JProperty("queryTimeoutSeconds",  dnsClient.QueryTimeout.TotalSeconds),
                        new JProperty("recursionDesired",     dnsClient.RecursionDesired),
@@ -1842,11 +1861,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
                        new JProperty("followCNAMEs",         dnsClient.FollowCNAMEs),
                        new JProperty("maxCNAMEFollows",      dnsClient.MaxCNAMEFollows),
                        new JProperty("maxRetries",           dnsClient.MaxRetries),
-                       new JProperty("encryptedOnly",        DNSEncryptedOnly)
+                       new JProperty("encryptedOnly",        DNSEncryptedOnly),
+                       new JProperty("serveStaleSeconds",    (UInt32) dnsClient.ServeStale.TotalSeconds)
                    )),
 
                    // Names under ".local", asked for by Multicast DNS.
                    new JProperty("multicast",         MulticastDNSJSON()),
+
+                   // Whether it answers the DNS queries of the nodes below it
+                   // over their OCPP connection, and from which zone.
+                   new JProperty("ocppResolver",      dnsOCPPResolver.ToJSON()),
 
                    // What was decided when the client was made and is not on
                    // offer here; shown so that the page does not read as if
@@ -1864,7 +1888,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                    new JProperty("limits",            new JObject(
                        new JProperty("maxServers",           DNSConfiguration.MaxServers),
                        new JProperty("maxQueryTimeout",      DNSConfiguration.MaxQueryTimeoutSeconds),
-                       new JProperty("transports",           new JArray(Enum.GetNames<DNSTransport>())),
+                       new JProperty("transports",           new JArray(DNSConfiguration.TransportNames)),
+                       new JProperty("maxServeStale",        DNSConfiguration.MaxServeStaleSeconds),
                        new JProperty("recordTypes",          new JArray(commonRecordTypes.Select(recordType => recordType.ToString())))
                    )),
 
@@ -2219,11 +2244,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (servers is not null)
                 changed.AddRange(ApplyNameServersOverSSH(Configuration.RemovesServers ? null : Configuration.SSH));
 
+            // And those over a connection of this node, by the connection they
+            // name - as their list says it, and only with it.
+            if (servers is not null)
+                dnsOCPP = Configuration.RemovesServers
+                              ? new Dictionary<DNSServerConfig, DNSOverOCPP>()
+                              : Configuration.OCPP ?? new Dictionary<DNSServerConfig, DNSOverOCPP>();
+
             // Always, not only when one of the three above changed: the client
             // must end up holding exactly the servers this node means it to
             // hold, and working that out from which halves changed is how the
             // two drift apart.
-            dnsClient.SetDNSServers(DNSEnabled ? WithSSH(AskedDNSServers) : []);
+            dnsClient.SetDNSServers(DNSEnabled ? WithOCPP(WithSSH(AskedDNSServers)) : []);
 
             // What each server is held to comes with the list, and only with it.
             // A server whose pins changed lets go of its connection: the
@@ -2307,8 +2339,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 changed.Add($"max retries = {dnsClient.MaxRetries}");
             }
 
+            if (Configuration.ServeStale.HasValue && dnsClient.ServeStale != Configuration.ServeStale.Value)
+            {
+                dnsClient.ServeStale = Configuration.ServeStale.Value;
+                changed.Add($"serve stale = {dnsClient.ServeStale.TotalSeconds} s");
+            }
+
             // Names under ".local", which never go to the servers above.
             changed.AddRange(ApplyMulticastDNSConfiguration(Configuration.Multicast));
+
+            // The resolver for the nodes below, over their OCPP connections.
+            changed.AddRange(ApplyDNSOCPPResolver(Configuration.OCPPResolver));
 
             if (changed.Count > 0)
                 Log.Notice($"DNS configuration changed: {String.Join(", ", changed)}{ChangeOrigin.By(Origin)}.", "dns", "config");

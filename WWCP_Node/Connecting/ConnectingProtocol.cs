@@ -475,6 +475,35 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region ResolveDNSAsync(Connection, Queries, Timeout, Via, CancellationToken)
+
+        /// <summary>
+        /// Ask the node at the other end of the given connection - one this node
+        /// dialled - to answer DNS queries: one answer for every query, in their
+        /// order (white paper "DNS over OCPP", chapter 3). The connection is the
+        /// name server of an entry of "dns.servers" with a transport of this
+        /// protocol - see <see cref="Configuration.DNSOverOCPP"/>.
+        /// </summary>
+        /// <remarks>
+        /// Not implemented: a protocol that carries no DNS answers so, and the name
+        /// server over it is not asked.
+        /// </remarks>
+        /// <param name="Connection">The connection, which this node dialled.</param>
+        /// <param name="Queries">The queries, complete DNS messages: 1 to 16.</param>
+        /// <param name="Timeout">How long the asker waits, 1 to 30 seconds.</param>
+        /// <param name="Via">The nodes the queries came through before, the first first; empty where this node asks for itself.</param>
+        /// <param name="CancellationToken">A cancellation token.</param>
+        public virtual Task<DNSOverConnectionAnswer> ResolveDNSAsync(ConnectionEntry        Connection,
+                                                                     IReadOnlyList<Byte[]>  Queries,
+                                                                     TimeSpan               Timeout,
+                                                                     IReadOnlyList<String>  Via,
+                                                                     CancellationToken      CancellationToken)
+
+            => Task.FromResult(DNSOverConnectionAnswer.Failed(DNSOverConnectionStatus.NotImplemented,
+                                                              $"The connection '{Connection.Id}' carries no DNS."));
+
+        #endregion
+
     }
 
 }

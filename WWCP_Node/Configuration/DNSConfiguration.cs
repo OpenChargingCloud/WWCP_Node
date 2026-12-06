@@ -70,6 +70,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="EncryptedOnly">Whether only the servers reached over TLS, HTTPS or SSH are asked - see <see cref="InClearText"/>.</param>
     /// <param name="SSH">How each of the servers asked over SSH is reached and what its host key is held to - see <see cref="NTSServerSSH"/>; only where the list of servers says so.</param>
     /// <param name="Multicast">How names under ".local" are asked for by Multicast DNS - see <see cref="MulticastDNSConfiguration"/>.</param>
+    /// <param name="OCPP">How each of the servers asked over an OCPP connection is asked - see <see cref="DNSOverOCPP"/>; only where the list of servers says so.</param>
+    /// <param name="OCPPResolver">Whether this node answers the DNS queries of the nodes below it over their OCPP connection, and from which zone - see <see cref="DNSOCPPResolverConfiguration"/>.</param>
+    /// <param name="ServeStale">How long an answer may still be used after its time to live has run out, while no name server answers - see <see cref="DNSClient.ServeStale"/>.</param>
     public sealed record DNSConfiguration(Boolean?                        Enabled               = null,
                                           IReadOnlyList<DNSServerConfig>? Servers               = null,
                                           TimeSpan?                       QueryTimeout          = null,
@@ -83,7 +86,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                           IReadOnlyList<String?>?         ServerIds             = null,
                                           Boolean?                        EncryptedOnly         = null,
                                           IReadOnlyDictionary<DNSServerConfig, NTSServerSSH>?  SSH  = null,
-                                          MulticastDNSConfiguration?      Multicast             = null)
+                                          MulticastDNSConfiguration?      Multicast             = null,
+                                          IReadOnlyDictionary<DNSServerConfig, DNSOverOCPP>?  OCPP  = null,
+                                          TimeSpan?                       ServeStale            = null,
+                                          DNSOCPPResolverConfiguration?   OCPPResolver          = null)
     {
 
         #region Data
@@ -104,6 +110,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         /// The longest a query may be allowed to take, in seconds.
         /// </summary>
         public const Double  MaxQueryTimeoutSeconds = 120;
+
+        /// <summary>
+        /// How long an answer may be served stale where the file says nothing: a
+        /// day (white paper "DNS over OCPP", section 7.4).
+        /// </summary>
+        public const UInt32  DefaultServeStaleSeconds = 86400;
+
+        /// <summary>
+        /// The longest an answer may be served stale: a week.
+        /// </summary>
+        public const UInt32  MaxServeStaleSeconds     = 604800;
+
+        /// <summary>
+        /// The transports the file and the web interface know, by their names:
+        /// those of the DNS client, with OCPP in the place of the delegated one,
+        /// which is how a server over an OCPP connection is asked.
+        /// </summary>
+        public static IReadOnlyList<String> TransportNames { get; }
+            = [ .. Enum.GetNames<DNSTransport>().Where(name => name != nameof(DNSTransport.Delegated)), DNSOverOCPP.Transport ];
 
         /// <summary>
         /// What a refusal of an "ssh" object says goes over the connection.
@@ -197,6 +222,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             IReadOnlyList<DNSServerConfig>?                    servers  = null;
             Dictionary<DNSServerConfig, ServerPins>?          pins     = null;
             Dictionary<DNSServerConfig, NTSServerSSH>?        overSSH  = null;
+            Dictionary<DNSServerConfig, DNSOverOCPP>?         overOCPP = null;
             List<String?>?                                     ids      = null;
 
             if (JSON["servers"] is JToken serversToken && serversToken.Type != JTokenType.Null)
@@ -218,12 +244,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
                 pins       = [];
                 overSSH    = [];
+                overOCPP   = [];
                 ids        = [];
 
                 for (var index = 0; index < serverArray.Count; index++)
                 {
 
-                    if (!TryParseServer(serverArray[index], index, out var server, out var held, out var ssh, out Error) ||
+                    if (!TryParseServer(serverArray[index], index, out var server, out var held, out var ssh, out var ocpp, out Error) ||
                         !TryReadId     (serverArray[index], index, ids, out var id, out Error))
                     {
                         return false;
@@ -237,6 +264,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
                     if (ssh is not null)
                         overSSH[server] = ssh;
+
+                    if (ocpp is not null)
+                        overOCPP[server] = ocpp;
 
                 }
 
@@ -254,7 +284,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 !ConfigurationReader.TryReadBoolean(JSON, "encryptedOnly",        "dns", out var encryptedOnly,    out Error) ||
                 !ConfigurationReader.TryReadByte   (JSON, "maxCNAMEFollows",      "dns", out var maxCNAMEFollows,  out Error) ||
                 !ConfigurationReader.TryReadByte   (JSON, "maxRetries",           "dns", out var maxRetries,       out Error) ||
-                !ConfigurationReader.TryReadSeconds(JSON, "queryTimeoutSeconds",  "dns", 0.1, MaxQueryTimeoutSeconds, out var queryTimeout, out Error))
+                !ConfigurationReader.TryReadSeconds(JSON, "queryTimeoutSeconds",  "dns", 0.1, MaxQueryTimeoutSeconds, out var queryTimeout, out Error) ||
+                !ConfigurationReader.TryReadUInt32 (JSON, "serveStaleSeconds",    "dns", 0,   MaxServeStaleSeconds,   out var serveStale,   out Error))
+            {
+                return false;
+            }
+
+            DNSOCPPResolverConfiguration? ocppResolver = null;
+
+            if (JSON[DNSOCPPResolverConfiguration.Key] is JToken resolverToken && resolverToken.Type != JTokenType.Null &&
+                !DNSOCPPResolverConfiguration.TryParse(resolverToken, out ocppResolver, out Error))
             {
                 return false;
             }
@@ -281,7 +320,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                 ids,
                                 encryptedOnly,
                                 overSSH,
-                                multicast
+                                multicast,
+                                overOCPP,
+                                serveStale.HasValue ? TimeSpan.FromSeconds(serveStale.Value) : null,
+                                ocppResolver
                             ) {
                                 // Named, and null: "leave it to the server".
                                 // See RemovesRecursionDesired.
@@ -321,6 +363,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
             var json = JSON as JObject;
 
+            // Over an OCPP connection, which takes the place of an address and a
+            // port (white paper "DNS over OCPP", section 7.6).
+            if (DNSOverOCPP.IsTransport(json?.Value<String>("transport")))
+                return TryParseOverOCPP(json!, "dns.servers[]", out Server, out _, out Error);
+
             var address = json is null
                               ? JSON.Value<String>()?.Trim()
                               : (json.Value<String>("address") ?? json.Value<String>("domainName"))?.Trim();
@@ -343,10 +390,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 // By its name and nothing else: Enum.TryParse takes numbers as
                 // well, "3" for HTTP and "99" for a transport there is none of,
                 // which was asked over UDP on port 53 and logged as "99://".
-                if (!Enum.GetNames<DNSTransport>().Any(name => String.Equals(name, transportText, StringComparison.OrdinalIgnoreCase)) ||
+                // Nor the delegated one, which is how the node asks over a
+                // connection of its own, and which the file calls OCPP.
+                if (!TransportNames.Any(name => String.Equals(name, transportText, StringComparison.OrdinalIgnoreCase)) ||
                     !Enum.TryParse(transportText, ignoreCase: true, out transport))
                 {
-                    Error = $"'{transportText}' is not a DNS transport. Known transports: {String.Join(", ", Enum.GetNames<DNSTransport>())}.";
+                    Error = $"'{transportText}' is not a DNS transport. Known transports: {String.Join(", ", TransportNames)}.";
                     return false;
                 }
 
@@ -446,15 +495,44 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                              out ServerPins?                           Pins,
                                              out NTSServerSSH?                         SSH,
                                              [NotNullWhen(false)] out String?           Error)
+
+            => TryParseServer(JSON, Index, out Server, out Pins, out SSH, out _, out Error);
+
+        /// <summary>
+        /// One name server, what it is held to, how it is asked over SSH where it
+        /// is, and over which OCPP connection where it is asked over one - see
+        /// <see cref="DNSOverOCPP"/>.
+        /// </summary>
+        /// <param name="JSON">The entry of the server.</param>
+        /// <param name="Index">Its place in the list, to say which one is wrong.</param>
+        public static Boolean TryParseServer(JToken                                   JSON,
+                                             Int32                                    Index,
+                                             [NotNullWhen(true)]  out DNSServerConfig? Server,
+                                             out ServerPins?                           Pins,
+                                             out NTSServerSSH?                         SSH,
+                                             out DNSOverOCPP?                          OCPP,
+                                             [NotNullWhen(false)] out String?           Error)
         {
 
             Pins  = null;
             SSH   = null;
+            OCPP  = null;
+
+            var json = JSON as JObject;
+
+            if (DNSOverOCPP.IsTransport(json?.Value<String>("transport")))
+                return TryParseOverOCPP(json!, $"dns.servers[{Index}]", out Server, out OCPP, out Error);
+
+            // "ocpp" says how a server is asked over OCPP, and nothing else.
+            if (json?[DNSOverOCPP.Key] is JToken ocppToken && ocppToken.Type != JTokenType.Null)
+            {
+                Server  = null;
+                Error   = $"'dns.servers[{Index}].ocpp' says how a name server is asked over an OCPP connection, and this one is asked over {json.Value<String>("transport") ?? "UDP"}: say \"transport\": \"OCPP\" as well, or leave it out.";
+                return false;
+            }
 
             if (!TryParseServer(JSON, out Server, out Error))
                 return false;
-
-            var json = JSON as JObject;
 
             if (json is not null && !ServerPins.TryParse(json, $"dns.servers[{Index}]", out Pins, out Error))
                 return false;
@@ -512,6 +590,44 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                       ? ssh with { Port = null }
                       : ssh;
 
+            return true;
+
+        }
+
+        #endregion
+
+        #region (private static) TryParseOverOCPP(JSON, Path, out Server, out OCPP, out Error)
+
+        /// <summary>
+        /// A name server over an OCPP connection: the connection and the timeout
+        /// in "ocpp", and nothing of an address, a port, a certificate or SSH,
+        /// which the connection has (white paper "DNS over OCPP", section 7.1).
+        /// </summary>
+        private static Boolean TryParseOverOCPP(JObject                                    JSON,
+                                                String                                     Path,
+                                                [NotNullWhen(true)]  out DNSServerConfig?  Server,
+                                                [NotNullWhen(true)]  out DNSOverOCPP?      OCPP,
+                                                [NotNullWhen(false)] out String?           Error)
+        {
+
+            Server  = null;
+            OCPP    = null;
+
+            foreach (var notHere in new[] { "address", "domainName", "port", "ssh", "certificateFingerprint", "certificateFingerprints", "rootFingerprint", "rootFingerprints", "rootGroup", "trustOnFirstUse", "onMismatch" })
+                if (JSON[notHere] is JToken token && token.Type != JTokenType.Null)
+                {
+                    Error = $"'{Path}.{notHere}' does not apply to a name server asked over OCPP: it is asked over the connection \"ocpp\" names, and held to what that connection is held to.";
+                    return false;
+                }
+
+            if (!DNSOverOCPP.TryParse(JSON[DNSOverOCPP.Key], $"{Path}.{DNSOverOCPP.Key}", out OCPP, out Error) ||
+                !ConfigurationReader.TryReadSeconds(JSON, "queryTimeoutSeconds", Path, 0.1, MaxQueryTimeoutSeconds, out var queryTimeout, out Error))
+            {
+                OCPP = null;
+                return false;
+            }
+
+            Server = OCPP.ServerConfig(QueryTimeout: queryTimeout);
             return true;
 
         }
@@ -619,7 +735,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         public static Boolean IsEncrypted(DNSTransport Transport)
 
             => ShowsCertificate(Transport) ||
-               Transport == DNSTransport.SSH;
+               Transport == DNSTransport.SSH ||
+               // Over a connection of this node, which is encrypted or not: the
+               // node does not ask such a server over one in clear text while it
+               // asks encrypted servers alone (white paper "DNS over OCPP", 7.1).
+               Transport == DNSTransport.Delegated;
 
         #endregion
 
@@ -656,7 +776,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         /// </remarks>
         public static JObject ServerJSON(DNSServerConfig Server)
 
-            => new (
+            => Server.Transport == DNSTransport.Delegated && Server.Delegate?.Name.StartsWith(DNSOverOCPP.NamePrefix, StringComparison.Ordinal) == true
+
+                   // Over an OCPP connection: the connection, and no address or port.
+                   ? new (
+                         new JProperty("transport",             DNSOverOCPP.Transport),
+                         new JProperty(DNSOverOCPP.Key,         new JObject(new JProperty("connection", Server.Delegate.Name[DNSOverOCPP.NamePrefix.Length..]))),
+                         new JProperty("queryTimeoutSeconds",   Server.QueryTimeout?.TotalSeconds)
+                     )
+
+                   : new (
                    new JProperty("address",               Server.IPAddress?.ToString(IPv6Format.Short) ?? Server.DomainName?.ToString()),
                    new JProperty("port",                  Server.Port.ToUInt16()),
                    new JProperty("transport",             Server.Transport.ToString()),
@@ -687,9 +816,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                          ServerPins?      Pins,
                                          NTSServerSSH?    SSH,
                                          String?          Id   = null)
+
+            => ServerJSON(Server, Pins, SSH, null, Id);
+
+        /// <summary>
+        /// One name server as the file keeps it, with what it is held to, how it
+        /// is asked over SSH or over an OCPP connection where it is, and its id,
+        /// where it has one.
+        /// </summary>
+        public static JObject ServerJSON(DNSServerConfig  Server,
+                                         ServerPins?      Pins,
+                                         NTSServerSSH?    SSH,
+                                         DNSOverOCPP?     OCPP,
+                                         String?          Id   = null)
         {
 
             var json = ServerJSON(Server);
+
+            if (OCPP is not null)
+                json[DNSOverOCPP.Key] = OCPP.ToJSON();
 
             if (Id is not null)
                 json.AddFirst(new JProperty("id", Id));
@@ -725,7 +870,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             var json = new JObject();
 
             if (Enabled.            HasValue)  json.Add("enabled",              Enabled.            Value);
-            if (Servers is not null)           json.Add("servers",              new JArray(Servers.Select((server, index) => ServerJSON(server, Pins?.GetValueOrDefault(server), SSH?.GetValueOrDefault(server), ServerIds?.ElementAtOrDefault(index)))));
+            if (Servers is not null)           json.Add("servers",              new JArray(Servers.Select((server, index) => ServerJSON(server, Pins?.GetValueOrDefault(server), SSH?.GetValueOrDefault(server), OCPP?.GetValueOrDefault(server), ServerIds?.ElementAtOrDefault(index)))));
             if (QueryTimeout.       HasValue)  json.Add("queryTimeoutSeconds",  QueryTimeout.       Value.TotalSeconds);
             if (RecursionDesired.   HasValue)  json.Add("recursionDesired",     RecursionDesired.   Value);
             if (UseCache.           HasValue)  json.Add("useCache",             UseCache.           Value);
@@ -734,7 +879,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (MaxCNAMEFollows.    HasValue)  json.Add("maxCNAMEFollows",      MaxCNAMEFollows.    Value);
             if (MaxRetries.         HasValue)  json.Add("maxRetries",           MaxRetries.         Value);
             if (EncryptedOnly.      HasValue)  json.Add("encryptedOnly",        EncryptedOnly.      Value);
+            if (ServeStale.         HasValue)  json.Add("serveStaleSeconds",    (UInt32) ServeStale.Value.TotalSeconds);
             if (Multicast is not null)         json.Add(MulticastDNSConfiguration.Key, Multicast.ToJSON());
+            if (OCPPResolver is not null)      json.Add(DNSOCPPResolverConfiguration.Key, OCPPResolver.ToJSON());
 
             return json;
 
