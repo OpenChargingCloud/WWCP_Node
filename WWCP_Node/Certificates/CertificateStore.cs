@@ -2492,6 +2492,54 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         }
 
+        /// <summary>
+        /// Everything of one kind this node would use at the given time - see
+        /// <see cref="UsableByKind(CertificateKind)"/> - or, without a time,
+        /// whatever its validity: for a server whose certificate is judged at
+        /// a time found rather than by this machine's clock.
+        /// </summary>
+        /// <param name="Kind">A kind.</param>
+        /// <param name="At">The time its validity is asked at, or null for none.</param>
+        public IReadOnlyList<CertificateEntry> UsableByKindAt(CertificateKind   Kind,
+                                                              DateTimeOffset?   At)
+        {
+
+            var hidden  = PinsNotShown();
+
+            return [.. Entries.Where(entry => entry.Kind == Kind && UsableAt(entry, At) && !NotShown(entry, hidden))];
+
+        }
+
+        /// <summary>
+        /// Everything of one kind this node would use at the given time for the
+        /// given usage - see <see cref="UsableFor(CertificateKind, CertificateUsage)"/> -
+        /// or, without a time, whatever its validity.
+        /// </summary>
+        /// <param name="Kind">A kind.</param>
+        /// <param name="Usage">The usage.</param>
+        /// <param name="At">The time its validity is asked at, or null for none.</param>
+        public IReadOnlyList<CertificateEntry> UsableForAt(CertificateKind   Kind,
+                                                           CertificateUsage  Usage,
+                                                           DateTimeOffset?   At)
+        {
+
+            var hidden  = PinsNotShown();
+
+            return [.. Entries.Where(entry => entry.Kind == Kind && UsableAt(entry, At) && entry.IsFor(Usage) && !NotShown(entry, hidden))];
+
+        }
+
+        /// <summary>
+        /// Whether an entry is switched on and, where a time is given, inside
+        /// its validity then.
+        /// </summary>
+        public static Boolean UsableAt(CertificateEntry  Entry,
+                                       DateTimeOffset?   At)
+
+            => At is DateTimeOffset at
+                   ? Entry.IsUsableAt(at)
+                   : Entry.IsActive;
+
         #endregion
 
         #region TryLoad(Entry, out Certificate, out Error) / UsableCertificates(Kind)

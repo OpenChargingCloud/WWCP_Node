@@ -92,14 +92,23 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             RememberShown(Hostname, Certificate, Chain, PolicyErrors);
 
-            return JudgeServer(CertificateUsages.NTS,
-                               Hostname.Trimmed,
-                               PinsOf(Hostname)?.Pins,
-                               Certificate,
-                               Chain,
-                               PolicyErrors,
-                               Evidence:  true,
-                               Learn:     (what, fingerprint) => LearnTimeServerPin(Hostname, what, fingerprint));
+            var validity   = ValidityOf(Hostname);
+
+            var judgement  = JudgeServer(CertificateUsages.NTS,
+                                         Hostname.Trimmed,
+                                         PinsOf(Hostname)?.Pins,
+                                         Certificate,
+                                         Chain,
+                                         PolicyErrors,
+                                         Evidence:  true,
+                                         Learn:     (what, fingerprint) => LearnTimeServerPin(Hostname, what, fingerprint),
+                                         Validity:  validity);
+
+            // Believed without its validity asked: what its time comes to is
+            // asked again at the time found - see WWCPNode.TimeServerValidity.cs.
+            NotedUnasked(Hostname, judgement.Accepted && validity is { At: null });
+
+            return judgement;
 
         }
 

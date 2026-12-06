@@ -828,7 +828,7 @@ export const ntsPage: Page = {
                     <div class="who">
                         <span class="name">${readable(source.hostname)}</span>
                         <span class="muted small">
-                            priority ${source.priority}${ports}${source.aead ? `, offered ${source.aead} alone` : ''}${refreshSet(source) ? `, key exchange again after ${refreshText(source, current?.limits ?? {})}` : ''}${correctionText(source) !== null ? `, offsets corrected ${correctionText(source)}` : ''}${source.ntsKEHostname ? `, keys from ${readable(source.ntsKEHostname)}` : ''}${source.signedResponses ? ', signed responses' : ''}${source.versions?.length ? `, asked in ${source.versions.map(version => `NTP${version}`).join(' and ')}` : ''}${source.ntpVersion === 'v5' ? ', now in NTPv5' : ''}${modeText(source.mode) && !source.ssh ? `, ${modeText(source.mode)}` : ''}${source.ssh ? html`, ${source.mode === 'NTPSSH' ? 'NTP' : 'key exchange'} over SSH: <code class="ssh-url">${sshText(source.ssh, source.hostname, source.mode)}</code>` : nothing}${source.enabled ? nothing : html`, <strong>switched off</strong>`}
+                            priority ${source.priority}${ports}${source.aead ? `, offered ${source.aead} alone` : ''}${refreshSet(source) ? `, key exchange again after ${refreshText(source, current?.limits ?? {})}` : ''}${correctionText(source) !== null ? `, offsets corrected ${correctionText(source)}` : ''}${source.ntsKEHostname ? `, keys from ${readable(source.ntsKEHostname)}` : ''}${source.signedResponses ? ', signed responses' : ''}${source.noCertTimeCheckAfterReboot ? ', certificate validity from the first time found' : ''}${source.versions?.length ? `, asked in ${source.versions.map(version => `NTP${version}`).join(' and ')}` : ''}${source.ntpVersion === 'v5' ? ', now in NTPv5' : ''}${modeText(source.mode) && !source.ssh ? `, ${modeText(source.mode)}` : ''}${source.ssh ? html`, ${source.mode === 'NTPSSH' ? 'NTP' : 'key exchange'} over SSH: <code class="ssh-url">${sshText(source.ssh, source.hostname, source.mode)}</code>` : nothing}${source.enabled ? nothing : html`, <strong>switched off</strong>`}
                         </span>
                     </div>
 
@@ -1086,6 +1086,7 @@ export const ntsPage: Page = {
                 if (ntp.length   > 0 && Number(ntp)   !== usual.ntp)    entry.ntpPort    = Number(ntp);
                 if (data.get('enabled') === null)                        entry.enabled    = false;
                 if (data.get('signedResponses') !== null)                entry.signedResponses = true;
+                if (data.get('noCertTimeCheckAfterReboot') !== null)     entry.noCertTimeCheckAfterReboot = true;
                 if (aead.length > 0)                                     entry.aead       = aead;
                 if (minRefresh.length > 0)                               entry.minRefreshSeconds = Number(minRefresh);
                 if (maxRefresh.length > 0)                               entry.maxRefreshSeconds = Number(maxRefresh);
@@ -1239,6 +1240,20 @@ export const ntsPage: Page = {
                             into the metrological log as evidence.
                         </span>
                     </label>
+
+                    ${shown?.ssh || shown?.mode === 'NTP' || shown?.mode === 'NTPSSH'
+                          ? nothing
+                          : html`<label class="checkbox">
+                                     <input type="checkbox" name="noCertTimeCheckAfterReboot" ?checked=${shown?.noCertTimeCheckAfterReboot === true} />
+                                     Check its certificate's validity from the first time found
+                                     <span class="hint">
+                                         For a machine without a real-time clock, whose clock may be far off after a start:
+                                         the validity of the server's certificate is not asked until the legal time has found a
+                                         time, and is asked at the time found from then on. Its name, its chain and what it is
+                                         held to are asked as always, and a time found from a certificate not valid then does
+                                         not count.
+                                     </span>
+                                 </label>`}
 
                     <label class="checkbox">
                         <input type="checkbox" name="enabled" ?checked=${shown === null || shown.enabled} />

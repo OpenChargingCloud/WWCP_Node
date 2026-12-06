@@ -117,6 +117,17 @@ describe('a time server turned back into its entry', () => {
 });
 
 
+describe('a time server whose certificate waits for a time found', () => {
+
+    it('is kept with its entry, or the next save asks its validity by the clock', () => {
+
+        assert.deepEqual(entryOf(shown('a.example.', { noCertTimeCheckAfterReboot: true  }), usual), { hostname: 'a.example', noCertTimeCheckAfterReboot: true });
+        assert.deepEqual(entryOf(shown('a.example.', { noCertTimeCheckAfterReboot: false }), usual), { hostname: 'a.example' });
+
+    });
+
+});
+
 describe('a time server asked for signed responses', () => {
 
     it('is kept with its entry, or the next save stops asking', () => {

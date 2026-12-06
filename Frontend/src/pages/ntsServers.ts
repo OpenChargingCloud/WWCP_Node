@@ -201,6 +201,7 @@ export function entryOf(source: NTSTimeSource, usual: UsualPorts): NTSServerEntr
     if (source.delayVarAsymmetry != null)  entry.delayVarAsymmetry = source.delayVarAsymmetry;
     if (source.ntsKEHostname)              entry.ntsKEHostname     = readable(source.ntsKEHostname);
     if (source.signedResponses)            entry.signedResponses   = true;
+    if (source.noCertTimeCheckAfterReboot) entry.noCertTimeCheckAfterReboot = true;
     if (source.versions?.length)           entry.versions          = [ ...source.versions ];
     if (source.mode && source.mode !== 'NTS' && source.mode !== 'NTSSSH')
                                            entry.mode              = source.mode;

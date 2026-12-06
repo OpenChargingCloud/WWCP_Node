@@ -331,6 +331,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="Remember">False to only ask: for a configuration that is not in effect, whose judgements are nobody's news - nothing is logged, kept as the server's last judgement, or remembered as what it was believed with.</param>
         /// <param name="WithoutRoots">The fingerprints of roots of this node's store to judge without, as if they were deleted: for a deletion not yet made, together with Remember = false. The machine's own roots are not left out.</param>
         /// <param name="Offline">True to ask nobody whether the chain is revoked: for judging again, without a connection, what a server showed before - what a deletion would do to it is the question, and its revocation was asked when it was shown.</param>
+        /// <param name="Validity">When the validity of the chain is asked at, or null for this machine's clock, as the handshake asked it: a time server whose clock may not be set yet - see <see cref="CertificateValidity"/>.</param>
         public ServerJudgement JudgeServer(String                                   Service,
                                            String                                   Server,
                                            ServerPins?                              Pins,
@@ -341,7 +342,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                            Func<TrustOnFirstUse, String, Boolean>?  Learn          = null,
                                            Boolean                                  Remember       = true,
                                            IReadOnlyCollection<String>?             WithoutRoots   = null,
-                                           Boolean                                  Offline        = false)
+                                           Boolean                                  Offline        = false,
+                                           CertificateValidity?                     Validity       = null)
         {
 
             var name                    = Server.TrimEnd('.');
@@ -389,12 +391,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                     var revocation = RevocationAnswer.NotAsked;
 
+                    // Its validity, where it is not asked by this machine's
+                    // clock: said before anything else is, because everything
+                    // after it rests on it.
+                    if (Validity is not null)
+                        steps.Add(Validity.At is DateTimeOffset at
+                                      ? ("info",    $"Its validity is asked at the time found, {at.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC, and not by the clock of this machine.")
+                                      : ("warning", $"Its validity is not asked: this {Kind.Name} has found no time since it started, and its entry says noCertTimeCheckAfterReboot."));
+
                     // The chain as the machine built it, where it could; and
                     // where it could not, against this node's own roots. A
                     // server held to a group of roots is held to those alone:
                     // a root the machine trusts is none of them unless the
                     // store marks it so, and is asked there like any other.
-                    if (pins.RootGroup is null &&
+                    // Where its validity is not asked by the machine's clock,
+                    // what the machine found is not the answer: its roots are
+                    // asked again, at that time.
+                    if (Validity is null &&
+                        pins.RootGroup is null &&
                         !PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors) &&
                         !PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable) &&
                         Chain is not null && Chain.ChainElements.Count > 0)
@@ -404,7 +418,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         revocation       = Offline ? RevocationAnswer.NotAsked : AskWhetherRevoked(Certificate, Chain);
                     }
 
-                    else if (TryAnchor(Service, Certificate, Chain, pins, WithoutRoots, Offline, out var anchoredRoot, out var anchoredKeyPin, out var label, out revocation))
+                    else if (Validity is not null &&
+                             pins.RootGroup is null &&
+                             !PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable) &&
+                             TryMachine(Certificate, Chain, Offline, Validity, out var machineRoot, out var machineKeyPin, out var machineRevocation))
+                    {
+                        rootFingerprint  = machineRoot;
+                        rootKeyPin       = machineKeyPin;
+                        revocation       = machineRevocation;
+                    }
+
+                    else if (TryAnchor(Service, Certificate, Chain, pins, WithoutRoots, Offline, out var anchoredRoot, out var anchoredKeyPin, out var label, out revocation, Validity))
                     {
                         rootFingerprint  = anchoredRoot;
                         rootKeyPin       = anchoredKeyPin;
@@ -609,30 +633,44 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="WithoutRoots">The fingerprints of roots to leave out, whichever way they would be anchors; null for none.</param>
         private IReadOnlyList<CertificateEntry> AnchorsFor(String                        Service,
                                                            ServerPins                    Pins,
-                                                           IReadOnlyCollection<String>?  WithoutRoots   = null)
+                                                           IReadOnlyCollection<String>?  WithoutRoots   = null,
+                                                           CertificateValidity?          Validity       = null)
         {
 
             var anchors = new List<CertificateEntry>();
+
+            // Inside its own validity by this machine's clock - or at the time
+            // the server's validity is asked at, or whatever it is, where it is
+            // not asked: a root of the store is judged as the chain is.
+            Boolean Usable(CertificateEntry Entry)
+
+                => Validity is null
+                       ? Entry.IsUsableAt(TimeProvider.GetUtcNow())
+                       : CertificateStore.UsableAt(Entry, Validity.At);
 
             if (Pins.RootGroup is String group)
             {
 
                 var mark = CertificateUsage.Parse(ServerPins.MarkOf(Service, group));
 
-                anchors.AddRange(Certificates.UsableByKind(CertificateKind.TLSRoot).
-                                              Where       (entry => entry.Usages?.Contains(mark) == true));
+                anchors.AddRange((Validity is null
+                                      ? Certificates.UsableByKind  (CertificateKind.TLSRoot)
+                                      : Certificates.UsableByKindAt(CertificateKind.TLSRoot, Validity.At)).
+                                      Where(entry => entry.Usages?.Contains(mark) == true));
 
             }
 
             else
             {
 
-                anchors.AddRange(Certificates.UsableFor(CertificateKind.TLSRoot, Service));
+                anchors.AddRange(Validity is null
+                                     ? Certificates.UsableFor  (CertificateKind.TLSRoot, Service)
+                                     : Certificates.UsableForAt(CertificateKind.TLSRoot, Service, Validity.At));
 
                 foreach (var pinned in Pins.Roots.Where(pinned => !ServerPins.IsKeyPin(pinned)))
                     if (!anchors.Any(anchor => String.Equals(anchor.Thumbprint, pinned, StringComparison.OrdinalIgnoreCase)) &&
                         Certificates.ByFingerprint(pinned) is CertificateEntry held &&
-                        held.IsUsableAt(TimeProvider.GetUtcNow()))
+                        Usable(held))
                     {
                         anchors.Add(held);
                     }
@@ -643,7 +681,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 if (keys.Length > 0)
                     foreach (var entry in Certificates.Entries)
-                        if (entry.IsUsableAt(TimeProvider.GetUtcNow()) &&
+                        if (Usable(entry) &&
                             !anchors.Any(anchor => anchor.Thumbprint == entry.Thumbprint) &&
                             Certificates.TryLoad(entry, out var ofThatKey, out _))
                         {
@@ -697,7 +735,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                   [NotNullWhen(true)] out String?             RootFingerprint,
                                   [NotNullWhen(true)] out String?             RootKeyPin,
                                   [NotNullWhen(true)] out String?             Label,
-                                  out RevocationAnswer                        Revocation)
+                                  out RevocationAnswer                        Revocation,
+                                  CertificateValidity?                        Validity   = null)
         {
 
             RootFingerprint  = null;
@@ -710,7 +749,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             try
             {
 
-                foreach (var entry in AnchorsFor(Service, Pins, WithoutRoots))
+                foreach (var entry in AnchorsFor(Service, Pins, WithoutRoots, Validity))
                     if (Certificates.TryLoad(entry, out var root, out _))
                         anchors.Add((root, entry.Thumbprint, entry.Label));
 
@@ -736,6 +775,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // the machine's chain was built with as well.
                 if (Chain is not null)
                     chain.ChainPolicy.ExtraStore.AddRange(Chain.ChainPolicy.ExtraStore);
+
+                Validity?.ApplyTo(chain.ChainPolicy);
 
                 var built = chain.Build(Certificate) ||
                             chain.ChainStatus.All(status => status.Status is X509ChainStatusFlags.NoError
@@ -778,6 +819,76 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
                 foreach (var anchor in anchors)
                     anchor.Certificate.Dispose();
+            }
+
+        }
+
+        #endregion
+
+        #region (private) TryMachine(Certificate, Chain, Offline, Validity, out RootFingerprint, out RootKeyPin, out Revocation)
+
+        /// <summary>
+        /// Build the certificate's chain against the roots this machine trusts,
+        /// as the handshake did, with its validity asked at another time than
+        /// the machine's clock, or not at all - see <see cref="CertificateValidity"/>.
+        /// </summary>
+        /// <remarks>
+        /// What the handshake found is the machine's answer by its own clock,
+        /// which is the one thing not to be believed here: a chain it refused as
+        /// out of its validity may be one it would have believed at the time
+        /// found, and a chain it believed may be out of its validity then.
+        /// </remarks>
+        private Boolean TryMachine(X509Certificate2                 Certificate,
+                                   X509Chain?                       Chain,
+                                   Boolean                          Offline,
+                                   CertificateValidity              Validity,
+                                   [NotNullWhen(true)] out String?  RootFingerprint,
+                                   [NotNullWhen(true)] out String?  RootKeyPin,
+                                   out RevocationAnswer             Revocation)
+        {
+
+            RootFingerprint  = null;
+            RootKeyPin       = null;
+            Revocation       = RevocationAnswer.NotAsked;
+
+            try
+            {
+
+                using var chain = new X509Chain();
+
+                if (Offline)
+                {
+                    chain.ChainPolicy.RevocationMode              = X509RevocationMode.NoCheck;
+                    chain.ChainPolicy.DisableCertificateDownloads = true;
+                }
+                else
+                    AskOnline(chain.ChainPolicy);
+
+                if (Chain is not null)
+                    chain.ChainPolicy.ExtraStore.AddRange(Chain.ChainPolicy.ExtraStore);
+
+                Validity.ApplyTo(chain.ChainPolicy);
+
+                var built = chain.Build(Certificate) ||
+                            chain.ChainStatus.All(status => status.Status is X509ChainStatusFlags.NoError
+                                                                          or X509ChainStatusFlags.RevocationStatusUnknown
+                                                                          or X509ChainStatusFlags.OfflineRevocation);
+
+                if (!built || chain.ChainElements.Count == 0)
+                    return false;
+
+                var end          = chain.ChainElements[chain.ChainElements.Count - 1].Certificate;
+
+                Revocation       = Offline ? RevocationAnswer.NotAsked : AnswerOf(chain);
+                RootFingerprint  = CertificateEntry.ThumbprintOf(end);
+                RootKeyPin       = ServerPins.KeyPinOf(end);
+
+                return true;
+
+            }
+            catch
+            {
+                return false;
             }
 
         }
