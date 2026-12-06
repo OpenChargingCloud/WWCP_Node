@@ -28,6 +28,7 @@ using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
 
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
 
 #endregion
@@ -44,7 +45,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// <remarks>
     /// Is the certificate issued for the server's name? Does its chain end at a
     /// root this machine trusts - or at a TLS root of this station's own store
-    /// kept for "ocpp", or at one of the group of roots the connection names?
+    /// kept for "ocpp" ("meter" for a connection to an energy meter, see
+    /// <see cref="CertificateUsageOf"/>), or at one of the group of roots the
+    /// connection names?
     /// And is it a certificate, and a root, the connection holds it to, by
     /// fingerprint or by the pin of its key? See
     /// <see cref="WWCPNode.JudgeServer"/> and <see cref="ServerPins"/>.
@@ -109,18 +112,23 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // learned since it was connected to counts from this handshake on. Not
             // where it goes elsewhere by now: that one is connected to anew, and
             // this client is on its way out.
-            var now   = Connections.CopyOf(ConnectionId);
-            var pins  = now is not null && now.URL == ConnectedURL && !now.IsKeyPinned
-                            ? now.Pins
-                            : null;
+            var now    = Connections.CopyOf(ConnectionId);
+            var pins   = now is not null && now.URL == ConnectedURL && !now.IsKeyPinned
+                             ? now.Pins
+                             : null;
 
-            return JudgeServer(ConnectionsCertificateUsage,
+            // A meter is believed as a meter, whichever way it is read - and
+            // what is news about it is evidence, as it is over Modbus/TLS: the
+            // meter of an EVSE is what a charge is billed by.
+            var usage  = CertificateUsageOf(now);
+
+            return JudgeServer(usage,
                                ConnectedURL.Host.ToString(),
                                pins,
                                Certificate,
                                Chain,
                                PolicyErrors,
-                               Evidence:  false,
+                               Evidence:  usage == CertificateUsages.Meter,
                                Learn:     (what, fingerprint) => Connections.TryLearnPin(ConnectionId, ConnectedURL, what, fingerprint));
 
         }

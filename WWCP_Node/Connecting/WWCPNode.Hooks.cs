@@ -412,6 +412,47 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region CertificateUsageOf(Connection)
+
+        /// <summary>
+        /// What the certificate of the server of the given connection is
+        /// judged for, and remembered under: "meter" for a connection to an
+        /// energy meter, which is believed as a meter read over Modbus/TLS is;
+        /// <see cref="ConnectionsCertificateUsage"/> for every other connection,
+        /// and where there is no connection to ask.
+        /// </summary>
+        /// <remarks>
+        /// The roots, the groups of roots "&lt;usage&gt;ca-&lt;group&gt;" and
+        /// the last judgement of a server are this usage's: a root kept for a
+        /// back end does not vouch for a meter, nor one kept for meters for a
+        /// back end. See the white paper "Secure Modbus", section 9.5.
+        /// </remarks>
+        /// <param name="Connection">The connection, or null.</param>
+        public virtual String CertificateUsageOf(ConnectionEntry? Connection)
+
+            => Connection?.ConnectionType == WWCP.Node.Connections.ConnectionType.EnergyMeter
+                   ? CertificateUsages.Meter
+                   : ConnectionsCertificateUsage;
+
+        #endregion
+
+        #region DescribeServer(Service, Server)
+
+        /// <summary>
+        /// The server of a judgement as a security event names it to a back
+        /// end: as it is judged ("10.0.0.5:802") where this node knows nothing
+        /// more of it, and with what it serves where it does - a charging
+        /// station names the EVSEs whose meter it is.
+        /// </summary>
+        /// <param name="Service">What it was judged for: "meter", "dns", ...</param>
+        /// <param name="Server">The server as it was judged.</param>
+        public virtual String DescribeServer(String  Service,
+                                             String  Server)
+
+            => Server;
+
+        #endregion
+
         #region (protected internal virtual) ConnectionIsUp(Connection)
 
         /// <summary>

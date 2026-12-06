@@ -2852,7 +2852,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                                           // As the connecting judges it, but only asked: a test
                                                                           // learns nothing, remembers nothing, and logs nothing
                                                                           // as the judgement of a connection in effect.
-                                                                          judged       = JudgeServer(ConnectionEntry.PinsService,
+                                                                          judged       = JudgeServer(CertificateUsageOf(connection),
                                                                                                      connection.URL.Host.ToString(),
                                                                                                      connection.Pins,
                                                                                                      certificate,

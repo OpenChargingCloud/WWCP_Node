@@ -812,7 +812,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                     continue;
                 }
 
-                if (Node.LastJudgementOf(Node.ConnectionsCertificateUsage, url.Host.ToString()) is { } judgement)
+                // Under what it was judged for: a meter as a meter, a back end
+                // as a back end.
+                var judgedFor = Node.CertificateUsageOf(Node.Connections.Connections.FirstOrDefault(entry => entry.Id == connection.Value<String>("id")));
+
+                if (Node.LastJudgementOf(judgedFor, url.Host.ToString()) is { } judgement)
                     connection.Add(new JProperty("judgement", judgement.ToJSON()));
 
             }

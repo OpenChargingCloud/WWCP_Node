@@ -3012,6 +3012,69 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
+        #region TrySetPins(Id, Pins, out Error, out NotSaved)
+
+        /// <summary>
+        /// Hold the server of a wss:// connection checked by its CA to the
+        /// given pins - certificates, roots, a group of roots, what a mismatch
+        /// comes to and what is learned on first use - in place of what it was
+        /// held to: what a back end writes for the connection an energy meter
+        /// is read over (white paper "Secure Modbus", section 9.1).
+        /// </summary>
+        /// <remarks>
+        /// Counts from the next handshake on, which asks the entry as it is
+        /// then. Not for a connection whose server is known by its key, which
+        /// asks no CA, nor for one the other end makes.
+        /// </remarks>
+        /// <param name="Id">The connection.</param>
+        /// <param name="Pins">What its server is held to from now on; null for nothing.</param>
+        /// <param name="Error">Why it was not.</param>
+        /// <param name="NotSaved">True where the file of the connections could not be written.</param>
+        public Boolean TrySetPins(String                                              Id,
+                                  protocols.WWCP.Node.Configuration.ServerPins?       Pins,
+                                  [NotNullWhen(false)] out String?                    Error,
+                                  out Boolean                                         NotSaved)
+        {
+
+            NotSaved = false;
+
+            lock (updateLock)
+            {
+
+                if (!connections.TryGetValue(Id, out var entry))
+                {
+                    Error = "There is no connection here under that identification.";
+                    return false;
+                }
+
+                if (!entry.IsSecure || entry.Inbound || entry.IsKeyPinned)
+                {
+                    Error = $"'{entry.Description.FirstText()}' is no wss:// connection to a server checked by its CA, so there is no certificate to hold its server to.";
+                    return false;
+                }
+
+                var before = entry.Pins;
+
+                entry.Pins = Pins is { SaysAnything: true } ? Pins : null;
+
+                if (!TrySaveConnections(out Error))
+                {
+                    entry.Pins = before;
+                    NotSaved   = true;
+                    return false;
+                }
+
+                Notice(LogLevel.Notice,
+                       $"'{entry.Description.FirstText()}' holds its server to {entry.Pins?.ToString() ?? "nothing"} from now on.");
+
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
         #region TryTakeSignedServerCAKeyPins(Id, Pins, Version, out Error)
 
         /// <summary>

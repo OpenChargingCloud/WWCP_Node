@@ -314,6 +314,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         public const String  NTS          = "nts";
 
         /// <summary>
+        /// The energy meters a node reads: over Modbus/TLS, and over a
+        /// connection of the type EnergyMeter over wss:// - so that one root,
+        /// and one group of roots "meterca-&lt;group&gt;", vouches for a meter
+        /// whichever way it is read, and a root kept for a back end never does.
+        /// Not one of <see cref="All"/>: a kind of node that reads meters
+        /// names it among its own.
+        /// </summary>
+        public const String  Meter        = "meter";
+
+        /// <summary>
         /// The longest a usage may be called.
         /// </summary>
         public const Int32   MaxLength    = 32;
