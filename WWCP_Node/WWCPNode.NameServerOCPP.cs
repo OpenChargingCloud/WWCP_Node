@@ -231,17 +231,29 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             DNSOverConnectionAnswer answer;
 
-            try
+            // Over ssh://, a channel of DNS-over-SSH of that connection first,
+            // with its own flow control; OCPP where its far end serves none
+            // (section 6.2, decision Q9).
+            if (connection.IsSSH &&
+                await AskOverSSHChannelAsync(connection, Queries, timeout, CancellationToken).ConfigureAwait(false) is DNSOverConnectionAnswer overSSH)
             {
-                answer = await ConnectingOf(connection).ResolveDNSAsync(connection,
-                                                                        Queries,
-                                                                        timeout,
-                                                                        forwarding?.Via ?? [],
-                                                                        CancellationToken).ConfigureAwait(false);
+                answer = overSSH;
             }
-            catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
+
+            else
             {
-                answer = DNSOverConnectionAnswer.Failed(DNSOverConnectionStatus.TimedOut);
+                try
+                {
+                    answer = await ConnectingOf(connection).ResolveDNSAsync(connection,
+                                                                            Queries,
+                                                                            timeout,
+                                                                            forwarding?.Via ?? [],
+                                                                            CancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
+                {
+                    answer = DNSOverConnectionAnswer.Failed(DNSOverConnectionStatus.TimedOut);
+                }
             }
 
             if (answer.Status != DNSOverConnectionStatus.Accepted || answer.Answers is null)
