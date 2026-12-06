@@ -31,6 +31,7 @@ using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
 
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 using cloud.charging.open.protocols.WWCP.Node.TestKit;
@@ -473,6 +474,94 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(synced.Value<Boolean>("ok"),                              Is.True,  synced.ToString());
                 Assert.That(shown["hostKeyJudgement"]?["matched"]?.Value<Boolean>(),  Is.False);
                 Assert.That(shown["hostKeyJudgement"]?["accepted"]?.Value<Boolean>(), Is.True);
+            });
+
+        }
+
+        #endregion
+
+        #region AHostKeyNothingVouchesForIsToldOnce(OnMismatch, News)
+
+        /// <summary>
+        /// A host key nothing vouches for is news - refused, or used as the
+        /// entry says - once, and not again at the next round that comes to the
+        /// same verdict; with the key it showed and why.
+        /// </summary>
+        [TestCase("refuse",  TimeServerSSHNews.HostKeyRefused)]
+        [TestCase("record",  TimeServerSSHNews.HostKeyTolerated)]
+        [TestCase("accept",  TimeServerSSHNews.HostKeyTolerated)]
+        public async Task AHostKeyNothingVouchesForIsToldOnce(String             OnMismatch,
+                                                              TimeServerSSHNews  News)
+        {
+
+            await using var node = await Node($$"""{ "port": {{sshPort}}, "hostKeyPins": [ "{{pinA}}" ], "onMismatch": "{{OnMismatch}}" }""");
+
+            var told = new List<(DomainName Server, TimeServerHostKeyJudgement Judgement, TimeServerSSHNews News)>();
+
+            node.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((server, judgement, news)); };
+
+            await node.SyncTimeAsync();
+            await node.SyncTimeAsync();
+
+            Assert.Multiple(() => {
+                Assert.That(told.Select(one => one.News),           Is.EqualTo(new[] { News }), "once per change of the verdict");
+                Assert.That(told.Single().Server,                   Is.EqualTo(timeServer));
+                Assert.That(told.Single().Judgement.Shown,          Is.EqualTo(hostKey));
+                Assert.That(told.Single().Judgement.Matched,        Is.False);
+                Assert.That(told.Single().Judgement.Accepted,       Is.EqualTo(OnMismatch != "refuse"));
+                Assert.That(told.Single().Judgement.Why,            Does.Contain("none it is held to"));
+                Assert.That(node.KnownServers.All,                  Is.Empty, "a key nothing vouches for is no key the server was believed with");
+            });
+
+        }
+
+        #endregion
+
+        #region AnotherHostKeyThanBeforeIsTold()
+
+        /// <summary>
+        /// A host key the server is held to is remembered, between starts as
+        /// well, under "ssh://host:port"; one that is another than the server
+        /// was believed with before is news, with both keys - and the first one
+        /// is not.
+        /// </summary>
+        [Test]
+        public async Task AnotherHostKeyThanBeforeIsTold()
+        {
+
+            var told = new List<(TimeServerHostKeyJudgement Judgement, TimeServerSSHNews News)>();
+            var name = $"ssh://{timeServer.Trimmed}:{sshPort}";
+
+            await using (var first = await Node($$"""{ "port": {{sshPort}}, "hostKeyPins": [ "{{hostKey}}" ] }"""))
+            {
+
+                first.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((judgement, news)); };
+
+                var synced = await first.SyncTimeAsync();
+
+                Assert.Multiple(() => {
+                    Assert.That(synced.Value<Boolean>("ok"),                                     Is.True, synced.ToString());
+                    Assert.That(told,                                                            Is.Empty, "the first key it is believed with");
+                    Assert.That(first.KnownServers.Get(CertificateUsages.NTS, name)?.Certificate, Is.EqualTo(hostKey));
+                });
+
+                // As though it was believed with another key before.
+                first.KnownServers.Observe(CertificateUsages.NTS, name, pinB, null, DateTimeOffset.UtcNow.AddDays(-3));
+
+            }
+
+            await using var again = await Node($$"""{ "port": {{sshPort}}, "hostKeyPins": [ "{{hostKey}}" ] }""");
+
+            again.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((judgement, news)); };
+
+            await again.SyncTimeAsync();
+
+            Assert.Multiple(() => {
+                Assert.That(told.Select(one => one.News),               Is.EqualTo(new[] { TimeServerSSHNews.HostKeyChanged }));
+                Assert.That(told.Single().Judgement.Previously,         Is.EqualTo(pinB));
+                Assert.That(told.Single().Judgement.Shown,              Is.EqualTo(hostKey));
+                Assert.That(TheServer(again)["hostKeyJudgement"]?["previously"]?.Value<String>(),  Is.EqualTo(pinB));
+                Assert.That(again.KnownServers.Get(CertificateUsages.NTS, name)?.Certificate,      Is.EqualTo(hostKey));
             });
 
         }

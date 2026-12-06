@@ -31,6 +31,7 @@ using org.GraphDefined.Vanaheimr.Norn.NTS;
 using org.GraphDefined.Vanaheimr.Norn.Monitoring;
 
 using cloud.charging.open.protocols.WWCP.Node.Logging;
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 
@@ -48,11 +49,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// <param name="Matched">Whether it is a pinned key, or certified by one of the server's CAs.</param>
     /// <param name="Accepted">Whether the connection went on: matched, or a mismatch to be recorded or accepted.</param>
     /// <param name="Why">What it was believed by, or why not.</param>
+    /// <param name="Previously">The host key it was believed with before, where this one is another.</param>
     public sealed record TimeServerHostKeyJudgement(DateTimeOffset  At,
                                                     String          Shown,
                                                     Boolean         Matched,
                                                     Boolean         Accepted,
-                                                    String          Why)
+                                                    String          Why,
+                                                    String?         Previously   = null)
     {
 
         /// <summary>
@@ -60,13 +63,45 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         public JObject ToJSON()
 
-            => new (
-                   new JProperty("at",        At.ToString("o")),
-                   new JProperty("hostKey",   Shown),
-                   new JProperty("matched",   Matched),
-                   new JProperty("accepted",  Accepted),
-                   new JProperty("why",       Why)
+            => JSONObject.Create(
+                   new JProperty("at",                At.ToString("o")),
+                   new JProperty("hostKey",           Shown),
+                   new JProperty("matched",           Matched),
+                   new JProperty("accepted",          Accepted),
+                   new JProperty("why",               Why),
+                   Previously is not null
+                       ? new JProperty("previously",  Previously)
+                       : null
                );
+
+    }
+
+
+    /// <summary>
+    /// Which news a host key a time server showed over a connection of its own
+    /// is: what a CSMS is told without asking, as for name servers in section 9
+    /// of the white paper "DNS Client Configuration for OCPP".
+    /// </summary>
+    public enum TimeServerSSHNews
+    {
+
+        /// <summary>
+        /// It showed a host key nothing vouches for, or an invalid host
+        /// certificate, and was refused: InvalidTimeServerHostKey.
+        /// </summary>
+        HostKeyRefused,
+
+        /// <summary>
+        /// It showed a host key nothing vouches for and was used all the same,
+        /// as its entry says: InvalidTimeServerHostKey as well.
+        /// </summary>
+        HostKeyTolerated,
+
+        /// <summary>
+        /// It was believed with another host key than before:
+        /// TimeServerHostKeyChanged.
+        /// </summary>
+        HostKeyChanged
 
     }
 
@@ -116,6 +151,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private          ISshHostKey?                                                ntskeClientKey;
         private          String?                                                     ntskeClientKeyProblem;
         private readonly ConcurrentDictionary<DomainName, TimeServerHostKeyJudgement> hostKeyJudgements     = new ();
+
+        #endregion
+
+        #region Events
+
+        /// <summary>
+        /// A time server asked over an SSH connection of its own showed a host
+        /// key that came to another verdict than the one before - refused, or
+        /// used although nothing vouches for it - or was believed with another
+        /// host key than before. Said once per change of the verdict, and not
+        /// again at every round.
+        /// </summary>
+        /// <remarks>
+        /// What the host key of a shared connection came to is news of the SSH
+        /// peer it is the connection of. Told from inside the key exchange, so
+        /// a listener that takes long holds up a round.
+        /// </remarks>
+        public event Action<DomainName, TimeServerHostKeyJudgement, TimeServerSSHNews>?  OnTimeServerSSHNews;
 
         #endregion
 
@@ -430,19 +483,49 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// refused is tried again at every round, and the log would say the same
         /// thing every time. Recorded, it goes into the metrological log as well,
         /// as a certificate's would.
+        /// <para>
+        /// A key the server is held to is remembered as what it was believed
+        /// with, between starts as well, so that another one next time is
+        /// noticed - as a certificate is, under the name "ssh://host:port" beside
+        /// the name its certificate is remembered by.
+        /// </para>
         /// </remarks>
         private Boolean JudgeTimeServerHostKey(DomainName    Hostname,
                                                NTSServerSSH  SSH,
                                                Byte[]        HostKeyBlob)
         {
 
-            var matched   = SSH.Believes(HostKeyBlob, Hostname.Trimmed, TimeProvider.GetUtcNow(), out var shown, out var why);
+            var now       = TimeProvider.GetUtcNow();
+            var matched   = SSH.Believes(HostKeyBlob, Hostname.Trimmed, now, out var shown, out var why);
             var accepted  = matched || SSH.OnMismatch != PinMismatch.Refuse;
-            var judgement = new TimeServerHostKeyJudgement(TimeProvider.GetUtcNow(), shown, matched, accepted, why);
+
+            String? previously = null;
+
+            if (matched)
+            {
+
+                var known = KnownServers.Observe(CertificateUsages.NTS, SSHNameOf(Hostname, SSH), shown, null, now);
+
+                if (known is not null && !String.Equals(known.Certificate, shown, StringComparison.Ordinal))
+                    previously = known.Certificate;
+
+            }
+
+            var judgement = new TimeServerHostKeyJudgement(now, shown, matched, accepted, why, previously);
 
             var before    = HostKeyJudgementOf(Hostname);
 
             hostKeyJudgements[Hostname] = judgement;
+
+            if (previously is not null)
+            {
+
+                Log.Notice($"The time server {Hostname.Trimmed} is believed with the SSH host key {shown} now, and was with {previously} before.",
+                           Kind.Tag, "nts", "ssh", "security");
+
+                TellTimeServerSSHNews(Hostname, judgement, TimeServerSSHNews.HostKeyChanged);
+
+            }
 
             if (!matched && (before is null || before.Matched || before.Shown != shown))
             {
@@ -459,11 +542,31 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 else
                     Log.Warning(said, Kind.Tag, "nts", "ssh", "security");
 
+                TellTimeServerSSHNews(Hostname,
+                                      judgement,
+                                      accepted
+                                          ? TimeServerSSHNews.HostKeyTolerated
+                                          : TimeServerSSHNews.HostKeyRefused);
+
             }
 
             return accepted;
 
         }
+
+        /// <summary>
+        /// The name a time server's host key is remembered by: "ssh://host:port".
+        /// </summary>
+        private static String SSHNameOf(DomainName    Hostname,
+                                        NTSServerSSH  SSH)
+
+            => $"ssh://{Hostname.Trimmed.ToLowerInvariant()}:{SSH.PortOrDefault}";
+
+        private void TellTimeServerSSHNews(DomainName                  Hostname,
+                                           TimeServerHostKeyJudgement  Judgement,
+                                           TimeServerSSHNews           News)
+
+            => Tell(OnTimeServerSSHNews, listener => listener(Hostname, Judgement, News), $"the time server {Hostname.Trimmed} showed its SSH host key ({News})", CertificateUsages.NTS);
 
         #endregion
 
