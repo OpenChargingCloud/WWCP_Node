@@ -122,6 +122,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // meter of an EVSE is what a charge is billed by.
             var usage  = CertificateUsageOf(now);
 
+            // What it showed, to judge it again without a connection where a
+            // root is to be taken away - see WWCPNode.MeterRoots.cs.
+            if (usage == CertificateUsages.Meter)
+                KeepWhatAMeterShowed(ConnectedURL.Host.ToString(), Certificate, Chain, PolicyErrors);
+
             return JudgeServer(usage,
                                ConnectedURL.Host.ToString(),
                                pins,

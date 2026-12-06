@@ -1046,6 +1046,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // through it along - see WWCPNode.NameServerCertificates.cs.
             this.Certificates.OnChanged += NameServerRootsChanged;
 
+            // And the meters read over a WebSocket - see WWCPNode.MeterRoots.cs.
+            this.Certificates.OnChanged += MeterRootsChanged;
+
             #endregion
 
             #region The HTTP server, the accounts and the web interface

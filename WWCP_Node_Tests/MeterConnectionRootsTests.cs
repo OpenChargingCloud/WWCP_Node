@@ -348,6 +348,98 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ServersOf_AreTheMetersReadOverTLS()
+
+        /// <summary>
+        /// The servers judged as meters are the hosts of the connections of the
+        /// type "EnergyMeter" over wss:// - not those over ws://, whose meter
+        /// shows no certificate, and not the back ends.
+        /// </summary>
+        [Test]
+        public async Task ServersOf_AreTheMetersReadOverTLS()
+        {
+
+            await using var node = Node();
+
+            Connection(node, "EnergyMeter");
+
+            Assert.That(node.Connections!.TryAddConnection(I18NString.Create("A back end"), URL.Parse("wss://csms.example.org:443/cs"), "CSMS", false, null, null,
+                                                          out _, out var error),
+                        Is.True, error);
+
+            Assert.That(node.Connections.TryAddConnection(I18NString.Create("A meter without TLS"), URL.Parse("ws://plain.example.org:8080/m"), "EnergyMeter", false, null, null,
+                                                         out _, out error),
+                        Is.True, error);
+
+            Assert.That(node.ServersOf(CertificateUsages.Meter),  Is.EqualTo(new[] { Server }));
+
+        }
+
+        #endregion
+
+        #region MetersNotBelieved_IsTheMeterWhoseRootWouldBeGone()
+
+        /// <summary>
+        /// A meter believed through a root of the store would not be believed
+        /// again without it, judged without a connection - unless another root
+        /// of the same name and key is kept for meters as well; and a meter
+        /// never judged owes nothing to any root.
+        /// </summary>
+        [Test]
+        public async Task MetersNotBelieved_IsTheMeterWhoseRootWouldBeGone()
+        {
+
+            using var root = Root("Meter Root");
+            using var leaf = Leaf(root);
+
+            await using var node = Node();
+
+            Keep(node, root, CertificateUsages.Meter);
+
+            var id      = Connection(node, "EnergyMeter");
+            var servers = node.ServersOf(CertificateUsages.Meter).ToArray();
+            var before  = node.MetersNotBelieved(servers, [ CertificateEntry.ThumbprintOf(root) ]);
+
+            Assert.That(Judge(node, id, leaf).Accepted, Is.True);
+
+            var without = node.MetersNotBelieved(servers, [ CertificateEntry.ThumbprintOf(root) ]);
+            var asItIs  = node.MetersNotBelieved(servers);
+
+            using var anew = Anew(root);
+
+            Keep(node, anew, CertificateUsages.Meter);
+
+            var withAnew = node.MetersNotBelieved(servers, [ CertificateEntry.ThumbprintOf(root) ]);
+
+            Assert.Multiple(() => {
+                Assert.That(before,                    Is.Empty,  "a meter never judged");
+                Assert.That(without.Select(judgement => judgement.Server),  Is.EqualTo(new[] { Server }));
+                Assert.That(asItIs,                    Is.Empty);
+                Assert.That(withAnew,                  Is.Empty,  "the same root issued anew");
+            });
+
+        }
+
+        /// <summary>
+        /// The same root issued anew: its name and key, another serial number.
+        /// </summary>
+        private static X509Certificate2 Anew(X509Certificate2 Root)
+        {
+
+            using var key = Root.GetECDsaPrivateKey()!;
+
+            var request = new CertificateRequest(Root.SubjectName, key, HashAlgorithmName.SHA256);
+
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+
+            return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(366));
+
+        }
+
+        #endregion
+
     }
 
 }
