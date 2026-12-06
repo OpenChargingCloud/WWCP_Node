@@ -229,8 +229,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// the change is made: a listener whose only identity is switched off,
         /// or told it is for another listener, has nothing to show at the next
         /// handshake - which the node finds out there, and whoever clicked does
-        /// not. Nothing by default; a kind of node whose listeners or clients
-        /// need a certificate to be there says which - a meter's.
+        /// not. By default the legal time: a root of TLS its servers rest on,
+        /// without which it would lose its quorum - see
+        /// <see cref="TimeServersWithout"/>. A kind of node whose listeners or
+        /// clients need a certificate to be there says which as well - a
+        /// meter's - and asks this one too.
         /// </para>
         /// <para>
         /// Not the question <see cref="WhatUses"/> answers. That is what names
@@ -247,7 +250,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public virtual String? WhatWouldLose(CertificateEntry                  Entry,
                                              Boolean                           ActiveAfter,
                                              IReadOnlyList<CertificateUsage>?  UsagesAfter)
-            => null;
+
+            => TimeServersWouldLose(Entry, ActiveAfter, UsagesAfter);
 
         #endregion
 

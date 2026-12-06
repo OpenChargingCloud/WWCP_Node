@@ -76,7 +76,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         /// <summary>
         /// Whether to go ahead with a key exchange with a time server that showed
-        /// this certificate - see <see cref="JudgeServer"/>.
+        /// this certificate - see <see cref="JudgeServer"/>. What it showed is
+        /// kept, to judge it again without a connection where a root is to be
+        /// taken away - see <see cref="TimeServersWithout"/>.
         /// </summary>
         /// <param name="Hostname">The time server.</param>
         /// <param name="Certificate">The certificate it showed.</param>
@@ -86,15 +88,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                X509Certificate2?  Certificate,
                                                X509Chain?         Chain,
                                                SslPolicyErrors    PolicyErrors)
+        {
 
-            => JudgeServer(CertificateUsages.NTS,
-                           Hostname.Trimmed,
-                           PinsOf(Hostname)?.Pins,
-                           Certificate,
-                           Chain,
-                           PolicyErrors,
-                           Evidence:  true,
-                           Learn:     (what, fingerprint) => LearnTimeServerPin(Hostname, what, fingerprint));
+            RememberShown(Hostname, Certificate, Chain, PolicyErrors);
+
+            return JudgeServer(CertificateUsages.NTS,
+                               Hostname.Trimmed,
+                               PinsOf(Hostname)?.Pins,
+                               Certificate,
+                               Chain,
+                               PolicyErrors,
+                               Evidence:  true,
+                               Learn:     (what, fingerprint) => LearnTimeServerPin(Hostname, what, fingerprint));
+
+        }
 
         #endregion
 

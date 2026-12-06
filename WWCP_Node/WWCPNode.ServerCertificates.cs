@@ -330,6 +330,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="Learn">Writes down a fingerprint the server is held to from now on, answering whether it could; null where nothing may be learned.</param>
         /// <param name="Remember">False to only ask: for a configuration that is not in effect, whose judgements are nobody's news - nothing is logged, kept as the server's last judgement, or remembered as what it was believed with.</param>
         /// <param name="WithoutRoots">The fingerprints of roots of this node's store to judge without, as if they were deleted: for a deletion not yet made, together with Remember = false. The machine's own roots are not left out.</param>
+        /// <param name="Offline">True to ask nobody whether the chain is revoked: for judging again, without a connection, what a server showed before - what a deletion would do to it is the question, and its revocation was asked when it was shown.</param>
         public ServerJudgement JudgeServer(String                                   Service,
                                            String                                   Server,
                                            ServerPins?                              Pins,
@@ -339,7 +340,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                            Boolean                                  Evidence,
                                            Func<TrustOnFirstUse, String, Boolean>?  Learn          = null,
                                            Boolean                                  Remember       = true,
-                                           IReadOnlyCollection<String>?             WithoutRoots   = null)
+                                           IReadOnlyCollection<String>?             WithoutRoots   = null,
+                                           Boolean                                  Offline        = false)
         {
 
             var name                    = Server.TrimEnd('.');
@@ -399,10 +401,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     {
                         rootFingerprint  = CertificateEntry.ThumbprintOf(Chain.ChainElements[Chain.ChainElements.Count - 1].Certificate);
                         rootKeyPin       = ServerPins.      KeyPinOf    (Chain.ChainElements[Chain.ChainElements.Count - 1].Certificate);
-                        revocation       = AskWhetherRevoked(Certificate, Chain);
+                        revocation       = Offline ? RevocationAnswer.NotAsked : AskWhetherRevoked(Certificate, Chain);
                     }
 
-                    else if (TryAnchor(Service, Certificate, Chain, pins, WithoutRoots, out var anchoredRoot, out var anchoredKeyPin, out var label, out revocation))
+                    else if (TryAnchor(Service, Certificate, Chain, pins, WithoutRoots, Offline, out var anchoredRoot, out var anchoredKeyPin, out var label, out revocation))
                     {
                         rootFingerprint  = anchoredRoot;
                         rootKeyPin       = anchoredKeyPin;
@@ -691,6 +693,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                   X509Chain?                                  Chain,
                                   ServerPins                                  Pins,
                                   IReadOnlyCollection<String>?                WithoutRoots,
+                                  Boolean                                     Offline,
                                   [NotNullWhen(true)] out String?             RootFingerprint,
                                   [NotNullWhen(true)] out String?             RootKeyPin,
                                   [NotNullWhen(true)] out String?             Label,
@@ -718,7 +721,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
 
-                AskOnline(chain.ChainPolicy);
+                if (Offline)
+                {
+                    chain.ChainPolicy.RevocationMode              = X509RevocationMode.NoCheck;
+                    chain.ChainPolicy.DisableCertificateDownloads = true;
+                }
+                else
+                    AskOnline(chain.ChainPolicy);
 
                 foreach (var anchor in anchors)
                     chain.ChainPolicy.CustomTrustStore.Add(anchor.Certificate);
