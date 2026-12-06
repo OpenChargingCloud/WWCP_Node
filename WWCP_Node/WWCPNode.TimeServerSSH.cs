@@ -78,9 +78,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
 
     /// <summary>
-    /// Which news a host key a time server showed over a connection of its own
-    /// is: what a CSMS is told without asking, as for name servers in section 9
-    /// of the white paper "DNS Client Configuration for OCPP".
+    /// Which news an SSH connection of its own to a time server is: what its
+    /// host key came to, or why it was not had - what a CSMS is told without
+    /// asking, as for name servers in section 9 of the white paper "DNS Client
+    /// Configuration for OCPP".
     /// </summary>
     public enum TimeServerSSHNews
     {
@@ -101,7 +102,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// It was believed with another host key than before:
         /// TimeServerHostKeyChanged.
         /// </summary>
-        HostKeyChanged
+        HostKeyChanged,
+
+        /// <summary>
+        /// It did not take the node's key: TimeServerAuthenticationFailed.
+        /// </summary>
+        AuthenticationFailed,
+
+        /// <summary>
+        /// It does not signal strict KEX: InvalidSSHAlgorithms.
+        /// </summary>
+        WeakAlgorithms
 
     }
 
@@ -151,6 +162,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private          ISshHostKey?                                                ntskeClientKey;
         private          String?                                                     ntskeClientKeyProblem;
         private readonly ConcurrentDictionary<DomainName, TimeServerHostKeyJudgement> hostKeyJudgements     = new ();
+        private readonly ConcurrentDictionary<DomainName, TimeServerSSHNews>          timeServerSSHFailures = new ();
 
         #endregion
 
@@ -160,13 +172,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// A time server asked over an SSH connection of its own showed a host
         /// key that came to another verdict than the one before - refused, or
         /// used although nothing vouches for it - or was believed with another
-        /// host key than before. Said once per change of the verdict, and not
-        /// again at every round.
+        /// host key than before; or it did not take the node's key, or does not
+        /// signal strict KEX. Said once per change of the verdict, and not again
+        /// at every round.
         /// </summary>
         /// <remarks>
+        /// For a key that was not taken, the judgement is the one of the host
+        /// key the server showed before, with why the connection was not had
+        /// all the same; for no strict KEX, which ends the connection before a
+        /// host key is shown, its key is empty and it was not taken.
+        /// <para>
         /// What the host key of a shared connection came to is news of the SSH
         /// peer it is the connection of. Told from inside the key exchange, so
         /// a listener that takes long holds up a round.
+        /// </para>
         /// </remarks>
         public event Action<DomainName, TimeServerHostKeyJudgement, TimeServerSSHNews>?  OnTimeServerSSHNews;
 
@@ -400,6 +419,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // a negotiation of NTPv5 belongs to the way it was made.
                 timeEngine.ForgetKeyExchange(server);
                 hostKeyJudgements.TryRemove(server, out _);
+                timeServerSSHFailures.TryRemove(server, out _);
 
                 changes.Add(DescribeWay(server, nowEntry));
 
@@ -443,8 +463,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         /// <summary>
         /// An SSH connection to the given time server for a key exchange: its
-        /// host key judged, and this node signed in with its own key.
+        /// host key judged, and this node signed in with its own key - with
+        /// that key and nothing else, so no password is ever sent - to a server
+        /// that signals strict KEX.
         /// </summary>
+        /// <remarks>
+        /// Strict KEX is the protection against Terrapin (CVE-2023-48795): a
+        /// server without it is refused before anything is authenticated, and
+        /// one that does not take the node's key is no connection either. Both
+        /// are said once, when they are new, as a host key is.
+        /// </remarks>
         /// <param name="UsualUser">The user name where its entry names none: "ntske" for the key exchange, "ntp" for NTP over SSH.</param>
         private async ValueTask<SSHClient> ConnectToTimeServerOverSSH(DomainName         Hostname,
                                                                       NTSServerSSH       SSH,
@@ -455,18 +483,78 @@ namespace cloud.charging.open.protocols.WWCP.Node
             var key = NTSKEClientKey
                           ?? throw new InvalidOperationException(ntskeClientKeyProblem ?? $"This {Kind.Name} has no key to sign in with.");
 
-            return await SSHClient.Connect(
-                             Hostname.Trimmed,
-                             SSH.PortOrDefault,
-                             new SSHClientOptions {
-                                 Username        = SSH.User ?? User_Id.Parse(UsualUser),
-                                 DNSClient       = NameResolver,
-                                 Credentials     = [ key ],
-                                 VerifyHostKey   = blob => JudgeTimeServerHostKey(Hostname, SSH, blob),
-                                 ConnectTimeout  = TimeServerSSHConnectTimeout
-                             },
-                             CancellationToken
-                         ).ConfigureAwait(false);
+            var user = SSH.User ?? User_Id.Parse(UsualUser);
+
+            SSHClient client;
+
+            try
+            {
+
+                client = await SSHClient.Connect(
+                                   Hostname.Trimmed,
+                                   SSH.PortOrDefault,
+                                   new SSHClientOptions {
+                                       Username          = user,
+                                       DNSClient         = NameResolver,
+                                       Credentials       = [ key ],
+                                       VerifyHostKey     = blob => JudgeTimeServerHostKey(Hostname, SSH, blob),
+                                       RequireStrictKex  = true,
+                                       ConnectTimeout    = TimeServerSSHConnectTimeout
+                                   },
+                                   CancellationToken
+                               ).ConfigureAwait(false);
+
+            }
+            catch (SshStrictKexRequiredException)
+            {
+                TimeServerSSHFailed(Hostname, TimeServerSSHNews.WeakAlgorithms,
+                                    "it does not signal strict KEX, which is required against Terrapin (CVE-2023-48795)");
+                throw;
+            }
+            catch (SshAuthenticationException e)
+            {
+                TimeServerSSHFailed(Hostname, TimeServerSSHNews.AuthenticationFailed,
+                                    $"it did not take the key of this {Kind.Name} for the login '{user}': {e.Message}");
+                throw;
+            }
+
+            if (timeServerSSHFailures.TryRemove(Hostname, out _))
+                Log.Notice($"The time server {Hostname.Trimmed} is asked over SSH again.", Kind.Tag, "nts", "ssh", "security");
+
+            return client;
+
+        }
+
+        #endregion
+
+        #region (private) TimeServerSSHFailed(Hostname, News, Why)
+
+        /// <summary>
+        /// Say that an SSH connection to a time server was not had after its
+        /// host key, or before it, where that is another verdict than the one
+        /// before: in the log, and to whatever listens.
+        /// </summary>
+        private void TimeServerSSHFailed(DomainName         Hostname,
+                                         TimeServerSSHNews  News,
+                                         String             Why)
+        {
+
+            if (timeServerSSHFailures.TryGetValue(Hostname, out var before) && before == News)
+                return;
+
+            timeServerSSHFailures[Hostname] = News;
+
+            Log.Warning($"The time server {Hostname.Trimmed} is not asked over SSH: {Why}.", Kind.Tag, "nts", "ssh", "security");
+
+            var now = TimeProvider.GetUtcNow();
+
+            // No strict KEX ends the connection before a host key is shown; a
+            // key that was not taken follows the host key judged just now.
+            var judgement = News == TimeServerSSHNews.AuthenticationFailed && HostKeyJudgementOf(Hostname) is TimeServerHostKeyJudgement shown
+                                ? new TimeServerHostKeyJudgement(now, shown.Shown, shown.Matched, shown.Accepted, Why)
+                                : new TimeServerHostKeyJudgement(now, "",         false,         false,          Why);
+
+            TellTimeServerSSHNews(Hostname, judgement, News);
 
         }
 
@@ -517,6 +605,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             hostKeyJudgements[Hostname] = judgement;
 
+            if (!accepted)
+                timeServerSSHFailures.TryRemove(Hostname, out _);
+
             if (previously is not null)
             {
 
@@ -566,7 +657,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                            TimeServerHostKeyJudgement  Judgement,
                                            TimeServerSSHNews           News)
 
-            => Tell(OnTimeServerSSHNews, listener => listener(Hostname, Judgement, News), $"the time server {Hostname.Trimmed} showed its SSH host key ({News})", CertificateUsages.NTS);
+            => Tell(OnTimeServerSSHNews, listener => listener(Hostname, Judgement, News), $"the time server {Hostname.Trimmed} was asked over SSH ({News})", CertificateUsages.NTS);
 
         #endregion
 

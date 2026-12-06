@@ -605,6 +605,150 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region AKeyTheServerDoesNotTakeIsToldOnce()
+
+        /// <summary>
+        /// A server that does not take the node's key is news once, and not
+        /// again at the next round that comes to the same: with the host key
+        /// it showed before, which was believed, and why.
+        /// </summary>
+        [Test]
+        public async Task AKeyTheServerDoesNotTakeIsToldOnce()
+        {
+
+            await using var node = await Node($$"""{ "port": {{sshPort}}, "hostKeyPins": [ "{{hostKey}}" ] }""", WithItsKey: false);
+
+            var told = new List<(DomainName Server, TimeServerHostKeyJudgement Judgement, TimeServerSSHNews News)>();
+
+            node.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((server, judgement, news)); };
+
+            var synced = await node.SyncTimeAsync();
+            await node.SyncTimeAsync();
+
+            Assert.Multiple(() => {
+                Assert.That(synced.Value<Boolean>("ok"),            Is.False, "a key the server does not know was let in");
+                Assert.That(told.Select(one => one.News),           Is.EqualTo(new[] { TimeServerSSHNews.AuthenticationFailed }), "once per change of the verdict");
+                Assert.That(told.Single().Server,                   Is.EqualTo(timeServer));
+                Assert.That(told.Single().Judgement.Shown,          Is.EqualTo(hostKey));
+                Assert.That(told.Single().Judgement.Matched,        Is.True);
+                Assert.That(told.Single().Judgement.Accepted,       Is.True);
+                Assert.That(told.Single().Judgement.Why,            Does.Contain("did not take the key").And.Contain("'ntske'"));
+            });
+
+        }
+
+        #endregion
+
+        #region AServerWithoutStrictKexIsRefusedAndToldOnce()
+
+        /// <summary>
+        /// A server that does not signal strict KEX - the protection against
+        /// Terrapin - is refused before it shows a host key, and is news once:
+        /// with no key, and why.
+        /// </summary>
+        [Test]
+        public async Task AServerWithoutStrictKexIsRefusedAndToldOnce()
+        {
+
+            using var listening = TestSockets.ListeningTCP();
+            using var stop      = new CancellationTokenSource();
+
+            var oldServer = AnOldServer(listening, stop.Token);
+
+            try
+            {
+
+                await using var node = await Node($$"""{ "port": {{TestSockets.PortOf(listening)}}, "hostKeyPins": [ "{{hostKey}}" ] }""");
+
+                var told = new List<(DomainName Server, TimeServerHostKeyJudgement Judgement, TimeServerSSHNews News)>();
+
+                node.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((server, judgement, news)); };
+
+                var synced = await node.SyncTimeAsync();
+                await node.SyncTimeAsync();
+
+                Assert.Multiple(() => {
+                    Assert.That(synced.Value<Boolean>("ok"),            Is.False, "a server without strict KEX was asked");
+                    Assert.That(told.Select(one => one.News),           Is.EqualTo(new[] { TimeServerSSHNews.WeakAlgorithms }), "once per change of the verdict");
+                    Assert.That(told.Single().Server,                   Is.EqualTo(timeServer));
+                    Assert.That(told.Single().Judgement.Shown,          Is.Empty, "no host key is shown before strict KEX is known");
+                    Assert.That(told.Single().Judgement.Accepted,       Is.False);
+                    Assert.That(told.Single().Judgement.Why,            Does.Contain("strict KEX").And.Contain("CVE-2023-48795"));
+                    Assert.That(node.HostKeyJudgementOf(timeServer),    Is.Null, "a host key was judged");
+                });
+
+            }
+            finally
+            {
+                stop.Cancel();
+                listening.Close();
+                await oldServer;
+            }
+
+        }
+
+        /// <summary>
+        /// A server from before strict KEX - an OpenSSH older than 9.6: it
+        /// answers every connection with a KEXINIT without the marker, and
+        /// waits for the client to go.
+        /// </summary>
+        private static async Task AnOldServer(Socket             Listening,
+                                              CancellationToken  CancellationToken)
+        {
+
+            var connections = new List<Task>();
+
+            while (!CancellationToken.IsCancellationRequested)
+            {
+
+                Socket accepted;
+
+                try
+                {
+                    accepted = await Listening.AcceptAsync(CancellationToken);
+                }
+                catch (Exception)
+                {
+                    break;
+                }
+
+                connections.Add(Task.Run(async () => {
+
+                    using var socket = accepted;
+
+                    try
+                    {
+
+                        var pipe = DuplexPipe.FromStream(new NetworkStream(socket, ownsSocket: false));
+
+                        await SshVersionExchange.WriteAsync(pipe.Output, SshIdentificationString.Parse("SSH-2.0-OpenSSH_9.3"));
+                        await SshVersionExchange.ReadAsync (pipe.Input);
+
+                        SshPacketFraming.WritePacket(pipe.Output, NullTransportCipher.Instance, KexInitMessage.CreateLocal(IsServer: true, Initial: false).Encode());
+                        await pipe.Output.FlushAsync();
+
+                        while (true)
+                        {
+                            var read = await pipe.Input.ReadAsync(CancellationToken);
+                            pipe.Input.AdvanceTo(read.Buffer.End);
+                            if (read.IsCompleted)
+                                return;
+                        }
+
+                    }
+                    catch (Exception)
+                    { }
+
+                }));
+
+            }
+
+            await Task.WhenAll(connections);
+
+        }
+
+        #endregion
+
         #region AKeyExchangeSharesTheConnectionToAnSSHPeer()
 
         /// <summary>
