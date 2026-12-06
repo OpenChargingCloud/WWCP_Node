@@ -79,7 +79,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var full  = Parsed($$"""{ "hostname": "time.lan", "ntpPort": 1123, "ssh": { "port": 2222, "user": "station", "hostKeyPins": [ "{{pinA}}=", "{{pinA}}" ], "hostCAs": [ "{{pinB}}" ], "onMismatch": "record" } }""");
-            var bare  = Parsed("""{ "hostname": "time.lan", "ssh": { "user": "ntske" } }""");
+            var bare  = Parsed($$"""{ "hostname": "time.lan", "ssh": { "user": "ntske", "hostCAs": [ "{{pinB}}" ] } }""");
 
             Assert.Multiple(() => {
 
@@ -95,7 +95,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 Assert.That(bare.SSH!.UserOrDefault,    Is.EqualTo(User_Id.Parse(NTSServerSSH.DefaultUser)));
                 Assert.That(bare.SSH.PortOrDefault,     Is.EqualTo(NTSServerSSH.DefaultPort));
-                Assert.That(JToken.DeepEquals(bare.ToJSON(), JToken.Parse("""{ "hostname": "time.lan.", "ssh": { } }""")), Is.True, bare.ToJSON().ToString());
+                Assert.That(JToken.DeepEquals(bare.ToJSON(), JToken.Parse($$"""{ "hostname": "time.lan.", "ssh": { "hostCAs": [ "{{pinB}}" ] } }""")), Is.True, bare.ToJSON().ToString());
 
                 Assert.That(Parsed("\"time.lan\"").IsOverSSH, Is.False);
 
@@ -121,8 +121,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var shared  = Parsed("""{ "hostname": "csms.lan", "ssh": { "connection": "shared" } }""");
             var before  = Parsed("""{ "hostname": "csms.lan", "ssh": { "useOCPPConnection": true } }""");
             var both    = Parsed("""{ "hostname": "csms.lan", "ssh": { "useOCPPConnection": true, "connection": "Shared" } }""");
-            var own     = Parsed("""{ "hostname": "time.lan", "ssh": { "connection": "dedicated", "port": 2222 } }""");
-            var ownOld  = Parsed("""{ "hostname": "time.lan", "ssh": { "useOCPPConnection": false, "port": 2222 } }""");
+            var own     = Parsed($$"""{ "hostname": "time.lan", "ssh": { "connection": "dedicated", "port": 2222, "hostKeyPins": [ "{{pinA}}" ] } }""");
+            var ownOld  = Parsed($$"""{ "hostname": "time.lan", "ssh": { "useOCPPConnection": false, "port": 2222, "hostKeyPins": [ "{{pinA}}" ] } }""");
 
             Assert.Multiple(() => {
 
@@ -138,7 +138,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 foreach (var entry in new[] { own, ownOld })
                 {
                     Assert.That(entry.SSH!.IsShared,               Is.False);
-                    Assert.That(JToken.DeepEquals(entry.ToJSON(), JToken.Parse("""{ "hostname": "time.lan.", "ssh": { "port": 2222 } }""")),
+                    Assert.That(JToken.DeepEquals(entry.ToJSON(), JToken.Parse($$"""{ "hostname": "time.lan.", "ssh": { "port": 2222, "hostKeyPins": [ "{{pinA}}" ] } }""")),
                                 Is.True, entry.ToJSON().ToString());
                 }
 
@@ -167,6 +167,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(Refused($$"""{ "hostname": "time.lan", "ssh": { "hostKeyPins": [ {{seventeen}} ] } }"""),         Does.Contain("hostKeyPins"));
                 Assert.That(Refused($$"""{ "hostname": "time.lan", "ssh": { "hostCAs": [ "{{pinA}}", "{{pinB}}", "{{pinA}}", "{{pinB}}", "{{pinA}}" ] } }"""), Does.Contain("hostCAs"));
                 Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "user": "no one" } }"""),                            Does.Contain("is no user name"));
+                Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "port": 2222 } }"""),                                Does.Contain("nts.groups.local.servers[0]' is asked over SSH and held to no host key and no CA").And.Contain("never stored"));
+                Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "hostKeyPins": [ ], "hostCAs": [ ] } }"""),          Does.Contain("A time server nobody could believe is never stored"));
                 Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "onMismatch": "accept" } }"""),                      Does.Contain("held to no host key and no CA"));
                 Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "onMismatch": "maybe", "hostKeyPins": [ ] } }"""),   Does.Contain("is none of"));
                 Assert.That(Refused("""{ "hostname": "time.lan", "ssh": 22 }"""),                                              Does.Contain("must be an object"));

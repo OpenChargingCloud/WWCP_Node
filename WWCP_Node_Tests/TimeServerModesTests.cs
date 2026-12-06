@@ -75,10 +75,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var ntpssh  = Parsed($$"""{ "hostname": "lc.lan", "mode": "ntpssh", "versions": [ "v5", "v4" ], "ssh": { "port": 2222, "hostKeyPins": [ "{{pin}}" ] } }""");
-            var bare    = Parsed("""{ "hostname": "lc.lan", "mode": "NTPSSH" }""");
+            var bare    = Refused("""{ "hostname": "lc.lan", "mode": "NTPSSH" }""");
             var ntptls  = Parsed("""{ "hostname": "smgw.lan", "mode": "NTPTLS" }""");
             var ntp     = Parsed("""{ "hostname": "time.lan", "mode": "NTP", "ntpPort": 1123, "versions": [ "v5" ] }""");
-            var ntsssh  = Parsed("""{ "hostname": "time.lan", "mode": "NTSSSH" }""");
+            var ntsssh  = Parsed($$"""{ "hostname": "time.lan", "mode": "NTSSSH", "ssh": { "hostKeyPins": [ "{{pin}}" ] } }""");
             var nts     = Parsed("""{ "hostname": "time.lan", "mode": "NTS", "versions": [ "v4" ] }""");
 
             Assert.Multiple(() => {
@@ -90,8 +90,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(JToken.DeepEquals(ntpssh.ToJSON(), JToken.Parse($$"""{ "hostname": "lc.lan.", "mode": "NTPSSH", "versions": [ "v5", "v4" ], "ssh": { "port": 2222, "hostKeyPins": [ "{{pin}}" ] } }""")),
                             Is.True, ntpssh.ToJSON().ToString());
 
-                Assert.That(bare.SSH,                           Is.Not.Null, "NTPSSH without \"ssh\" is over SSH all the same");
-                Assert.That(bare.SSH!.PortOrDefault,            Is.EqualTo(NTSServerSSH.DefaultPort));
+                // NTPSSH without "ssh" is over SSH all the same - and so held to
+                // no host key, which is never stored.
+                Assert.That(bare,                               Does.Contain("is asked over SSH and held to no host key and no CA").And.Contain("never stored"));
 
                 Assert.That(ntptls.Mode,                        Is.EqualTo("NTPTLS"));
                 Assert.That(ntptls.ToEndpoint().NTPPort,        Is.EqualTo(IPPort.Parse(443)), "NTP over TLS on its own port where none is named");
@@ -256,7 +257,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             // The node's key, to let in at the server: made at the first read.
-            await using var first  = Node("""{ "id": "lc", "hostname": "127.0.0.1", "mode": "NTPSSH" }""");
+            await using var first  = Node($$"""{ "id": "lc", "hostname": "127.0.0.1", "mode": "NTPSSH", "ssh": { "hostKeyPins": [ "SHA256:{{new String('A', 43)}}" ] } }""");
 
             String? user           = null;
 
