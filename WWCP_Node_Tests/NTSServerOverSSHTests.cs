@@ -650,100 +650,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task AServerWithoutStrictKexIsRefusedAndToldOnce()
         {
 
-            using var listening = TestSockets.ListeningTCP();
-            using var stop      = new CancellationTokenSource();
+            await using var oldServer = OldSSHServer.Start();
+            await using var node      = await Node($$"""{ "port": {{oldServer.Port}}, "hostKeyPins": [ "{{hostKey}}" ] }""");
 
-            var oldServer = AnOldServer(listening, stop.Token);
+            var told = new List<(DomainName Server, TimeServerHostKeyJudgement Judgement, TimeServerSSHNews News)>();
 
-            try
-            {
+            node.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((server, judgement, news)); };
 
-                await using var node = await Node($$"""{ "port": {{TestSockets.PortOf(listening)}}, "hostKeyPins": [ "{{hostKey}}" ] }""");
+            var synced = await node.SyncTimeAsync();
+            await node.SyncTimeAsync();
 
-                var told = new List<(DomainName Server, TimeServerHostKeyJudgement Judgement, TimeServerSSHNews News)>();
-
-                node.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((server, judgement, news)); };
-
-                var synced = await node.SyncTimeAsync();
-                await node.SyncTimeAsync();
-
-                Assert.Multiple(() => {
-                    Assert.That(synced.Value<Boolean>("ok"),            Is.False, "a server without strict KEX was asked");
-                    Assert.That(told.Select(one => one.News),           Is.EqualTo(new[] { TimeServerSSHNews.WeakAlgorithms }), "once per change of the verdict");
-                    Assert.That(told.Single().Server,                   Is.EqualTo(timeServer));
-                    Assert.That(told.Single().Judgement.Shown,          Is.Empty, "no host key is shown before strict KEX is known");
-                    Assert.That(told.Single().Judgement.Accepted,       Is.False);
-                    Assert.That(told.Single().Judgement.Why,            Does.Contain("strict KEX").And.Contain("CVE-2023-48795"));
-                    Assert.That(node.HostKeyJudgementOf(timeServer),    Is.Null, "a host key was judged");
-                });
-
-            }
-            finally
-            {
-                stop.Cancel();
-                listening.Close();
-                await oldServer;
-            }
-
-        }
-
-        /// <summary>
-        /// A server from before strict KEX - an OpenSSH older than 9.6: it
-        /// answers every connection with a KEXINIT without the marker, and
-        /// waits for the client to go.
-        /// </summary>
-        private static async Task AnOldServer(Socket             Listening,
-                                              CancellationToken  CancellationToken)
-        {
-
-            var connections = new List<Task>();
-
-            while (!CancellationToken.IsCancellationRequested)
-            {
-
-                Socket accepted;
-
-                try
-                {
-                    accepted = await Listening.AcceptAsync(CancellationToken);
-                }
-                catch (Exception)
-                {
-                    break;
-                }
-
-                connections.Add(Task.Run(async () => {
-
-                    using var socket = accepted;
-
-                    try
-                    {
-
-                        var pipe = DuplexPipe.FromStream(new NetworkStream(socket, ownsSocket: false));
-
-                        await SshVersionExchange.WriteAsync(pipe.Output, SshIdentificationString.Parse("SSH-2.0-OpenSSH_9.3"));
-                        await SshVersionExchange.ReadAsync (pipe.Input);
-
-                        SshPacketFraming.WritePacket(pipe.Output, NullTransportCipher.Instance, KexInitMessage.CreateLocal(IsServer: true, Initial: false).Encode());
-                        await pipe.Output.FlushAsync();
-
-                        while (true)
-                        {
-                            var read = await pipe.Input.ReadAsync(CancellationToken);
-                            pipe.Input.AdvanceTo(read.Buffer.End);
-                            if (read.IsCompleted)
-                                return;
-                        }
-
-                    }
-                    catch (Exception)
-                    { }
-
-                }));
-
-            }
-
-            await Task.WhenAll(connections);
+            Assert.Multiple(() => {
+                Assert.That(synced.Value<Boolean>("ok"),            Is.False, "a server without strict KEX was asked");
+                Assert.That(oldServer.Connections,                  Is.GreaterThanOrEqualTo(1), "the old server was not reached");
+                Assert.That(told.Select(one => one.News),           Is.EqualTo(new[] { TimeServerSSHNews.WeakAlgorithms }), "once per change of the verdict");
+                Assert.That(told.Single().Server,                   Is.EqualTo(timeServer));
+                Assert.That(told.Single().Judgement.Shown,          Is.Empty, "no host key is shown before strict KEX is known");
+                Assert.That(told.Single().Judgement.Accepted,       Is.False);
+                Assert.That(told.Single().Judgement.Why,            Does.Contain("strict KEX").And.Contain("CVE-2023-48795"));
+                Assert.That(node.HostKeyJudgementOf(timeServer),    Is.Null, "a host key was judged");
+            });
 
         }
 

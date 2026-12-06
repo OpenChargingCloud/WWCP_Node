@@ -249,8 +249,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
     /// A node with a name server over SSH: an SSH server on the loopback
     /// interface that hands the subsystem "dns@open.charging.cloud" to a DNS
     /// server without a listener of its own, as a resolver behind OpenSSH
-    /// would (white paper "DNS-over-SSH", chapter 11: T5, T6, T7, T9, T11, T12,
-    /// T13, T18, T21).
+    /// would (white paper "DNS-over-SSH", chapter 11: T5, T6, T7, T8, T9, T11,
+    /// T12, T13, T18, T21).
     /// </summary>
     /// <remarks>
     /// Whatever is said not to have happened here is said beside something
@@ -853,6 +853,51 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 Assert.That(news.Select(said => said.News),                         Is.All.EqualTo(NameServerSSHNews.HostKeyRefused));
                 Assert.That(news,                                                   Has.Count.EqualTo(2));
+
+            });
+
+        }
+
+        #endregion
+
+        #region T8_AServerWithoutStrictKexIsNotUsed()
+
+        /// <summary>
+        /// T8: a server without strict KEX - an OpenSSH older than 9.6, open
+        /// to Terrapin (CVE-2023-48795). Not used; SSHStatus WeakAlgorithms,
+        /// said once however often it is tried - InvalidSSHAlgorithms to a
+        /// CSMS. It is refused before it shows a host key: there is none to
+        /// show, nor to remember, and the node never tries to sign in.
+        /// </summary>
+        [Test]
+        public async Task T8_AServerWithoutStrictKexIsNotUsed()
+        {
+
+            await using var server = OldSSHServer.Start();
+            await using var node   = await Node($$"""{ "id": "cpo-1", "address": "127.0.0.1", "port": {{server.Port}}, "transport": "SSH", "ssh": { "hostKeyPins": [ "{{print1}}" ] } }""");
+
+            var news     = NewsOf(node);
+            var first    = await Ask(node, 0);
+            var second   = await Ask(node, 1);
+            var shown    = TheServer(node);
+
+            Assert.Multiple(() => {
+
+                Assert.That(first,                                                  Is.Empty, "a server without strict KEX was asked");
+                Assert.That(second,                                                 Is.Empty);
+
+                // It was reached: it sent its KEXINIT, without the marker.
+                Assert.That(server.Connections,                                     Is.GreaterThanOrEqualTo(1), "the server was not reached");
+
+                Assert.That(shown["sshStatus"]?.Value<String>(),                    Is.EqualTo("WeakAlgorithms"));
+                Assert.That(shown["sshHostKey"]?.Value<String>(),                   Is.Null.Or.Empty, "a host key was shown before strict KEX was known");
+                Assert.That(shown["sshJudgement"]?["accepted"]?.Value<Boolean>(),   Is.False);
+                Assert.That(shown["sshJudgement"]?["why"]?.Value<String>(),         Does.Contain("strict KEX").And.Contain("CVE-2023-48795"));
+                Assert.That(shown["known"]?.Type ?? JTokenType.Null,                Is.EqualTo(JTokenType.Null), "a host key was remembered");
+
+                Assert.That(news.Select(said => said.News),                         Is.EqualTo(new[] { NameServerSSHNews.WeakAlgorithms }), "once per change of the verdict");
+                Assert.That(news[0].Server,                                         Is.EqualTo($"ssh://127.0.0.1:{server.Port}"));
+                Assert.That(news[0].State.HostKey,                                  Is.Null.Or.Empty);
 
             });
 
