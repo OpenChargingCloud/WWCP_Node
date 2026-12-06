@@ -393,7 +393,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
         protected async Task<HTTPResponse> PostUpdateConnection(HTTPRequest Request)
         {
 
-            if (!TryAuthorize(Request, Permission.Edit(connectionsResource!), true, out _, out var refused))
+            if (!TryAuthorize(Request, Permission.Edit(connectionsResource!), true, out var user, out var refused))
                 return refused;
 
             if (!TryParseJSONObject(Request, out var json, out var errorResponse))
@@ -436,7 +436,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                                                           json.Value<String>(ConnectionEntry.RemoteNodeIdKey),
                                                           OCPIVersion:     json.Value<String>(ConnectionEntry.OCPIVersionKey),
                                                           OpenADRBinding:  json.Value<String>(ConnectionEntry.OpenADRBindingKey),
-                                                          VEN:             json.Value<String>(ConnectionEntry.VENKey)))
+                                                          VEN:             json.Value<String>(ConnectionEntry.VENKey),
+                                                          Origin:          ChangeOrigin.Web(user.Id.ToString())))
             {
                 return NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved);
             }

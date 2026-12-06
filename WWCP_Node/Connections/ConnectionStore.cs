@@ -607,16 +607,31 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// Read both files again, from nothing.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// A record that cannot be read is skipped with a line in the log
         /// rather than thrown: one connection written down wrongly must not
         /// stop a station that has another which works, and the one that works
         /// is frequently the one keeping it reachable.
+        /// </para>
+        /// <para>
+        /// What was read is told as every change is, by OnConnectionsChanged:
+        /// a connection a hand changed in the file in how it is connected has
+        /// a new revision, and is connected again by whoever connects it; and
+        /// by OnServerPinsChanged, as the file's, where what its server is held
+        /// to changed.
+        /// </para>
         /// </remarks>
         public void Reload()
         {
 
+            // What each server was held to, to tell what a hand changed in the
+            // file - of a connection that goes where it went.
+            var pinsChanged = new List<(ConnectionEntry Connection, protocols.WWCP.Node.Configuration.ServerPins? Before)>();
+
             lock (updateLock)
             {
+
+                var before = connections.Values.ToDictionary(entry => entry.Id, entry => entry.Copy());
 
                 authentications.Clear();
                 connections.    Clear();
@@ -667,7 +682,29 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 // they change, not now.
                 TellRightsChanges(false);
 
+                foreach (var entry in connections.Values)
+                {
+
+                    if (!before.TryGetValue(entry.Id, out var was))
+                        continue;
+
+                    if (ChangesHowItIsConnected(was, entry))
+                        BumpConnectionRevision(entry.Id);
+
+                    if (was.URL == entry.URL &&
+                        !(was.Pins ?? protocols.WWCP.Node.Configuration.ServerPins.None).SameAs(entry.Pins))
+                        pinsChanged.Add((entry.Copy(), was.Pins));
+
+                }
+
             }
+
+            foreach (var (connection, pinsBefore) in pinsChanged)
+                TellServerPins(connection, pinsBefore, ChangeOrigin.File);
+
+            // Told outside the lock, as after every change.
+            if (OnConnectionsChanged is Action changed)
+                Task.Run(changed);
 
         }
 
@@ -764,6 +801,47 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// away, a host key learned or forgotten, a pin set taken.
         /// </summary>
         public event Action? OnConnectionsChanged;
+
+        /// <summary>
+        /// What the server of a wss:// connection is held to beside its CA was
+        /// changed: the connection as it is now, what it was held to before
+        /// (null for nothing), and who changed it - see ChangeOrigin -, or null
+        /// where nobody said. Told when somebody changed it, through
+        /// TryUpdateConnection or TrySetPins, and for every connection whose
+        /// pins a reload found changed in the file ("file"); a pin learned on
+        /// first use and a signed pin set are told by news of their own.
+        /// </summary>
+        /// <remarks>
+        /// Told after the change was saved, outside the lock, one listener after
+        /// the other; one that throws is written to the log and keeps the rest
+        /// from nothing.
+        /// </remarks>
+        public event Action<ConnectionEntry, protocols.WWCP.Node.Configuration.ServerPins?, String?>? OnServerPinsChanged;
+
+        /// <summary>
+        /// Tell OnServerPinsChanged, outside the lock.
+        /// </summary>
+        private void TellServerPins(ConnectionEntry                                Connection,
+                                    protocols.WWCP.Node.Configuration.ServerPins?  Before,
+                                    String?                                        Origin)
+        {
+
+            if (OnServerPinsChanged is not Action<ConnectionEntry, protocols.WWCP.Node.Configuration.ServerPins?, String?> changed)
+                return;
+
+            foreach (var listener in changed.GetInvocationList().Cast<Action<ConnectionEntry, protocols.WWCP.Node.Configuration.ServerPins?, String?>>())
+            {
+                try
+                {
+                    listener(Connection, Before, Origin);
+                }
+                catch (Exception e)
+                {
+                    Notice(LogLevel.Warning, $"Telling that '{Connection.Description.FirstText()}' holds its server to something else failed: {e.Message}");
+                }
+            }
+
+        }
 
         private readonly List<PinSetSigner> pinSetSigners = [];
 
@@ -1969,12 +2047,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                            String?                          RemoteNodeId           = null,
                                            String?                          OCPIVersion            = null,
                                            String?                          OpenADRBinding         = null,
-                                           String?                          VEN                    = null)
+                                           String?                          VEN                    = null,
+                                           String?                          Origin                 = null)
 
             => TryUpdateConnection(Id, Description, URL, ConnectionType, AutoConnect, AuthenticationId, CertificateId,
                                    out Error, out _, OCPPVersion, SshHostKey, SshHostKeyAsShown, SshTrust,
                                    ServerKeyPins, ServerKeyPinsAsShown, KeyPinTrust, Pins, HTTPVersion, Encoding, SignatureFormats, Identities,
-                                   Inbound, RemoteNodeId, OCPIVersion, OpenADRBinding, VEN);
+                                   Inbound, RemoteNodeId, OCPIVersion, OpenADRBinding, VEN, Origin);
 
         /// <summary>
         /// Change one connection - and say whether a refusal was the file's
@@ -1997,6 +2076,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// <param name="OCPIVersion">Which OCPI a connection to an EMSP or a CPO carries, see <see cref="ConnectionEntry.OCPIVersion"/>; nothing to keep the one it has.</param>
         /// <param name="OpenADRBinding">How OpenADR goes over a connection to a grid operator or of a VEN, see <see cref="ConnectionEntry.OpenADRBinding"/>; nothing to keep the one it has.</param>
         /// <param name="VEN">The VEN a connection that a VEN makes to this grid operator is taken as, see <see cref="ConnectionEntry.VEN"/>; nothing to keep the one it has.</param>
+        /// <param name="Origin">Who made the change - see ChangeOrigin -, or null where nobody said: told with OnServerPinsChanged where what its server is held to changed.</param>
         public Boolean TryUpdateConnection(String?                          Id,
                                            I18NString?                      Description,
                                            URL?                             URL,
@@ -2022,13 +2102,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                            String?                          RemoteNodeId           = null,
                                            String?                          OCPIVersion            = null,
                                            String?                          OpenADRBinding         = null,
-                                           String?                          VEN                    = null)
+                                           String?                          VEN                    = null,
+                                           String?                          Origin                 = null)
         {
 
             // Asked before the lock: see ConnectedNow.
             var connectedNow = ConnectedNow();
 
             NotSaved = false;
+
+            // What its server was held to, where that changed: told once the
+            // lock is let go.
+            ConnectionEntry?                               pinsChanged  = null;
+            protocols.WWCP.Node.Configuration.ServerPins?  pinsBefore   = null;
 
             if (!ConnectionEntry.Validate(Description, URL, ConnectionType, OCPPVersion,
                                           out var url, out var type, out var version, out Error, NodeNoun))
@@ -2382,10 +2468,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 Notice(LogLevel.Info, $"Connection changed: {entry}.");
                 Tell(notes, LogLevel.Notice);
 
+                if (!(was.Pins ?? protocols.WWCP.Node.Configuration.ServerPins.None).SameAs(entry.Pins))
+                {
+                    pinsChanged  = entry.Copy();
+                    pinsBefore   = was.Pins;
+                }
+
                 Error = null;
-                return true;
 
             }
+
+            if (pinsChanged is not null)
+                TellServerPins(pinsChanged, pinsBefore, Origin);
+
+            return true;
 
         }
 
@@ -3030,13 +3126,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// <param name="Pins">What its server is held to from now on; null for nothing.</param>
         /// <param name="Error">Why it was not.</param>
         /// <param name="NotSaved">True where the file of the connections could not be written.</param>
+        /// <param name="Origin">Who made the change - see ChangeOrigin -, or null where nobody said: told with OnServerPinsChanged where it changed anything.</param>
         public Boolean TrySetPins(String                                              Id,
                                   protocols.WWCP.Node.Configuration.ServerPins?       Pins,
                                   [NotNullWhen(false)] out String?                    Error,
-                                  out Boolean                                         NotSaved)
+                                  out Boolean                                         NotSaved,
+                                  String?                                             Origin   = null)
         {
 
             NotSaved = false;
+
+            ConnectionEntry?                               pinsChanged  = null;
+            protocols.WWCP.Node.Configuration.ServerPins?  pinsBefore   = null;
 
             lock (updateLock)
             {
@@ -3067,9 +3168,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 Notice(LogLevel.Notice,
                        $"'{entry.Description.FirstText()}' holds its server to {entry.Pins?.ToString() ?? "nothing"} from now on.");
 
-                return true;
+                if (!(before ?? protocols.WWCP.Node.Configuration.ServerPins.None).SameAs(entry.Pins))
+                {
+                    pinsChanged  = entry.Copy();
+                    pinsBefore   = before;
+                }
 
             }
+
+            if (pinsChanged is not null)
+                TellServerPins(pinsChanged, pinsBefore, Origin);
+
+            return true;
 
         }
 

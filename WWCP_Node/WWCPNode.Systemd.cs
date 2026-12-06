@@ -141,9 +141,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <para>
         /// The log file is opened anew, for logrotate. The certificate store is
         /// read again, and every listener shows the certificate it is to show
-        /// now. The connections are read again - made again where they changed,
-        /// as the node makes them by itself - and the chains each message server
-        /// accepts. Then whatever the kind of node reads again, <see cref="OnReload"/>.
+        /// now. The connections are read again, of whatever store the node has -
+        /// made again where they changed, by whoever follows the store - and the
+        /// chains each message server accepts. Then whatever the kind of node
+        /// reads again, <see cref="OnReload"/>.
         /// </para>
         /// <para>
         /// Not the configuration file: its ports and addresses are had by the
@@ -178,7 +179,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 ListenerCertificates.Check();
             });
 
-            if (usesConnections)
+            // Of a store the kind of node made itself as well, as a charging
+            // station does, and not only of one it has from UseConnections.
+            if (Connections is not null)
                 Step("the connections", Connections.Reload);
 
             foreach (var server in InboundServers)

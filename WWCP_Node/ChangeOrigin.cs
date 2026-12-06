@@ -55,6 +55,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public const String  TOFU        = "tofu";
 
         /// <summary>
+        /// What somebody wrote into a file of the node by hand, found when the
+        /// node read it again - at a start, or on a reload.
+        /// </summary>
+        public const String  File        = "file";
+
+        /// <summary>
         /// The beginning of a change made on the web interface, or through its
         /// JSON API.
         /// </summary>
