@@ -96,6 +96,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         }
 
         private readonly ConcurrentDictionary<String, MeterLink>  meterLinks          = new ();
+
+        /// <summary>
+        /// What was told last of each connection to a meter, by the type of
+        /// the security event: the same news is not told again at the next
+        /// connection.
+        /// </summary>
+        private readonly ConcurrentDictionary<(String Connection, String Type), String>  meterHostKeyNews  = new ();
         private volatile Boolean                                   hungUpOnTheMeters;
 
         #endregion
@@ -396,7 +403,46 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             Log.Info($"Connecting to {Where} as an energy meter over Modbus over SSH, signing in with {says}; {WhatItBelieves(trust)}.", "modbus", "connections", "ssh");
 
+            // Where it went when it was connected to: a host key is written
+            // down for this one, and not for wherever it was changed to since.
+            var connectedURL = Connection.URL;
+
             sshTrusts[Connection.Id] = trust;
+
+            // What the meter's host key is believed as, as for every SSH
+            // connection of the node (white paper "Secure Modbus", section 9.8;
+            // ModbusSSH.md, section 3): one shown under trust on first use by
+            // asking is written down and waits for an admin; a mismatch let
+            // through by Record is told. Told by the security events of every
+            // SSH connection - of OCPP-over-SSH, named after the CSMS -, as
+            // Achim decided on 2026-12-06.
+            trust.OnAwaiting += (shown, before, isNew) => {
+
+                if (!isNew)
+                    return;
+
+                if (!Connections.TryAwaitHostKey(Connection.Id, connectedURL, shown, out var notWritten) && notWritten is not null)
+                    Log.Warning($"{Where}: the host key {shown} the meter showed could not be written down: {notWritten}.", "modbus", "connections", "ssh", "security");
+
+                Log.Warning($"{Where}: the meter showed the host key {shown}" +
+                            (before is not null ? $", in place of {before}, which waited before" : "") +
+                            ". It waits for an admin to confirm it on the Connections page; nothing goes over the connection until then.",
+                            "modbus", "connections", "ssh", "security");
+
+                MeterHostKeyEvent(Connection, "CsmsHostKeyAwaitingConfirmation", shown,
+                                  $"Host key {shown} of the meter of '{Connection.Id}' waits for an admin's confirmation" + (before is not null ? $", in place of {before}" : ""));
+
+            };
+
+            trust.OnMismatchTolerated += why => {
+
+                Log.Warning($"{Where}: {why}.", "modbus", "connections", "ssh", "security");
+
+                if (Connection.SshOnPinMismatch == SshOnPinMismatch.Record)
+                    MeterHostKeyEvent(Connection, "InvalidCsmsHostKey", $"record:{trust.Shown}",
+                                      $"Host key {trust.Shown} of the meter of '{Connection.Id}' matches no pin; went ahead (Record)");
+
+            };
 
             SSHClient? sshClient = null;
 
@@ -412,6 +458,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 var channel  = await sshClient.OpenSubsystem(ModbusWireNames.SshSubsystem, CancellationToken);
                 var client   = sshClient;
+
+                LearnedMeterHostKey(Connection, connectedURL, trust);
 
                 return new MeterLink(
                            Connection,
@@ -431,7 +479,27 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (sshClient is not null)
                     await DisposeQuietly(sshClient);
 
+                // Not tried again until an admin confirmed the host key: the
+                // confirmation connects it again.
+                if (trust.IsAwaiting)
+                {
+
+                    Record(Connection, ConnectionStatus.AwaitingConfirmation,
+                           $"{Where} waits for an admin to confirm the host key {trust.Awaiting} the meter showed; nothing goes over the connection until then.");
+
+                    return null;
+
+                }
+
                 var final = trust.Refused || IsFinal(e);
+
+                if (trust.Refused)
+                    MeterHostKeyEvent(Connection, "InvalidCsmsHostKey", $"refused:{trust.Shown}",
+                                      $"Host key {trust.Shown} of the meter of '{Connection.Id}' refused: {trust.WhyRefused()}");
+
+                else if (FinalOrNot(e) is SshStrictKexRequiredException)
+                    MeterHostKeyEvent(Connection, "InvalidSSHAlgorithms", "strict-kex",
+                                      $"The meter of '{Connection.Id}' does not signal strict KEX");
 
                 Fail(Connection,
                      final ? ConnectionStatus.Refused : ConnectionStatus.Trying,
@@ -445,6 +513,69 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 return null;
 
+            }
+
+        }
+
+        #endregion
+
+        #region (private) LearnedMeterHostKey(Connection, ConnectedURL, Trust) / MeterHostKeyEvent(Connection, Type, News, TechInfo)
+
+        /// <summary>
+        /// The meter was believed with the host key it showed: one learned on
+        /// first use is written down, and told.
+        /// </summary>
+        private void LearnedMeterHostKey(ConnectionEntry  Connection,
+                                         URL              ConnectedURL,
+                                         SshHostKeyTrust  Trust)
+        {
+
+            if (Trust.OnProbation && Trust.Learned is String learned)
+            {
+
+                if (Connections.TryLearnHostKey(Connection.Id, ConnectedURL, learned, out var notWritten))
+                {
+
+                    Log.Warning($"'{Connection.Description.FirstText()}' learned the host key {learned} of the meter on its first connection, on probation until a signed pin set confirms it.",
+                                "modbus", "connections", "ssh", "security");
+
+                    MeterHostKeyEvent(Connection, "CsmsHostKeyLearned", learned,
+                                      $"Host key {learned} of the meter of '{Connection.Id}' learned on first use, on probation");
+
+                }
+
+                else if (notWritten is not null)
+                    Log.Warning($"'{Connection.Description.FirstText()}' learned the host key {learned} of the meter, and it could not be written down: {notWritten}.",
+                                "modbus", "connections", "ssh", "security");
+
+            }
+
+        }
+
+        /// <summary>
+        /// Tell the CSMS of a security event of the host key of a meter - once
+        /// for the same news. A connection to a meter carries no OCPP of its
+        /// own, so it is told as the node's own, by every protocol of it.
+        /// </summary>
+        /// <param name="News">What it is about - the host key -, not told again for the same.</param>
+        private void MeterHostKeyEvent(ConnectionEntry  Connection,
+                                       String           Type,
+                                       String           News,
+                                       String           TechInfo)
+        {
+
+            if (meterHostKeyNews.TryGetValue((Connection.Id, Type), out var told) && told == News)
+                return;
+
+            meterHostKeyNews[(Connection.Id, Type)] = News;
+
+            try
+            {
+                ReportSecurityEvent(null, Type, TechInfo.Length > 255 ? TechInfo[..255] : TechInfo);
+            }
+            catch (Exception e)
+            {
+                Log.Warning($"The security event '{Type}' could not be queued: {e.Message}", "modbus", "connections", "ssh", "security");
             }
 
         }
