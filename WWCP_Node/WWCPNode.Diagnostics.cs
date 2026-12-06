@@ -1035,8 +1035,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// The clock of this node is not stepped by any of it, the same as
         /// "Sync now".
         ///
-        /// <b>Stages.</b> Every step says which of the stages of the white paper
-        /// "Secure Time Synchronization", section 3.2.7, it belongs to - see
+        /// <b>Stages.</b> Every step says which of the stages of the white
+        /// paper "Synchronization and Time Server Tests on Demand" it belongs
+        /// to - see
         /// <see cref="TimeServerTestStages"/> - and a test that ends without a
         /// time says in "failedAt" which one it ended at, so that a CSMS or a
         /// diagnostic agent need not read it out of the sentences. Beside them
@@ -1071,12 +1072,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
             var steps  = new JArray();
 
             // Where the test has got to - one of the stages of the white paper
-            // "Secure Time Synchronization", section 3.2.7 - which every step
-            // is written down with, and which a test that ends without a time
-            // ended at. Set as the test gets there, and not worked out from the
-            // steps afterwards: a chain the machine does not trust is an error
-            // step at the server's authentication, and the test still goes on
-            // where the node trusts the root itself.
+            // "Synchronization and Time Server Tests on Demand" - which every
+            // step is written down with, and which a test that ends without a
+            // time ended at. Set as the test gets there, and not worked out
+            // from the steps afterwards: a chain the machine does not trust is
+            // an error step at the server's authentication, and the test still
+            // goes on where the node trusts the root itself.
             var stage      = TimeServerTestStages.Configuration;
             Double? offset_ms     = null;
             Double? roundTrip_ms  = null;

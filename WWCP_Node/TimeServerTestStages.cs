@@ -26,7 +26,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
     /// <summary>
     /// The stages a test of one time server goes through, as the white paper
-    /// "Secure Time Synchronization", section 3.2.7, names them: what every
+    /// "Synchronization and Time Server Tests on Demand" names them: what every
     /// step of <see cref="WWCPNode.TestTimeServerAsync(NTSGroup, String, CancellationToken)"/>
     /// is about, and the one a test that ends without a time ended at.
     /// </summary>
