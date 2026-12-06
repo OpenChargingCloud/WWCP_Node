@@ -2298,6 +2298,38 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
         #endregion
 
+        #region RightsProfilesOf(Login, Protocol)
+
+        /// <summary>
+        /// The rights profiles the given login is held to over the given
+        /// protocol: its own, and that of its group where it is in one - both of
+        /// which a message has to pass. Empty for a login this port does not
+        /// have; a profile this node does not have is left out.
+        /// </summary>
+        public IReadOnlyList<RightsProfile> RightsProfilesOf(User_Id        Login,
+                                                             ConnectionUse  Protocol)
+        {
+
+            if (!TryGet(Login, out var login))
+                return [];
+
+            var profiles = new List<RightsProfile>();
+
+            if (GetRightsProfile(Protocol, LoginRights.ProfileOf(login.Rights, Protocol)) is RightsProfile ofTheLogin)
+                profiles.Add(ofTheLogin);
+
+            if (GroupOf(login) is WebSocketLoginGroup group &&
+                GetRightsProfile(Protocol, LoginRights.ProfileOf(group.Rights, Protocol)) is RightsProfile ofTheGroup)
+            {
+                profiles.Add(ofTheGroup);
+            }
+
+            return profiles;
+
+        }
+
+        #endregion
+
         #region WhyMayNotHandle(Login, Protocol, Catalogue, Action, Payload, Direction)
 
         /// <summary>

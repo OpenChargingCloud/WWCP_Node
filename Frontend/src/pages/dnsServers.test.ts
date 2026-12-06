@@ -18,7 +18,7 @@ import { describe, it }      from 'node:test';
 import type { DNSConfiguration, DNSServer } from '../api/client';
 
 
-const { allServersTake, entryOf, isEncrypted, oneServerTakes, sentOf } = await import('./dnsServers.ts');
+const { allServersTake, entryOf, isEncrypted, isListed, isOverOCPP, onThePage, oneServerTakes, sentOf } = await import('./dnsServers.ts');
 
 
 /** A name server as the node shows it, with a timeout of its own or none. */
@@ -203,8 +203,48 @@ describe('what the DNS page does with what a name server is held to', () => {
 
     it('says of a server asked over a transport that shows no certificate that it lets go of its pins once saved', () => {
 
-        assert.match(page, /: saysAnything\(pinsIn\(server\)\)/,
+        assert.match(page, /: !overOCPP && saysAnything\(pinsIn\(server\)\)/,
                      'the DNS page lets a server go of its pins without saying so first');
+
+    });
+
+});
+
+
+describe('a name server over an OCPP connection', () => {
+
+    /** As the node shows one: the connection, and no address and no port. */
+    const overOCPP = (): DNSServer =>
+        ({ id: 'up', transport: 'OCPP', ocpp: { connection: 'CentralSystem' }, queryTimeoutSeconds: null,
+           ocppStatus: 'Accepted', ocppConnection: 'csms1' } as unknown as DNSServer);
+
+    it('is kept on the page with an empty address, for a row switched to another transport', () => {
+
+        const kept = onThePage(overOCPP());
+
+        assert.equal(kept.address, '');
+        assert.equal(kept.port,    53);
+        assert.equal(isOverOCPP(kept), true);
+        assert.equal(isListed(kept),   true, 'it is sent, address or not');
+        assert.equal(isListed({ address: ' ', port: 53, transport: 'UDP', queryTimeoutSeconds: null }), false);
+
+    });
+
+    it('goes back with its connection and without an address, a port or what the node only said about it', () => {
+
+        // The node refuses an address or a port beside "ocpp": "does not
+        // apply to a name server asked over OCPP".
+        assert.deepEqual(sentOf(onThePage(overOCPP())),
+                         { id: 'up', transport: 'OCPP', ocpp: { connection: 'CentralSystem' }, queryTimeoutSeconds: null });
+
+        assert.deepEqual(entryOf({ ...onThePage(overOCPP()), ocpp: { connection: 'lc1', timeoutSeconds: 5 } }),
+                         { id: 'up', transport: 'OCPP', ocpp: { connection: 'lc1', timeoutSeconds: 5 }, queryTimeoutSeconds: null });
+
+    });
+
+    it('shows no certificate of its own: the connection is held to what it is held to', () => {
+
+        assert.equal(isEncrypted('OCPP'), false);
 
     });
 

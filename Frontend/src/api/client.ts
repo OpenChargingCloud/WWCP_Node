@@ -219,6 +219,18 @@ export interface ServerJudgement {
  * One name server as the node is told it: what its configuration keeps, with
  * what it is held to where it is asked over TLS or HTTPS.
  */
+/**
+ * How a name server over an OCPP connection of the node is asked (white paper
+ * "DNS over OCPP", section 7.6): the connection, and the timeout of its
+ * requests. Such a server has no address and no port of its own.
+ */
+export interface DNSOverOCPPEntry {
+    /** The id of the connection on the Connections page, or "CentralSystem". */
+    connection:       string;
+    /** 1 to 30 seconds; none for 10. */
+    timeoutSeconds?:  number | null;
+}
+
 export interface DNSServerEntry extends PinKeys {
     /**
      * What a CSMS knows the server by, whatever its address becomes: the node
@@ -231,6 +243,8 @@ export interface DNSServerEntry extends PinKeys {
     port:                 number;
     transport:            string;
     queryTimeoutSeconds:  number | null;
+    /** Over an OCPP connection: which one - and then no address and no port are sent. */
+    ocpp?:                DNSOverOCPPEntry;
     /**
      * What the page showed the server held to, in the keys above: the node
      * changes only what was changed on the page, and keeps what the server
@@ -247,6 +261,10 @@ export interface DNSServerEntry extends PinKeys {
  * and never sent back.
  */
 export interface DNSServer extends DNSServerEntry {
+    /** Over an OCPP connection: what its last request came to (Accepted, NotConnected, ...), none before the first. */
+    ocppStatus?:      string | null;
+    /** Over an OCPP connection: the connection it is asked over now, none where there is none. */
+    ocppConnection?:  string | null;
     heldTo?:     ServerPins | null;
     judgement?:  ServerJudgement | null;
     known?:      KnownServer | null;
@@ -482,11 +500,15 @@ export interface DNSConfiguration {
     multicast?: MulticastDNS;
     /** What was decided when the client was made, and is not on offer. */
     fixed:      Record<string, unknown>;
+    /** The OCPP connections this node dials, which a name server over OCPP may name. */
+    ocppConnections?:  string[];
     limits: {
         maxServers:       number;
         maxQueryTimeout:  number;
         transports:       string[];
         recordTypes:      string[];
+        /** The longest stale answers may be served, in seconds. */
+        maxServeStale?:   number;
     };
     file:       string;
 }
@@ -541,11 +563,18 @@ export interface MulticastDNSUpdate {
 }
 
 /** What a PUT to the DNS configuration may carry; everything is optional. */
+/**
+ * A name server as the page sends it: with its address and port - or, over an
+ * OCPP connection, with the connection instead, which the node refuses beside
+ * an address or a port.
+ */
+export type SentDNSServer = DNSServerEntry | (Omit<DNSServerEntry, 'address' | 'port'> & { ocpp: DNSOverOCPPEntry });
+
 export interface DNSUpdate {
     multicast?:            MulticastDNSUpdate;
     enabled?:              boolean;
     /** null: out of the file, and back to the servers the node was started with. */
-    servers?:              DNSServerEntry[] | null;
+    servers?:              SentDNSServer[] | null;
     queryTimeoutSeconds?:  number;
     recursionDesired?:     boolean | null;
     useCache?:             boolean;

@@ -216,9 +216,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var limits = new ResolveDNSLimits(RequestsPerSecond: 0.01, Burst: 1);
 
-            var first  = await node.AnswerResolveDNSAsync("cs1", "stations", limits, [ "lc1" ], null, [ QueryFor("lc1.station.internal") ], Timeout, []);
-            var second = await node.AnswerResolveDNSAsync("cs1", "stations", limits, [ "lc1" ], null, [ QueryFor("lc1.station.internal") ], Timeout, []);
-            var other  = await node.AnswerResolveDNSAsync("cs2", "others",   limits, [ "lc1" ], null, [ QueryFor("lc1.station.internal") ], Timeout, []);
+            var first  = await node.AnswerResolveDNSAsync("cs1", "stations", [ limits ], [ "lc1" ], null, [ QueryFor("lc1.station.internal") ], Timeout, []);
+            var second = await node.AnswerResolveDNSAsync("cs1", "stations", [ limits ], [ "lc1" ], null, [ QueryFor("lc1.station.internal") ], Timeout, []);
+            var other  = await node.AnswerResolveDNSAsync("cs2", "others",   [ limits ], [ "lc1" ], null, [ QueryFor("lc1.station.internal") ], Timeout, []);
 
             Assert.Multiple(() => {
                 Assert.That(Read(first. Answers!.Single()).ResponseCode,       Is.EqualTo(DNSResponseCodes.NoError));
@@ -247,7 +247,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var limits = new ResolveDNSLimits(Names: [ "*.station.internal" ], Types: [ "A" ]);
             var before = node.Log.LastId;
 
-            var served = await node.AnswerResolveDNSAsync("cs1", "stations", limits, [ "lc1" ], null,
+            var served = await node.AnswerResolveDNSAsync("cs1", "stations", [ limits, new ResolveDNSLimits(Names: [ "station.internal", "example.com" ]) ], [ "lc1" ], null,
                                                           [ QueryFor("lc1.station.internal"),
                                                             QueryFor("example.com"),
                                                             QueryFor("lc1.station.internal", DNSResourceRecordTypes.TXT) ],

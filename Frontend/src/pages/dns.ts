@@ -7,7 +7,7 @@ import { mayButNot, reloadButton, shell } from '../shell';
 import { errorMessage, formatValue, humanizeKey, numberField, numberFrom, whileSaving } from '../ui';
 import { typedSinceDrawn, unsaved } from '../unsaved';
 import { html, live, nothing, render, repeat, type TemplateResult } from '../view';
-import { allServersTake, entryOf, isEncrypted, oneServerTakes, sentOf } from './dnsServers';
+import { allServersTake, entryOf, isEncrypted, isListed, isOverOCPP, onThePage, oneServerTakes, sentOf } from './dnsServers';
 import { keysOf, pinsIn, saysAnything, withPins, type StoreOffers } from './pins';
 import { certificateVerdictView, heldToView, judgementView, pinsFieldset, readPinsFieldset, shownView, storeOffers } from './pinViews';
 
@@ -260,7 +260,9 @@ export const dnsPage: Page = {
             // All of them are asked at once, and the first answer wins: beside
             // one reached over TLS, one asked in clear text is where whoever is
             // on the path answers first (Secure DNS paper, section 2.4).
-            const listed       = servers.filter(server => server.address.trim().length > 0);
+            // One over an OCPP connection is as encrypted as its connection,
+            // which the Connections page says: neither here nor there.
+            const listed       = servers.filter(server => isListed(server) && !isOverOCPP(server));
             const inClearText  = listed.filter(server => !isEncrypted(server.transport));
             const mixed        = !configuration.settings.encryptedOnly && inClearText.length > 0 && inClearText.length < listed.length;
 
@@ -327,17 +329,19 @@ export const dnsPage: Page = {
 
             const configuration  = current!;
             const encrypted      = isEncrypted(server.transport);
+            const overOCPP       = isOverOCPP(server);
 
             return html`
                 <div class="server-entry">
 
                     <div class="server-row" data-index="${index}">
-                        <input type="text" data-field="address" data-index="${index}"
+                        ${overOCPP ? ocppConnectionView(server, index, configuration) : nothing}
+                        <input type="text" data-field="address" ?hidden=${overOCPP} data-index="${index}"
                                value="${server.address}" placeholder="address or host name"
                                title="${server.id !== undefined ? `Its id is ${server.id}, which a CSMS knows it by, whatever its address becomes.` : 'A new name server'}"
                                ?disabled=${!mayChange}
                                @input=${(event: Event) => { server.address = (event.target as HTMLInputElement).value; }} />
-                        <input type="number" data-field="port" data-index="${index}"
+                        <input type="number" data-field="port" data-index="${index}" ?hidden=${overOCPP}
                                value="${server.port ?? ''}" min="1" max="65535" class="port"
                                ?disabled=${!mayChange}
                                @input=${(event: Event) => { server.port = numberFrom((event.target as HTMLInputElement).value); }} />
@@ -364,7 +368,11 @@ export const dnsPage: Page = {
                                 @click=${() => removeServer(server)}>Remove</button>
                     </div>
 
-                    ${!encrypted && configuration.settings.encryptedOnly
+                    ${overOCPP
+                          ? ocppStatusView(server)
+                          : nothing}
+
+                    ${!encrypted && !overOCPP && configuration.settings.encryptedOnly
                           ? html`<div class="server-certificate small">
                                      <span class="chip warn" data-not-asked="${index}">
                                          not asked: only name servers reached over TLS or HTTPS are
@@ -374,7 +382,7 @@ export const dnsPage: Page = {
 
                     ${encrypted
                           ? certificateView(server)
-                          : saysAnything(pinsIn(server))
+                          : !overOCPP && saysAnything(pinsIn(server))
                                 ? html`<div class="server-certificate small">
                                            <span class="chip warn">
                                                held to a certificate, which ${server.transport} does not show: saved, it lets go of that
@@ -382,6 +390,52 @@ export const dnsPage: Page = {
                                        </div>`
                                 : nothing}
 
+                </div>
+            `;
+
+        }
+
+
+        /**
+         * The connection a name server over OCPP is asked over: one of those
+         * this node dials, or "CentralSystem" for the first to a CSMS.
+         */
+        function ocppConnectionView(server: DNSServer, index: number, configuration: DNSConfiguration): TemplateResult {
+
+            const chosen   = server.ocpp?.connection ?? 'CentralSystem';
+            const offered  = [ 'CentralSystem', ...(configuration.ocppConnections ?? []) ];
+
+            if (!offered.includes(chosen))
+                offered.push(chosen);
+
+            return html`
+                <select data-field="ocpp-connection" data-index="${index}" ?disabled=${!mayChange}
+                        title="The OCPP connection its queries are sent over, upwards, as ResolveDNS"
+                        @change=${(event: Event) => { server.ocpp = { ...server.ocpp, connection: (event.target as HTMLSelectElement).value }; }}>
+                    ${offered.map(connection => html`
+                        <option value="${connection}" ?selected=${connection === chosen}>${connection === 'CentralSystem' ? 'the CSMS (CentralSystem)' : connection}</option>
+                    `)}
+                </select>
+            `;
+
+        }
+
+        /** What the last request to a name server over OCPP came to, and the connection it goes over now. */
+        function ocppStatusView(server: DNSServer): TemplateResult {
+
+            const saved = asTheNodeHasIt(server);
+
+            if (saved === undefined)
+                return html`<div class="server-certificate small"><span class="muted">not saved yet</span></div>`;
+
+            return html`
+                <div class="server-certificate small" data-ocpp-status="${saved.ocppStatus ?? ''}">
+                    ${saved.ocppConnection
+                          ? html`<span class="chip">over ${saved.ocppConnection}</span>`
+                          : html`<span class="chip warn">no such OCPP connection: not asked</span>`}
+                    ${saved.ocppStatus
+                          ? html`<span class="chip ${saved.ocppStatus === 'Accepted' ? 'ok' : 'warn'}">${saved.ocppStatus}</span>`
+                          : html`<span class="muted">not asked yet</span>`}
                 </div>
             `;
 
@@ -422,6 +476,10 @@ export const dnsPage: Page = {
         /** Drawn again, because whether a row has a certificate to show depends on it. */
         function changeTransport(server: DNSServer, transport: string): void {
             server.transport = transport;
+            if (isOverOCPP(server))
+                server.ocpp ??= { connection: 'CentralSystem' };
+            else
+                delete server.ocpp;
             draw();
         }
 
@@ -456,9 +514,12 @@ export const dnsPage: Page = {
         /** The server as the node has it, where it has one at that address, port and transport. */
         function asTheNodeHasIt(server: DNSServer): DNSServer | undefined {
 
-            return current?.servers.find(other => other.address   === server.address &&
-                                                  other.port      === server.port    &&
-                                                  other.transport === server.transport);
+            return isOverOCPP(server)
+                       ? current?.servers.find(other => isOverOCPP(other) &&
+                                                        other.ocpp?.connection === server.ocpp?.connection)
+                       : current?.servers.find(other => other.address   === server.address &&
+                                                        other.port      === server.port    &&
+                                                        other.transport === server.transport);
 
         }
 
@@ -558,7 +619,7 @@ export const dnsPage: Page = {
                 // with what it is held to and what the page showed it held
                 // to, and with nothing else of what the node
                 // only said about it.
-                servers:              servers.filter(server => server.address.trim().length > 0).map(sentOf),
+                servers:              servers.filter(isListed).map(sentOf),
                 encryptedOnly:        data.get('encryptedOnly') !== null,
                 useCache:             data.get('useCache')     !== null,
                 dnssecOK:             data.get('dnssecOK')     !== null,
@@ -604,7 +665,7 @@ export const dnsPage: Page = {
                 // with the settings, or given back to the servers the node
                 // was started with.
                 if (form !== undefined || update.servers === null)
-                    servers = current.servers.map(server => ({ ...server }));
+                    servers = current.servers.map(onThePage);
 
                 draw();
 
@@ -910,9 +971,11 @@ export const dnsPage: Page = {
                                     answers at all, that takes ${allServersTake(current)} seconds to say so.
                                 `
                               : html`
-                                    Asked of <code>${asking!.address.includes(':')
-                                                          ? `[${asking!.address}]:${asking!.port}`
-                                                          : `${asking!.address}:${asking!.port}`}</code> over
+                                    Asked of <code>${isOverOCPP(asking!)
+                                                          ? asking!.ocpp?.connection ?? 'CentralSystem'
+                                                          : asking!.address.includes(':')
+                                                                ? `[${asking!.address}]:${asking!.port}`
+                                                                : `${asking!.address}:${asking!.port}`}</code> over
                                     ${asking!.transport} and of nothing else, and without the cache - an
                                     answer somebody else already fetched says nothing about this server.
                                     One that does not answer at all takes
@@ -1030,7 +1093,7 @@ export const dnsPage: Page = {
 
                 current = loaded;
                 offers  = kept;
-                servers = loaded.servers.map(server => ({ ...server }));
+                servers = loaded.servers.map(onThePage);
 
                 // Loaded anew - Reload - is what the node has, everywhere: the
                 // settings too, which a draw on its own would leave as typed.

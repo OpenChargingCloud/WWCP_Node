@@ -125,12 +125,28 @@ export interface WebSocketLogin {
  * node, and what the node sends to it. An entry is the name of an action, a
  * permission as "resource:operation", or "*" for everything.
  */
+/**
+ * What the logins of a rights profile may ask for with "ResolveDNS", beside
+ * the right to send it (white paper "DNS over OCPP", section 5.2): names
+ * ("station.internal" for it and every name below, "*.cpo.example" for the
+ * names below alone), record types, and how often. Left out: any, at 10 a
+ * second and 20 at once.
+ */
+export interface ResolveDNSLimits {
+    names?:              string[];
+    types?:              string[];
+    requestsPerSecond?:  number;
+    burst?:              number;
+}
+
 export interface RightsProfile {
     id:            string;
     name:          string;
     protocol:      string;
     inbound:       string[];
     outbound:      string[];
+    /** Beside the right to ResolveDNS: what may be asked for; none for any, at the default rate. */
+    resolveDNS?:   ResolveDNSLimits;
     /** "full", which every protocol has, and which is not changed. */
     builtIn?:      boolean;
     description?:  I18NString;

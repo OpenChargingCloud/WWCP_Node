@@ -1,4 +1,4 @@
-import type { DNSConfiguration, DNSServer, DNSServerEntry } from '../api/client';
+import type { DNSConfiguration, DNSServer, DNSServerEntry, SentDNSServer } from '../api/client';
 import { pinsIn, withAsShown, withPins } from './pins';
 
 /**
@@ -27,6 +27,41 @@ export function isEncrypted(transport: string): boolean {
 
 
 /**
+ * Whether a name server is asked over an OCPP connection of the node (white
+ * paper "DNS over OCPP"): it has the connection in place of an address and a
+ * port, and is held to what the connection is held to.
+ */
+export function isOverOCPP(server: { transport: string }): boolean {
+    return server.transport.toUpperCase() === 'OCPP';
+}
+
+
+/**
+ * A name server as the page keeps it: one over an OCPP connection, which the
+ * node sends without an address and a port, with an empty address and the
+ * port of DNS - for the rows that switch it to another transport.
+ */
+export function onThePage(server: DNSServer): DNSServer {
+
+    return {
+        ...server,
+        address:  server.address ?? '',
+        port:     server.port    ?? 53
+    };
+
+}
+
+
+/**
+ * Whether a row of the page is a name server: one with an address, or one over
+ * an OCPP connection. An empty row is not sent.
+ */
+export function isListed(server: DNSServerEntry): boolean {
+    return isOverOCPP(server) || server.address.trim().length > 0;
+}
+
+
+/**
  * A name server as the node is told it: what its configuration
  * keeps, in the order the file keeps it, and none of what the node only
  * says about it - what was made of its certificate, what it was last believed
@@ -44,7 +79,18 @@ export function isEncrypted(transport: string): boolean {
  * the page had it, 1.1.1.1 switched from TLS to UDP was refused with the
  * whole save, and nothing on the page could take its pins off.
  */
-export function entryOf(server: DNSServerEntry): DNSServerEntry {
+export function entryOf(server: DNSServerEntry): SentDNSServer {
+
+    // Over an OCPP connection: the connection, and neither an address nor a
+    // port, nor anything it would be held to - the connection is.
+    if (isOverOCPP(server))
+        return {
+            ...(server.id !== undefined ? { id: server.id } : {}),
+            transport:            server.transport,
+            ocpp:                 { connection: server.ocpp?.connection ?? 'CentralSystem',
+                                    ...(server.ocpp?.timeoutSeconds != null ? { timeoutSeconds: server.ocpp.timeoutSeconds } : {}) },
+            queryTimeoutSeconds:  server.queryTimeoutSeconds
+        };
 
     const entry: DNSServerEntry = {
         ...(server.id !== undefined ? { id: server.id } : {}),
@@ -71,11 +117,11 @@ export function entryOf(server: DNSServerEntry): DNSServerEntry {
  * and not in what the page compares to say whether anything was changed: what
  * a server was shown held to is never a change.
  */
-export function sentOf(server: DNSServer): DNSServerEntry {
+export function sentOf(server: DNSServer): SentDNSServer {
 
-    return server.heldTo === undefined
+    return server.heldTo === undefined || isOverOCPP(server)
                ? entryOf(server)
-               : withAsShown(entryOf(server), server.heldTo);
+               : withAsShown(entryOf(server) as DNSServerEntry, server.heldTo);
 
 }
 

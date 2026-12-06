@@ -7,6 +7,7 @@ import type { Page } from '../../router';
 import { mayButNot, reloadButton, shell } from '../../shell';
 import { errorMessage, field, formatTimestamp } from '../../ui';
 import { anyFormTypedSinceDrawn, unsaved } from '../../unsaved';
+import { limitsFrom, limitsText } from './resolveDNSLimits';
 import { html, keyed, live, nothing, render, repeat, type TemplateResult } from '../../view';
 
 
@@ -734,7 +735,12 @@ export const webSocketLoginsPage: Page = {
                                             ${profile.builtIn ? html`<span class="badge">built in</span>` : nothing}
                                             <div class="small muted">${profile.name}${profile.description ? ` - ${textOf(profile.description)}` : ''}</div>
                                         </td>
-                                        <td>${entriesOf(profile.inbound)}</td>
+                                        <td>
+                                            ${entriesOf(profile.inbound)}
+                                            ${profile.resolveDNS
+                                                  ? html`<div class="small muted resolve-dns">ResolveDNS: ${limitsText(profile.resolveDNS)}</div>`
+                                                  : nothing}
+                                        </td>
                                         <td>${entriesOf(profile.outbound)}</td>
                                         <td class="right">
                                             ${profile.builtIn ? nothing : html`
@@ -814,6 +820,27 @@ export const webSocketLoginsPage: Page = {
                         <textarea name="inbound" rows="3" placeholder="*:read GetVariables" .defaultValue=${(profile?.inbound ?? []).join(' ')}></textarea>
                     </label>
 
+                    <fieldset class="resolve-dns">
+                        <legend>Beside ResolveDNS (DNS over OCPP)</legend>
+                        <label>Names its logins may ask for
+                            <textarea name="resolveDNSNames" rows="2" placeholder="station.internal *.cpo.example"
+                                      .defaultValue=${(profile?.resolveDNS?.names ?? []).join(' ')}></textarea>
+                            <span class="hint">A name for it and every name below it, "*." and a name for the names below alone; none for any.</span>
+                        </label>
+                        <label>Record types
+                            <input type="text" name="resolveDNSTypes" placeholder="A AAAA SRV HTTPS"
+                                   value="${(profile?.resolveDNS?.types ?? []).join(' ')}" />
+                        </label>
+                        <label>Requests a second
+                            <input type="number" name="resolveDNSRate" min="0.01" max="10000" step="any" placeholder="10"
+                                   value="${profile?.resolveDNS?.requestsPerSecond ?? ''}" />
+                        </label>
+                        <label>At once
+                            <input type="number" name="resolveDNSBurst" min="1" max="100000" step="1" placeholder="20"
+                                   value="${profile?.resolveDNS?.burst ?? ''}" />
+                        </label>
+                    </fieldset>
+
                     <label>What it is sent
                         <textarea name="outbound" rows="3" placeholder="*" .defaultValue=${(profile?.outbound ?? []).join(' ')}></textarea>
                         <span class="hint">Entries apart by spaces or commas; none is nothing.</span>
@@ -850,6 +877,12 @@ export const webSocketLoginsPage: Page = {
                                          ? [ existing.slice(0, existing.indexOf('/')), existing.slice(existing.indexOf('/') + 1) ]
                                          : [ field(form, 'protocol'), field(form, 'id') ];
 
+            // Sent with the rest: a profile saved without them lost them.
+            const resolveDNS = limitsFrom(field(form, 'resolveDNSNames', false),
+                                          field(form, 'resolveDNSTypes', false),
+                                          field(form, 'resolveDNSRate'),
+                                          field(form, 'resolveDNSBurst'));
+
             try
             {
 
@@ -859,7 +892,8 @@ export const webSocketLoginsPage: Page = {
                             protocol:     protocol!,
                             inbound:      entries('inbound'),
                             outbound:     entries('outbound'),
-                            description:  inEnglish(field(form, 'description', false))
+                            description:  inEnglish(field(form, 'description', false)),
+                            ...(resolveDNS ? { resolveDNS } : {})
                         },
                         existing.length === 0);
 

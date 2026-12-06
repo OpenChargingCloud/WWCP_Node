@@ -92,6 +92,14 @@ function controller({ method, path, body }: Asked): unknown {
         return held;
     }
 
+    const profileOf = /^\/configuration\/ocpp-server\/rights\/([^/]+)\/([^/]+)$/.exec(path);
+
+    if (profileOf && method === 'PUT') {
+        const saved = body as RightsProfile;
+        held = { ...held, rightsProfiles: (held.rightsProfiles ?? []).map(profile => profile.protocol === profileOf[1] && profile.id === profileOf[2] ? saved : profile) };
+        return held;
+    }
+
     if (path === '/configuration/ocpp-server/logins' && method === 'POST') {
         const added = body as { login: string; group: string; description?: I18NString };
         held = { ...held, logins: [ ...held.logins, { ...aStation(added.login, added.group), description: added.description } ] };
@@ -170,6 +178,8 @@ async function openedWithRights(): Promise<HTMLElement> {
              protocols: [ 'OCPP', 'OCPI' ], maxRightsProfiles: 100,
              rightsProfiles: [ { id: 'full',     name: 'Full',      protocol: 'OCPP', inbound: [ '*' ],      outbound: [ '*' ], builtIn: true },
                                { id: 'readOnly', name: 'Read only', protocol: 'OCPP', inbound: [ '*:read' ], outbound: [ '*:read' ] },
+                               { id: 'resolver', name: 'Resolver',  protocol: 'OCPP', inbound: [ 'ResolveDNS' ], outbound: [],
+                                 resolveDNS: { names: [ 'station.internal', '*.cpo.example' ], types: [ 'A', 'AAAA' ], requestsPerSecond: 2 } },
                                { id: 'full',     name: 'Full',      protocol: 'OCPI', inbound: [ '*' ],      outbound: [ '*' ], builtIn: true } ] };
     refuseChanges = false;
     return open(stationLoginsPage, '/configuration/ocpp-server/logins', [ 'stations:read', 'stations:edit' ],
@@ -509,6 +519,33 @@ describe('the forwarding targets', () => {
                   'the profile made is not offered');
         assert.equal(root.querySelector('.login-rights[data-id="cs002"][data-protocol="OCPI"] option[value="support"]'), null,
                      'a profile of OCPP is offered over OCPI');
+
+    });
+
+    it('show what a profile may ask with ResolveDNS, and keep it when the profile is saved', async () => {
+
+        const root = await openedWithRights();
+
+        assert.match(root.querySelector('#rights')!.textContent!,
+                     /ResolveDNS: names station\.internal, \*\.cpo\.example; types A, AAAA; 2 a second, 20 at once/);
+
+        root.querySelector<HTMLButtonElement>('.profile-edit[data-id="OCPP/resolver"]')!.click();
+        await until(() => root.querySelector('#profile-form') !== null, 'the form did not open');
+
+        assert.equal(field<HTMLTextAreaElement>(root, '#profile-form', 'resolveDNSNames').value, 'station.internal *.cpo.example');
+        assert.equal(field(root, '#profile-form', 'resolveDNSTypes').value, 'A AAAA');
+        assert.equal(field(root, '#profile-form', 'resolveDNSRate').value,  '2');
+        assert.equal(field(root, '#profile-form', 'resolveDNSBurst').value, '');
+
+        field(root, '#profile-form', 'resolveDNSBurst').value = '5';
+        field(root, '#profile-form', 'description').value     = 'Asks names';
+
+        submit(root, '#profile-form');
+        await until(() => asked.some(one => one.method === 'PUT' && one.path.endsWith('/rights/OCPP/resolver')), 'the profile was not sent');
+
+        assert.deepEqual((asked.find(one => one.method === 'PUT' && one.path.endsWith('/rights/OCPP/resolver'))?.body as RightsProfile).resolveDNS,
+                         { names: [ 'station.internal', '*.cpo.example' ], types: [ 'A', 'AAAA' ], requestsPerSecond: 2, burst: 5 },
+                         'what the profile may ask with ResolveDNS was lost on saving it');
 
     });
 

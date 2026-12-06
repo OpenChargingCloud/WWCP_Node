@@ -24,8 +24,11 @@ using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Hermod.Messaging;
 
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Connections;
+using cloud.charging.open.protocols.WWCP.Node.Serving;
 using cloud.charging.open.protocols.WWCP.Node.Logins;
 
 #endregion
@@ -103,6 +106,94 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #endregion
 
 
+        #region AnswerResolveDNSAsync(Connection, Protocol, Asker, OwnIds, Queries, Timeout, Via, CancellationToken = default)
+
+        /// <summary>
+        /// Answer the DNS queries a node below asked over the given connection:
+        /// its login - or the peer it is an endpoint of - and what their rights
+        /// profiles allow beside the right to "ResolveDNS", which the protocol
+        /// checked already as for every message.
+        /// </summary>
+        /// <param name="Connection">The connection the request came in over.</param>
+        /// <param name="Protocol">The protocol of the request.</param>
+        /// <param name="Asker">The identity of the node that asked.</param>
+        /// <param name="OwnIds">The identities this node is known by.</param>
+        /// <param name="Queries">The queries, each a DNS message in wire format.</param>
+        /// <param name="Timeout">How long the asker waits.</param>
+        /// <param name="Via">The nodes the queries came through before the asker, the first first.</param>
+        /// <param name="CancellationToken">An optional cancellation token.</param>
+        public Task<ResolveDNSServed> AnswerResolveDNSAsync(IMessageConnection?    Connection,
+                                                            ConnectionUse          Protocol,
+                                                            String                 Asker,
+                                                            IEnumerable<String>    OwnIds,
+                                                            IReadOnlyList<Byte[]>  Queries,
+                                                            TimeSpan               Timeout,
+                                                            IReadOnlyList<String>  Via,
+                                                            CancellationToken      CancellationToken   = default)
+        {
+
+            // Queries go upwards alone: over a connection this node dialled, the
+            // node that accepted it never asks (section 1.3).
+            if (Connection?.Role == ConnectionRole.Client)
+            {
+                Log.Warning($"DNS: '{Asker}' asked {Queries.Count} DNS {(Queries.Count == 1 ? "query" : "queries")} over a connection this {Kind.Name} dialled, which is never asked through: refused.", "dns", "security");
+                return Task.FromResult(new ResolveDNSServed(null, $"DNS queries go upwards alone: this {Kind.Name} dialled the connection."));
+            }
+
+            var endpoint = EndpointIdOf(Connection);
+
+            return AnswerResolveDNSAsync(Asker,
+                                         LoginOf(Connection) ?? endpoint ?? Asker,
+                                         ResolveDNSLimitsOf(Connection, Protocol),
+                                         OwnIds,
+                                         endpoint,
+                                         Queries,
+                                         Timeout,
+                                         Via,
+                                         CancellationToken);
+
+        }
+
+        #endregion
+
+        #region ResolveDNSLimitsOf(Connection, Protocol)
+
+        /// <summary>
+        /// What the login of the given connection may ask for with "ResolveDNS"
+        /// over the given protocol: the limits of its rights profile and of its
+        /// group's, both of which a query has to pass - or, for a connection
+        /// without a login, those of the peer it is an endpoint of. The defaults
+        /// where none of them says any.
+        /// </summary>
+        public IReadOnlyList<ResolveDNSLimits> ResolveDNSLimitsOf(IMessageConnection?  Connection,
+                                                                  ConnectionUse        Protocol)
+        {
+
+            IEnumerable<RightsProfile> profiles = [];
+
+            if (LoginOf(Connection) is String name)
+            {
+                if (InboundServers.Where  (server => server.Use == Protocol).
+                                   OrderBy(server => server.Actions is null).
+                                   FirstOrDefault() is InboundServer server)
+                {
+                    profiles = server.Logins.RightsProfilesOf(WebSocketLogins.LoginOf(name), Protocol);
+                }
+            }
+
+            else if (PeerOf(Connection) is PeerEntry peer)
+                profiles = [ PeerProfileOf(peer) ];
+
+            var limits = profiles.Select(profile => profile.ResolveDNS).OfType<ResolveDNSLimits>().ToList();
+
+            return limits.Count > 0
+                       ? limits
+                       : [ ResolveDNSLimits.Default ];
+
+        }
+
+        #endregion
+
         #region AnswerResolveDNSAsync(Asker, Login, Limits, OwnIds, CameInOver, Queries, Timeout, Via, CancellationToken = default)
 
         /// <summary>
@@ -111,7 +202,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         /// <param name="Asker">The identity of the node that asked, as it signed in: it is the last of the way the queries go on with.</param>
         /// <param name="Login">The login it signed in with: what its rate is counted by.</param>
-        /// <param name="Limits">The names, types and rate of its rights profile; the defaults where null.</param>
+        /// <param name="Limits">The names, types and rates of its rights profiles, all of which a query has to pass; the defaults where null or empty.</param>
         /// <param name="OwnIds">The identities this node is known by: a request that came through one of them came round in a loop.</param>
         /// <param name="CameInOver">The id of the connection it came in over, which a forwarded query never goes back over; null where it is none of this node's list.</param>
         /// <param name="Queries">The queries, each a DNS message in wire format.</param>
@@ -120,7 +211,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="CancellationToken">An optional cancellation token.</param>
         public async Task<ResolveDNSServed> AnswerResolveDNSAsync(String                 Asker,
                                                                   String                 Login,
-                                                                  ResolveDNSLimits?      Limits,
+                                                                  IReadOnlyList<ResolveDNSLimits>?  Limits,
                                                                   IEnumerable<String>    OwnIds,
                                                                   String?                CameInOver,
                                                                   IReadOnlyList<Byte[]>  Queries,
@@ -137,7 +228,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return new ResolveDNSServed(null, $"This {Kind.Name} answers no DNS queries.");
             }
 
-            var limits     = Limits ?? ResolveDNSLimits.Default;
+            IReadOnlyList<ResolveDNSLimits> limits = Limits is { Count: > 0 } ? Limits : [ ResolveDNSLimits.Default ];
+            var rate       = limits.Min(limit => limit.Rate);
+            var capacity   = limits.Min(limit => limit.Capacity);
             var responder  = new DNSBatchResponder(new ForwardingDNSRequestHandler(() => dnsClient, Local: OCPPZoneHandler()));
 
             // Through this node already: round in a loop, and answered
@@ -151,13 +244,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
             }
 
             // Asked too much: REFUSED, Blocked - every query of the request.
-            var limiter    = resolveDNSLimiters.GetOrAdd((limits.Rate, limits.Capacity),
+            var limiter    = resolveDNSLimiters.GetOrAdd((rate, capacity),
                                                          key => new InMemoryTokenBucketRateLimiter(key.Burst,
                                                                                                    TimeSpan.FromSeconds(key.Burst / key.Rate)));
 
             if (!limiter.TryAcquire(Login, TimeProvider.GetUtcNow()).Allowed)
             {
-                Log.Warning($"DNS: '{Asker}' ({Login}) asked more than {limits.Rate.ToString(CultureInfo.InvariantCulture)} requests a second, {limits.Capacity} at once: {Queries.Count} DNS {(Queries.Count == 1 ? "query" : "queries")} refused.", "dns", "security");
+                Log.Warning($"DNS: '{Asker}' ({Login}) asked more than {rate.ToString(CultureInfo.InvariantCulture)} requests a second, {capacity} at once: {Queries.Count} DNS {(Queries.Count == 1 ? "query" : "queries")} refused.", "dns", "security");
                 return new ResolveDNSServed(responder.FailAll(Queries, DNSResponseCodes.Refused, ExtendedDNSErrorCode.Blocked), null);
             }
 
@@ -166,7 +259,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             ExtendedDNSErrorCode? Admit(DNSQuestion Question)
             {
 
-                var refusal = limits.Admits(Question);
+                var refusal = limits.Select(limit => limit.Admits(Question)).FirstOrDefault(said => said is not null);
 
                 if (refusal is not null)
                     Log.Warning($"DNS: '{Asker}' ({Login}) asked for {Question.DomainName} ({Question.QueryType}), which its rights profile does not allow: refused.", "dns", "security");
