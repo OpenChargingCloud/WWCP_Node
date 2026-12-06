@@ -224,18 +224,40 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // A chain the machine trusted, of a server held to no group of
             // roots: the machine's own question, which no root of the store
             // answers - the machine's roots are not left out.
-            if (pins?.RootGroup is null &&
+            if (ValidityOf(Hostname) is null &&
+                pins?.RootGroup is null &&
                 !shown.PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors) &&
                 !shown.PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable))
                 return true;
 
-            using var certificate  = X509CertificateLoader.LoadCertificate(shown.Certificate);
+            return JudgedAgain(Hostname, pins, shown, [ Root.Thumbprint ], ValidityOf(Hostname));
+
+        }
+
+        /// <summary>
+        /// Whether what a time server showed would be believed again, without
+        /// a connection: judged as at its handshake, without the roots left out
+        /// and with its validity asked as given, nothing remembered.
+        /// </summary>
+        /// <param name="Hostname">The time server.</param>
+        /// <param name="Pins">What it is held to.</param>
+        /// <param name="Shown">What it showed at its last handshake over TLS.</param>
+        /// <param name="WithoutRoots">The roots of the store to judge without, or null.</param>
+        /// <param name="Validity">When its validity is asked at, or null for this machine's clock.</param>
+        private Boolean JudgedAgain(DomainName                    Hostname,
+                                    ServerPins?                   Pins,
+                                    ShownCertificate              Shown,
+                                    IReadOnlyCollection<String>?  WithoutRoots,
+                                    CertificateValidity?          Validity)
+        {
+
+            using var certificate  = X509CertificateLoader.LoadCertificate(Shown.Certificate);
             using var chain        = new X509Chain();
 
             chain.ChainPolicy.RevocationMode               = X509RevocationMode.NoCheck;
             chain.ChainPolicy.DisableCertificateDownloads  = true;
 
-            var sent = shown.Sent.Select(raw => X509CertificateLoader.LoadCertificate(raw)).ToArray();
+            var sent = Shown.Sent.Select(raw => X509CertificateLoader.LoadCertificate(raw)).ToArray();
 
             try
             {
@@ -246,15 +268,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 return JudgeServer(CertificateUsages.NTS,
                                    Hostname.Trimmed,
-                                   pins,
+                                   Pins,
                                    certificate,
                                    chain,
-                                   shown.PolicyErrors,
+                                   Shown.PolicyErrors,
                                    Evidence:      false,
                                    Learn:         null,
                                    Remember:      false,
-                                   WithoutRoots:  [ Root.Thumbprint ],
-                                   Offline:       true).Accepted;
+                                   WithoutRoots:  WithoutRoots,
+                                   Offline:       true,
+                                   Validity:      Validity).Accepted;
 
             }
             finally

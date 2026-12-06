@@ -54,6 +54,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="SSH">How its key exchange goes over SSH instead of TLS - or, in mode NTPSSH, its NTP -, or null for TLS - see <see cref="NTSServerSSH"/>.</param>
     /// <param name="Versions">The versions of NTP it is asked in, the preferred one first - 5 and 4 - or null for <see cref="DefaultVersions"/>; see <see cref="TryParseVersions"/>.</param>
     /// <param name="Protection">How its time is protected: NTS, NTP over TLS, NTP over SSH or nothing - with <paramref name="SSH"/> the mode of the white paper "Secure Time Synchronization", see <see cref="TimeServerModes"/>.</param>
+    /// <param name="NoCertTimeCheckAfterReboot">Whether the validity period of its certificate goes unchecked until the legal time has found a time since this node started, and is checked at the time found from then on - see WWCPNode.TimeServerValidity.cs. Over TLS alone: in mode NTS and NTPTLS.</param>
     public sealed record NTSServerConfiguration(DomainName       Hostname,
                                                 Byte             Priority           = 0,
                                                 IPPort?          NTSKEPort          = null,
@@ -70,7 +71,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                                 Boolean          SignedResponses    = false,
                                                 NTSServerSSH?    SSH                = null,
                                                 IReadOnlyList<Byte>? Versions       = null,
-                                                NTPProtection    Protection         = NTPProtection.NTS)
+                                                NTPProtection    Protection         = NTPProtection.NTS,
+                                                Boolean          NoCertTimeCheckAfterReboot = false)
     {
 
         #region Data
@@ -644,6 +646,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (!ConfigurationReader.TryReadBoolean(json, "signedResponses", where, out var signedResponses, out Error))
                 return false;
 
+            // Whether the validity of its certificate waits for a time found.
+            if (!ConfigurationReader.TryReadBoolean(json, "noCertTimeCheckAfterReboot", where, out var noCertTimeCheck, out Error))
+                return false;
+
             // The versions of NTP it is asked in, the preferred one first.
             if (!TryParseVersions(json, $"{Section}.servers[{Index}]", out var versions, out Error))
                 return false;
@@ -719,6 +725,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 if (ntsKEPort.HasValue)                  ofTLS.Add("ntsKEPort");
                 if (keyExchange is not null)             ofTLS.Add("ntsKEHostname");
                 if (pins?.SaysAnything == true)          ofTLS.Add("what its certificate is held to");
+                if (noCertTimeCheck == true)             ofTLS.Add("noCertTimeCheckAfterReboot");
 
                 if (ofTLS.Count > 0 && protection == NTPProtection.NTS)
                 {
@@ -753,6 +760,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
                 if (protection != NTPProtection.NTPOverTLS && pins?.SaysAnything == true)
                     notApplying.Add("what its certificate is held to");
+
+                if (protection != NTPProtection.NTPOverTLS && noCertTimeCheck == true)
+                    notApplying.Add("noCertTimeCheckAfterReboot");
 
                 if (notApplying.Count > 0)
                 {
@@ -803,7 +813,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                 signedResponses ?? false,
                                 ssh,
                                 versions,
-                                protection
+                                protection,
+                                noCertTimeCheck ?? false
                             );
 
             return true;
@@ -824,7 +835,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         public JToken ToJSON()
         {
 
-            if (Id is null && Priority == 0 && NTSKEPort is null && NTPPort is null && Enabled && AEAD is null && !SetsRefresh(this) && !SetsCorrection(this) && NTSKEHostname is null && !SignedResponses && Pins?.SaysAnything != true && SSH is null && Versions is null && Protection == NTPProtection.NTS)
+            if (Id is null && Priority == 0 && NTSKEPort is null && NTPPort is null && Enabled && AEAD is null && !SetsRefresh(this) && !SetsCorrection(this) && NTSKEHostname is null && !SignedResponses && Pins?.SaysAnything != true && SSH is null && Versions is null && Protection == NTPProtection.NTS && !NoCertTimeCheckAfterReboot)
                 return Hostname.ToString();
 
             var json = new JObject();
@@ -844,6 +855,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (DelayVarAsymmetry.HasValue) json.Add("delayVarAsymmetry", DelayVarAsymmetry.Value);
             if (NTSKEHostname is not null)  json.Add("ntsKEHostname",     NTSKEHostname.ToString());
             if (SignedResponses)            json.Add("signedResponses",   true);
+            if (NoCertTimeCheckAfterReboot) json.Add("noCertTimeCheckAfterReboot", true);
             if (Versions is not null)       json.Add("versions",          new JArray(Versions.Select(VersionNameOf)));
 
             // NTS and NTSSSH go without saying: "ssh" is the difference.
@@ -891,7 +903,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
         public override String ToString()
 
-            => $"{Hostname}{(Priority != 0 ? $" (priority {Priority})" : "")}{(Enabled ? "" : " - switched off")}{(AEAD is { } aead ? $" - offered {AEADNameOf(aead)} alone" : "")}{(SetsRefresh(this) ? $" - key exchange again after {RefreshText(RefreshOf(this))}" : "")}{(SetsCorrection(this) ? $" - offsets corrected {CorrectionText(DelayAsymmetry, DelayVarAsymmetry)}" : "")}{(NTSKEHostname is not null ? $" - keys from {NTSKEHostname.Trimmed}" : "")}{(SignedResponses ? " - signed responses" : "")}{(Versions is { } versions ? $" - asked in {VersionsText(versions)}" : "")}{(Pins?.SaysAnything == true ? $" - held to {Pins}" : "")}{(Protection != NTPProtection.NTS ? $" - {Mode}" : "")}";
+            => $"{Hostname}{(Priority != 0 ? $" (priority {Priority})" : "")}{(Enabled ? "" : " - switched off")}{(AEAD is { } aead ? $" - offered {AEADNameOf(aead)} alone" : "")}{(SetsRefresh(this) ? $" - key exchange again after {RefreshText(RefreshOf(this))}" : "")}{(SetsCorrection(this) ? $" - offsets corrected {CorrectionText(DelayAsymmetry, DelayVarAsymmetry)}" : "")}{(NTSKEHostname is not null ? $" - keys from {NTSKEHostname.Trimmed}" : "")}{(SignedResponses ? " - signed responses" : "")}{(NoCertTimeCheckAfterReboot ? " - certificate validity checked from the first time found" : "")}{(Versions is { } versions ? $" - asked in {VersionsText(versions)}" : "")}{(Pins?.SaysAnything == true ? $" - held to {Pins}" : "")}{(Protection != NTPProtection.NTS ? $" - {Mode}" : "")}";
 
         #endregion
 

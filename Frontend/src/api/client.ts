@@ -1061,6 +1061,12 @@ export interface NTSServerEntry extends PinKeys {
     /** Whether it is asked for a signed response after every measurement, which goes into the metrological log. */
     signedResponses?:   boolean;
     /**
+     * Whether the validity of its certificate goes unasked until the legal
+     * time has found a time since the node started, and is asked at the time
+     * found from then on - over TLS alone. Left out, by the node's clock.
+     */
+    noCertTimeCheckAfterReboot?: boolean;
+    /**
      * The versions of NTP it is asked in, the preferred one first: "v5", "v4".
      * Left out, NTPv4 alone.
      */
@@ -1192,6 +1198,8 @@ export interface NTSTimeSource {
     ntsKEHostname?:     string | null;
     /** Whether its own entry asks for signed responses. */
     signedResponses?:   boolean;
+    /** Whether its own entry has the validity of its certificate wait for a time found. */
+    noCertTimeCheckAfterReboot?: boolean;
     /** The versions of NTP its own entry asks it in, or null for NTPv4 alone: what the page sends back with it. */
     versions?:          string[] | null;
     /** The version of NTP it is asked in after its last key exchange, "v5" or "v4", or null before one. */

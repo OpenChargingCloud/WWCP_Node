@@ -329,6 +329,35 @@ describe('the NTS page', () => {
 
     });
 
+    it('has a server\'s certificate wait for a time found, and keeps every other server\'s', async () => {
+
+        const root = await opened({}, configuration => {
+            configuration.timeSources![1]!.noCertTimeCheckAfterReboot = true;
+        });
+
+        assert.match(root.textContent!.replace(/\s+/g, ' '), /certificate validity from the first time found/, 'the list does not say the other server waits');
+
+        root.querySelector<HTMLButtonElement>('[data-edit="0"]')!.click();
+        await until(() => document.querySelector('dialog #server-form') !== null, 'the server\'s dialog did not open');
+
+        const dialog  = document.querySelector('dialog')!;
+        const box     = dialog.querySelector<HTMLInputElement>('input[name="noCertTimeCheckAfterReboot"]')!;
+
+        assert.equal(box.checked, false);
+
+        box.checked = true;
+        dialog.querySelector<HTMLFormElement>('#server-form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+        await until(() => told.some(update => update.servers !== undefined), 'the server was not saved');
+
+        const servers = told.find(update => update.servers !== undefined)!.servers!;
+
+        assert.equal(servers[0]!.noCertTimeCheckAfterReboot,  true);
+        assert.equal(servers[1]!.noCertTimeCheckAfterReboot,  true, 'the other server\'s was not sent back, and the save would ask its validity by the clock');
+
+        document.querySelector('dialog')?.remove();
+
+    });
+
     it('asks a server for signed responses, and keeps every other server\'s asking', async () => {
 
         const root = await opened({}, configuration => {

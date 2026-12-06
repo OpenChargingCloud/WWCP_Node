@@ -2509,6 +2509,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                           new JProperty("ntsKEHostname",  Group.Settings?.Servers?.ElementAtOrDefault(index)?.NTSKEHostname?.ToString()),
                                           // Whether its own entry asks for signed responses.
                                           new JProperty("signedResponses", Group.Settings?.Servers?.ElementAtOrDefault(index)?.SignedResponses ?? false),
+                                          // Whether its own entry has the validity of its
+                                          // certificate wait for a time found.
+                                          new JProperty("noCertTimeCheckAfterReboot", Group.Settings?.Servers?.ElementAtOrDefault(index)?.NoCertTimeCheckAfterReboot ?? false),
                                           // The versions of NTP its own entry asks it in,
                                           // or null for NTPv4 alone - what the page sends
                                           // back; what it is asked in now is ntpVersion.
