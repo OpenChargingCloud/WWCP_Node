@@ -2516,6 +2516,21 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                                                     new JProperty("root",         known.Root),
                                                                                     new JProperty("since",        known.Since.ToString("o"))
                                                                                 )
+                                                                              : null),
+                                          // Over SSH on a connection of its own,
+                                          // the host key it was last believed with,
+                                          // remembered as "ssh://host:port", and
+                                          // since when - beside "known", which stays
+                                          // the certificate of TLS a page offers as a
+                                          // pin; null over TLS, and on the connection
+                                          // to an SSH peer, whose host key is the
+                                          // peer's.
+                                          new JProperty("sshKnown",       Group.Settings?.Servers?.ElementAtOrDefault(index)?.SSH is { IsShared: false } ownSSH &&
+                                                                          KnownServers.Get(CertificateUsages.NTS, SSHNameOf(source.Hostname, ownSSH)) is KnownServer knownHostKey
+                                                                              ? new JObject(
+                                                                                    new JProperty("hostKey",      knownHostKey.Certificate),
+                                                                                    new JProperty("since",        knownHostKey.Since.ToString("o"))
+                                                                                )
                                                                               : null)
                                       );
 

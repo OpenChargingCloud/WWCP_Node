@@ -402,7 +402,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// Its key exchange goes over SSH, never to a port of NTS-KE over TLS,
         /// with the node's own key; the host key it showed is the pinned one,
-        /// and is said with the cookies it brought.
+        /// and is said with the cookies it brought - and remembered as what it
+        /// is believed with, since then, beside "known", which stays empty
+        /// without a certificate.
         /// </summary>
         [Test]
         public async Task ATimeServerIsAskedWithItsKeyExchangeOverSSH()
@@ -422,6 +424,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(shown["hostKeyJudgement"]?["why"]?.Value<String>(),  Does.Contain("is pinned"));
                 Assert.That(shown["ssh"]?["port"]?.Value<Int32>(),               Is.EqualTo(sshPort.ToUInt16()));
                 Assert.That(shown["certificate"]?.Type,                          Is.EqualTo(JTokenType.Null), "a certificate, over SSH");
+                Assert.That(shown["sshKnown"]?["hostKey"]?.Value<String>(),      Is.EqualTo(hostKey), shown.ToString());
+                Assert.That(shown["sshKnown"]?["since"]?.Value<String>(),        Is.Not.Null.And.Not.Empty);
+                Assert.That(shown["known"]?.Type,                                Is.EqualTo(JTokenType.Null), "a certificate known, over SSH");
                 Assert.That(node.NTSKEClientPublicKey,                           Does.StartWith("ssh-ed25519 " + Convert.ToBase64String(SshPublicKey.FromHostKey(nodeKey).Blob)));
 
             });
@@ -452,6 +457,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(shown["sshHostKey"]?.Value<String>(),                    Is.EqualTo(hostKey));
                 Assert.That(shown["hostKeyJudgement"]?["accepted"]?.Value<Boolean>(), Is.False);
                 Assert.That(shown["hostKeyJudgement"]?["why"]?.Value<String>(),      Does.Contain("none it is held to"));
+                Assert.That(shown["sshKnown"]?.Type,                                 Is.EqualTo(JTokenType.Null), "a refused host key remembered");
             });
 
         }
