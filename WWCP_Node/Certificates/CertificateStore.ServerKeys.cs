@@ -426,7 +426,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// carrier this machine turns out not to be able to hold up in a
         /// handshake is taken out again - unlike a certificate an authority
         /// issued, there is nothing in it worth keeping for the day the
-        /// platform learns how.
+        /// platform learns how. One the machine gave no answer about in time
+        /// is kept, and said in the log: a busy machine is not a no, and the
+        /// listener asks again at its next handshake.
         /// </para>
         /// </remarks>
         /// <param name="Listener">The listener it is a server key of, e.g. "ocpp".</param>
@@ -604,7 +606,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
             // Read back the way a handshake reads it: a carrier that cannot be
             // loaded from its own file is a listener that would show nothing.
-            String? cannot = null;
+            String? cannot      = null;
+            var     unanswered  = false;
 
             if (TryLoadForHandshake(carrier, out var loaded, out var chain, out var unreadable))
             {
@@ -614,11 +617,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                     foreach (var certificate in chain)
                         certificate.Dispose();
 
-                    // No answer in time is not a refusal: it is said as what it is.
-                    if (!KeyAlgorithm.CanBePresented(algorithm.Id, loaded))
-                        cannot = algorithm.KnownToBePresentable is false
-                                     ? $"{algorithm.Name} keys cannot be presented over TLS by this machine - the handshake fails."
-                                     : $"Whether this machine can present {algorithm.Name} keys over TLS could not be found out in time - try again.";
+                    // No answer in time is not a refusal: the key is kept, and a
+                    // listener asks again at its next handshake, as it asks of
+                    // every identity it got no answer for (Achim 2026-12-07).
+                    switch (CanBePresented(algorithm.Id, loaded))
+                    {
+
+                        case false:
+                            cannot = $"{algorithm.Name} keys cannot be presented over TLS by this machine - the handshake fails.";
+                            break;
+
+                        case null:
+                            unanswered = true;
+                            break;
+
+                    }
 
                 }
             }
@@ -659,6 +672,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                  : $"Certificates: a new {algorithm.Name} key '{key.Id}' was generated as the server key of the listener '{listener}', " +
                                    $"with the key pin {keyPin.ToHex()}, and is shown in the carrier '{carrier.Id}' made from it.",
                              "certificates", "security");
+
+            if (unanswered)
+                log.Warning($"Certificates: whether this machine can present {algorithm.Name} keys over TLS could not be found out in time, " +
+                            $"so the new key '{key.Id}' of the listener '{listener}' was kept all the same. The listener asks again at its next " +
+                             "handshake and shows the key once the answer is yes; a no is said then.",
+                            "certificates", "security");
 
             Key = key;
             return true;

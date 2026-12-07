@@ -507,8 +507,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// that went unanswered. One it does not know has nothing to tell it by,
         /// and its no is taken as it is.
         /// </summary>
-        private static Boolean? AskTheMachine(String            Algorithm,
-                                              X509Certificate2  Certificate)
+        internal static Boolean? AskTheMachine(String            Algorithm,
+                                               X509Certificate2  Certificate)
 
             => KeyAlgorithm.CanBePresented(Algorithm, Certificate)
                    ? true

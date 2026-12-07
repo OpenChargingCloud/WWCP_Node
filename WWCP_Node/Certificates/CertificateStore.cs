@@ -179,6 +179,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         public TimeProvider Clock { get; }
 
         /// <summary>
+        /// Whether this machine can present a certificate with its key over
+        /// TLS, by the identification of its key algorithm, or null where that
+        /// could not be found out in time - asked of a server key made here, as
+        /// <see cref="ListenerCertificate.CanBePresented"/> is asked of what a
+        /// listener shows; a test's own answer in its place.
+        /// </summary>
+        internal Func<String, X509Certificate2, Boolean?> CanBePresented { get; set; } = ListenerCertificate.AskTheMachine;
+
+        /// <summary>
         /// Everything in the store, roots before credentials and each group by
         /// label.
         /// </summary>

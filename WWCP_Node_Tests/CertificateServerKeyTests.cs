@@ -820,6 +820,63 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region NoAnswerInTimeAboutANewServerKey_KeepsIt_AndSaysSo()
+
+        /// <summary>
+        /// Where the machine was too busy to say in time whether it can present
+        /// a key it just made, the key is kept - its carrier in the store, the
+        /// key the listener's current one - and the log says that the listener
+        /// asks again: a busy machine is not a no (Achim 2026-12-07).
+        /// </summary>
+        [Test]
+        public void NoAnswerInTimeAboutANewServerKey_KeepsIt_AndSaysSo()
+        {
+
+            store.CanBePresented = (algorithm, certificate) => null;
+
+            Assert.That(store.TryCreateServerKey(Listener, null, false, out var key, out var error),
+                        Is.True, error);
+
+            Assert.Multiple(() => {
+                Assert.That(store.ServerKeys(Listener).Select(one => one.Id),       Is.EqualTo(new[] { key!.Id }));
+                Assert.That(store.Entries.Select(entry => entry.Id),                Has.Member(key!.CarrierId), "the carrier was taken out again");
+                Assert.That(log.Recent(200).Count(entry => entry.Level == LogLevel.Warning &&
+                                                           entry.Message.Contains($"the new key '{key!.Id}'") &&
+                                                           entry.Message.Contains("could not be found out in time") &&
+                                                           entry.Message.Contains("asks again")),
+                            Is.EqualTo(1), "not said");
+            });
+
+        }
+
+        #endregion
+
+        #region AKeyThisMachineCannotPresent_IsTakenOutAgain()
+
+        /// <summary>
+        /// Where the machine says no - it cannot present keys of the algorithm
+        /// asked for - the new key and its carrier are taken out again, and the
+        /// refusal says why.
+        /// </summary>
+        [Test]
+        public void AKeyThisMachineCannotPresent_IsTakenOutAgain()
+        {
+
+            store.CanBePresented = (algorithm, certificate) => false;
+
+            Assert.That(store.TryCreateServerKey(Listener, null, false, out var key, out var error),
+                        Is.False);
+
+            Assert.Multiple(() => {
+                Assert.That(error,                                                            Does.Contain("cannot be presented over TLS by this machine"));
+                Assert.That(store.ServerKeys(Listener),                                       Is.Empty);
+                Assert.That(store.Entries,                                                    Is.Empty, "the carrier was left in the store");
+            });
+
+        }
+
+        #endregion
+
         #region AnIdentityThisMachineCannotPresent_IsPassedOver_AndSaidOnce()
 
         /// <summary>
