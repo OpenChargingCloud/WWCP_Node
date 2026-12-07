@@ -1008,6 +1008,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                     MaxFailedPerMinute = configuration.SignIns?.MaxFailedPerMinute ?? SignInBrake.DefaultMaxFailedPerMinute
                                 };
 
+            StartLocalTime(configuration.LocalTime);
+
             var storeKinds    = CertificateKinds;
 
             if (this.WebSettings.TLS?.Certificate?.IsStore != false &&
@@ -3816,6 +3818,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 ExtAPI.OnUserDeleted  -= AnAccountWasDeleted;
 
                 ListenerCertificates.Dispose();
+
+                StopLocalTime();
 
                 try
                 {

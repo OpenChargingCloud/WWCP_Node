@@ -1,5 +1,6 @@
 import { ApiError, nodeAPI, onUnauthorized, type NodeMe, type NodeResource, type Operation } from './api/client';
 import { fromURL } from './basePath';
+import { setLocalTime } from './ui';
 
 /** The routes it asks: every node's. */
 const api = nodeAPI();
@@ -57,6 +58,8 @@ export class AuthState<M extends NodeMe<string> = NodeMe, R extends string = Nod
 
     set(user: M | null): void {
         this.user = user;
+        // The times of every page in the node's local time, where it has one.
+        setLocalTime(user?.localTime);
         for (const listener of this.listeners)
             listener(user);
     }

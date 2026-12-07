@@ -2,7 +2,7 @@ import { nodeAPI, type KnownServer, type ServerJudgement } from '../api/client';
 import { auth } from '../auth';
 import { config } from '../config';
 import { must } from '../html';
-import { formatValue } from '../ui';
+import { dateFormat, formatValue } from '../ui';
 import { html, nothing, type TemplateResult } from '../view';
 import { isKeyPin, maxRootGroupLength, offersOf, outcomeText, outcomeTone, pinsText, readPins, shortFingerprint, type PinsDraft, type StoreOffers } from './pins';
 
@@ -31,13 +31,13 @@ const api = nodeAPI();
  * believed is a question of days, and the node's timestamps say it to
  * the ten-millionth of a second.
  */
-const day = new Intl.DateTimeFormat([], { dateStyle: 'medium' });
+const day: Intl.DateTimeFormatOptions = { dateStyle: 'medium' };
 
 function dayOf(iso: string): string {
 
     const date = new Date(iso);
 
-    return Number.isNaN(date.getTime()) ? iso : day.format(date);
+    return Number.isNaN(date.getTime()) ? iso : dateFormat('day', day, date).format(date);
 
 }
 

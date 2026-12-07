@@ -4,7 +4,7 @@ import { config } from '../config';
 import { must } from '../html';
 import type { Page } from '../router';
 import { mayButNot, reloadButton, shell } from '../shell';
-import { errorMessage, whileSaving } from '../ui';
+import { dateFormat, errorMessage, whileSaving } from '../ui';
 import { typedSinceDrawn, unsaved } from '../unsaved';
 import { html, nothing, render, repeat, type TemplateResult } from '../view';
 
@@ -57,7 +57,7 @@ export function when(Iso: string): string {
 
     return Number.isNaN(date.getTime())
                ? Iso
-               : new Intl.DateTimeFormat([], { dateStyle: 'medium', timeStyle: 'short' }).format(date);
+               : dateFormat('dayAndMinute', { dateStyle: 'medium', timeStyle: 'short' }, date).format(date);
 
 }
 

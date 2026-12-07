@@ -8,7 +8,7 @@ import { must } from '../../html';
 import type { Page } from '../../router';
 import { mayButNot, reloadButton, shell } from '../../shell';
 import { rememberTab, tabFromURL, tabsView, type Tab } from '../../tabs';
-import { errorMessage, field, formatTime, formatTimestamp, whileSaving } from '../../ui';
+import { errorMessage, field, formatTime, formatTimestamp, inputValueOf, momentOfInput, whileSaving } from '../../ui';
 import { anyFormTypedSinceDrawn, unsaved } from '../../unsaved';
 import { html, nothing, render, repeat, type TemplateResult } from '../../view';
 import { keysOf, pinsIn, saysAnything, type StoreOffers } from '../../pages/pins';
@@ -280,15 +280,9 @@ export const connectionsPage: Page = {
                  :                                                            '';
         }
 
-        /** A time as an input of the browser shows it: its own time, to the minute. */
+        /** A time as an input shows it: in the node's local time, or the browser's own, to the minute. */
         function localOf(iso: string | undefined): string {
-            if (iso === undefined)
-                return '';
-            const at = new Date(iso);
-            if (Number.isNaN(at.getTime()))
-                return '';
-            const two = (n: number) => String(n).padStart(2, '0');
-            return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}T${two(at.getHours())}:${two(at.getMinutes())}`;
+            return inputValueOf(iso);
         }
 
 
@@ -1758,8 +1752,8 @@ export const connectionsPage: Page = {
                 : overSSH || proves === 'tls'
                 ? [ ...form.querySelectorAll<HTMLInputElement>('input[name="identity"]:checked') ].map(box => {
                       const typed = form.querySelector<HTMLInputElement>(`input[name="from:${box.value}"]`)?.value ?? '';
-                      const from  = typed === '' ? null : new Date(typed);
-                      return from !== null && !Number.isNaN(from.getTime())
+                      const from  = typed === '' ? null : momentOfInput(typed);
+                      return from !== null
                                  ? { id: box.value, from: from.toISOString() }
                                  : { id: box.value };
                   })

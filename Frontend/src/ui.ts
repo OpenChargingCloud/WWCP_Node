@@ -1,4 +1,4 @@
-import type { LogLevel } from './api/client';
+import type { LocalTime, LogLevel } from './api/client';
 
 export function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -174,23 +174,101 @@ export async function copyText(Text: string, Fallback?: HTMLInputElement | HTMLT
 
 // Times
 
+/** The node's local time, or null for the browser's own. */
+let localTime: LocalTime | null = null;
+
 /**
- * The formatters, made once.
+ * Show every time from now on in the given local time - the node's, which
+ * "me" says - or, given nothing, in the browser's own: a node with no local
+ * time set says none.
+ */
+export function setLocalTime(Value: LocalTime | null | undefined): void {
+
+    localTime = Value !== null && Value !== undefined &&
+                (Value.timeZone !== undefined || Value.offset !== undefined || Value.nextOffset !== undefined)
+                    ? { ...Value }
+                    : null;
+
+    formats.clear();
+
+}
+
+/**
+ * The time zone a moment is shown in, as Intl takes it: the node's time zone,
+ * the offset set by hand for that moment, or undefined for the browser's own.
+ */
+export function timeZoneAt(At: Date, Local: LocalTime | null = localTime): string | undefined {
+
+    if (Local === null)
+        return undefined;
+
+    if (Local.timeZone !== undefined)
+        return Local.timeZone;
+
+    if (Local.nextOffset     !== undefined &&
+        Local.nextTransition !== undefined &&
+        At.getTime() >= Date.parse(Local.nextTransition))
+        return Local.nextOffset;
+
+    return Local.offset;
+
+}
+
+/**
+ * The formatters, made once for each time zone.
  *
  * toLocaleTimeString builds one of these on every call, and the log page calls
  * it once per line: 234 ms of a 597 ms redraw at 1959 entries went on the
  * clock alone, against 63 ms with the formatter kept. It reads the browser's
- * locale when the page loads, which is the one moment it can change.
+ * locale when the page loads, which is the one moment it can change. A format
+ * keeps the time zone it was made in, so there is one for each zone a moment
+ * is shown in: the node's, or before and after a transition set by hand.
  */
-const timeOfDay = new Intl.DateTimeFormat([], {
-                          hour:                    '2-digit',
-                          minute:                  '2-digit',
-                          second:                  '2-digit',
-                          fractionalSecondDigits:  3,
-                          hour12:                  false
-                      });
+const formats = new Map<string, Intl.DateTimeFormat>();
 
-const wholeMoment = new Intl.DateTimeFormat([], { dateStyle: 'medium', timeStyle: 'medium' });
+const timeOfDayOptions: Intl.DateTimeFormatOptions = {
+    hour:                    '2-digit',
+    minute:                  '2-digit',
+    second:                  '2-digit',
+    fractionalSecondDigits:  3,
+    hour12:                  false
+};
+
+const wholeMomentOptions: Intl.DateTimeFormatOptions = { dateStyle: 'medium', timeStyle: 'medium' };
+
+/**
+ * A format with the given options in the time zone the given moment is shown
+ * in - made once for each, and the browser's own zone where the node named one
+ * the browser does not know.
+ *
+ * @param Name     what the options are known by, for the format to be kept under.
+ */
+export function dateFormat(Name: string, Options: Intl.DateTimeFormatOptions, At: Date): Intl.DateTimeFormat {
+
+    const zone  = timeZoneAt(At);
+    const key   = `${Name}|${zone ?? ''}`;
+
+    let format  = formats.get(key);
+
+    if (format === undefined)
+    {
+
+        try
+        {
+            format = new Intl.DateTimeFormat([], zone === undefined ? Options : { ...Options, timeZone: zone });
+        }
+        catch
+        {
+            format = new Intl.DateTimeFormat([], Options);
+        }
+
+        formats.set(key, format);
+
+    }
+
+    return format;
+
+}
 
 /** The time of day with milliseconds - the column in front of every log line. */
 export function formatTime(iso: string): string {
@@ -200,8 +278,91 @@ export function formatTime(iso: string): string {
     if (Number.isNaN(date.getTime()))
         return iso;
 
-    return timeOfDay.format(date);
+    return dateFormat('timeOfDay', timeOfDayOptions, date).format(date);
 
+}
+
+/**
+ * A moment as an input of type datetime-local shows it, to the minute: in the
+ * local time the node shows, or the browser's own.
+ */
+export function inputValueOf(iso: string | undefined): string {
+
+    if (iso === undefined)
+        return '';
+
+    const at = new Date(iso);
+
+    if (Number.isNaN(at.getTime()))
+        return '';
+
+    const wall = wallClockOf(at, timeZoneAt(at));
+
+    return `${wall.year}-${two(wall.month)}-${two(wall.day)}T${two(wall.hour)}:${two(wall.minute)}`;
+
+}
+
+/**
+ * The moment an input of type datetime-local means, in the local time the node
+ * shows - or the browser's own - or null where it means none.
+ */
+export function momentOfInput(Text: string): Date | null {
+
+    const parts = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(Text.trim());
+
+    if (parts === null)
+        return null;
+
+    const [year, month, day, hour, minute, second] = parts.slice(1).map(part => Number(part ?? 0)) as [number, number, number, number, number, number];
+
+    // As if it were UTC, and then by the offset at that moment - twice, for a
+    // moment close to a transition.
+    const asUTC  = Date.UTC(year, month - 1, day, hour, minute, second);
+    let   at     = asUTC;
+
+    for (let round = 0; round < 2; round++)
+    {
+        const wall = wallClockOf(new Date(at), timeZoneAt(new Date(at)));
+        at = asUTC - (Date.UTC(wall.year, wall.month - 1, wall.day, wall.hour, wall.minute, wall.second) - Math.floor(at / 1000) * 1000);
+    }
+
+    const moment = new Date(at);
+
+    return Number.isNaN(moment.getTime()) ? null : moment;
+
+}
+
+/** The date and the time of day of a moment on the clocks of a time zone, or the browser's. */
+function wallClockOf(At: Date, Zone: string | undefined): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+
+    if (Zone !== undefined)
+    {
+        try
+        {
+
+            const parts = new Intl.DateTimeFormat('en-US', {
+                              timeZone: Zone, hourCycle: 'h23',
+                              year: 'numeric', month: '2-digit', day: '2-digit',
+                              hour: '2-digit', minute: '2-digit', second: '2-digit'
+                          }).formatToParts(At);
+
+            const of = (type: Intl.DateTimeFormatPartTypes) => Number(parts.find(part => part.type === type)?.value ?? 0);
+
+            return { year: of('year'), month: of('month'), day: of('day'), hour: of('hour'), minute: of('minute'), second: of('second') };
+
+        }
+        catch
+        {
+            // A zone the browser does not know: its own, as everywhere else.
+        }
+    }
+
+    return { year: At.getFullYear(), month: At.getMonth() + 1, day: At.getDate(), hour: At.getHours(), minute: At.getMinutes(), second: At.getSeconds() };
+
+}
+
+function two(Value: number): string {
+    return String(Value).padStart(2, '0');
 }
 
 /**
@@ -242,13 +403,15 @@ function fractionSeparatorOf(Moment: Intl.DateTimeFormat): string {
  * front of the same line does: "16:47:22,700" beside "16:47:22.700" was one
  * moment written two ways (found by the meter).
  */
-export function formatTimestamp(iso:     string,
-                                Moment:  Intl.DateTimeFormat = wholeMoment): string {
+export function formatTimestamp(iso:      string,
+                                Moment?:  Intl.DateTimeFormat): string {
 
     const date = new Date(iso);
 
     if (Number.isNaN(date.getTime()))
         return iso;
+
+    Moment ??= dateFormat('wholeMoment', wholeMomentOptions, date);
 
     const milliseconds = fractionSeparatorOf(Moment) + String(date.getMilliseconds()).padStart(3, '0');
 

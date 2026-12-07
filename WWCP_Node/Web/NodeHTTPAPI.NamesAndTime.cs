@@ -47,6 +47,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             AddHandler(HTTPPath.Root + "v1/configuration/nts/sync",   PostNTSSync,           HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/configuration/nts/test",   PostNTSTest,           HTTPMethod.POST);
 
+            AddHandler(HTTPPath.Root + "v1/configuration/localTime",  GetLocalTime,          HTTPMethod.GET);
+            AddHandler(HTTPPath.Root + "v1/configuration/localTime",  PutLocalTime,          HTTPMethod.PUT);
+
             RegisterNTSGroupRoutes();
 
         }
@@ -161,6 +164,53 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                        Request,
                        HTTPStatusCode.OK,
                        await Node.ResolveAsync(name, recordTypes, server, Request.CancellationToken)
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) GetLocalTime(Request) / PutLocalTime(Request)
+
+        /// <summary>
+        /// GET /api/v1/configuration/localTime: the local time this node shows
+        /// - what is set, and what is in effect now.
+        /// </summary>
+        private Task<HTTPResponse> GetLocalTime(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Read(NodeResources.NTS), false, out _, out var refused))
+                return Task.FromResult(refused);
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Node.LocalTimeJSON())
+                   );
+
+        }
+
+        /// <summary>
+        /// PUT /api/v1/configuration/localTime: the whole section, as the page
+        /// shows all of it - {} for the machine's own time zone. Answers as the
+        /// GET does.
+        /// </summary>
+        private Task<HTTPResponse> PutLocalTime(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Edit(NodeResources.NTS), true, out var user, out var refused))
+                return Task.FromResult(refused);
+
+            if (!TryParseJSONObject(Request, out var json, out var errorResponse))
+                return Task.FromResult(errorResponse);
+
+            // What the page was shown comes back with it, and is not set.
+            json.Remove("inEffect");
+            json.Remove("machineTimeZone");
+
+            if (!Node.TryUpdateLocalTime(_ => json, out var error, out var notSaved, ChangeOrigin.Web(user.Id.ToString())))
+                return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved));
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Node.LocalTimeJSON())
                    );
 
         }

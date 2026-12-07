@@ -1,10 +1,10 @@
-import { nodeAPI, type Clock, type NTSConfiguration, type NTSGroups, type NTSGroupSummary, type NTSServerEntry, type NTSServerResult, type NTSSyncResult, type NTSTimeSource, type NTSUpdate, type TimeServerTest } from '../api/client';
+import { nodeAPI, type Clock, type LocalTime, type LocalTimeSetting, type NTSConfiguration, type NTSGroups, type NTSGroupSummary, type NTSServerEntry, type NTSServerResult, type NTSSyncResult, type NTSTimeSource, type NTSUpdate, type TimeServerTest } from '../api/client';
 import { auth } from '../auth';
 import { config } from '../config';
 import { must } from '../html';
 import type { Page } from '../router';
 import { mayButNot, reloadButton, shell } from '../shell';
-import { errorMessage, formatValue, humanizeKey, numberField, whileSaving } from '../ui';
+import { errorMessage, field, formatTimestamp, formatValue, humanizeKey, numberField, setLocalTime, whileSaving } from '../ui';
 import { rememberTab, tabFromURL, tabsView, type Tab } from '../tabs';
 import { typedSinceDrawn, unsaved } from '../unsaved';
 import { html, keyed, live, nothing, render, repeat, type TemplateResult } from '../view';
@@ -86,6 +86,9 @@ export const ntsPage: Page = {
         let current: NTSConfiguration | null = null;
         let clock:   Clock            | null = null;
         let syncing = false;
+
+        /** The local time the node shows, or null where this node does not say. */
+        let local:   LocalTimeSetting | null = null;
 
         /** The tab shown: a group's name, or NewGroupTab. */
         let shown   = '';
@@ -181,6 +184,10 @@ export const ntsPage: Page = {
                     </div>
                 `}
 
+                ${local === null
+                      ? nothing
+                      : html`<section class="card" id="nts-local-time">${localTimeView(local)}</section>`}
+
                 ${all.length === 0
                       ? html`<p class="muted">This ${config.nodeName} checks its clock against no group of time servers.</p>`
                       : html`
@@ -196,6 +203,82 @@ export const ntsPage: Page = {
                         `}
 
             `);
+
+        }
+
+
+        /**
+         * The local time the node shows its people, as a form: a time zone,
+         * or the offsets by hand - the whole node's, whatever group is shown,
+         * and what OCPP's ClockCtrlr says of TimeZone, TimeOffset and
+         * NextTimeOffsetTransitionDateTime.
+         */
+        function localTimeView(setting: LocalTimeSetting): TemplateResult {
+
+            const off      = !mayChange;
+            const effect   = setting.inEffect;
+            const byHand   = setting.timeZone === undefined;
+            const zones    = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
+            const machine  = setting.machineTimeZone;
+
+            const now      = effect.offset === undefined
+                                 ? 'the browser\'s own on these pages'
+                                 : `UTC${effect.offset}${effect.nextOffset !== undefined && effect.nextTransition !== undefined
+                                                             ? `, and UTC${effect.nextOffset} from ${formatTimestamp(effect.nextTransition)}`
+                                                             : ''}`;
+
+            return html`
+
+                <h2><i class="fa-solid fa-earth-europe"></i> Local time</h2>
+
+                <p class="hint">
+                    What the display of this ${config.nodeName} and these pages show times in. The clock stays UTC,
+                    and so do the logs.
+                    ${setting.timeZone === undefined && setting.offset === undefined && setting.nextOffset === undefined
+                          ? `Nothing is set: the machine's own time zone${machine !== undefined ? `, ${machine},` : ''} on the display, and ${now}.`
+                          : `In effect now: ${now}.`}
+                </p>
+
+                <form id="local-time-form" class="form-stack" @submit=${saveLocalTime}>
+
+                    <label>Time zone
+                        <input type="text" name="timeZone" list="local-time-zones" autocomplete="off" spellcheck="false"
+                               value="${setting.timeZone ?? ''}" placeholder="${machine ?? 'Europe/Berlin'}" ?disabled=${off} />
+                        <datalist id="local-time-zones">${zones.map(zone => html`<option value="${zone}"></option>`)}</datalist>
+                        <span class="hint">
+                            By its IANA name, such as Europe/Berlin: the offsets and when they change follow from it.
+                            Left empty, the offsets below - and without them the machine's own time zone.
+                        </span>
+                    </label>
+
+                    <label>Offset from UTC
+                        <input type="text" name="offset" value="${setting.offset ?? ''}" placeholder="+01:00"
+                               ?disabled=${off || !byHand} />
+                        <span class="hint">Without a time zone only, as OCPP writes it: from -12:00 to +14:00.</span>
+                    </label>
+
+                    <label>Offset after the next transition
+                        <input type="text" name="nextOffset" value="${setting.nextOffset ?? ''}" placeholder="+02:00"
+                               ?disabled=${off || !byHand} />
+                    </label>
+
+                    <label>Next transition
+                        <input type="text" name="nextTransition" value="${setting.nextTransition ?? ''}" placeholder="2027-03-28T01:00:00Z"
+                               ?disabled=${off || !byHand} />
+                        <span class="hint">
+                            In UTC. From then on the offset after it is the offset, and the transition is gone.
+                        </span>
+                    </label>
+
+                    <div class="form-actions">
+                        <button type="submit" class="btn primary" ?disabled=${off}>Save</button>
+                        <span id="local-time-note"  class="form-notice" role="status"></span>
+                        <span id="local-time-error" class="form-error"  role="alert"></span>
+                    </div>
+
+                </form>
+
+            `;
 
         }
 
@@ -1207,7 +1290,7 @@ export const ntsPage: Page = {
                         <span class="hint">
                             A new key exchange, at a random time between the two, checks the server's certificate again.
                             Left empty, ${refreshText({}, configuration.limits)}${shown?.nextExchange
-                                ? `; the next one is due ${new Date(shown.nextExchange).toLocaleString()}`
+                                ? `; the next one is due ${formatTimestamp(shown.nextExchange)}`
                                 : ''}.
                         </span>
                     </label>
@@ -1379,6 +1462,65 @@ export const ntsPage: Page = {
 
             close.disabled = false;
             close.focus();
+
+        }
+
+
+        /**
+         * Save the local time: the whole section, as the form shows all of
+         * it - a time zone drops the offsets, which follow from it.
+         */
+        function saveLocalTime(event: SubmitEvent): void {
+
+            event.preventDefault();
+
+            const form     = event.currentTarget as HTMLFormElement;
+            const setting: LocalTime = {};
+            const timeZone = field(form, 'timeZone');
+
+            if (timeZone !== '')
+                setting.timeZone = timeZone;
+
+            else
+                for (const name of [ 'offset', 'nextOffset', 'nextTransition' ] as const)
+                {
+                    const value = field(form, name);
+                    if (value !== '')
+                        setting[name] = value;
+                }
+
+            void (async () => {
+
+                const note   = must<HTMLElement>(content, '#local-time-note');
+                const error  = must<HTMLElement>(content, '#local-time-error');
+
+                note. textContent = '';
+                error.textContent = '';
+
+                try
+                {
+                    local = await whileSaving(must<HTMLElement>(content, '#nts-local-time'), note,
+                                              () => api.localTime.save(setting));
+                }
+                catch (problem)
+                {
+                    error.textContent = errorMessage(problem);
+                    return;
+                }
+
+                if (cancelled)
+                    return;
+
+                // Every time of these pages in it from now on, as "me" will say.
+                setLocalTime(local);
+
+                draw();
+
+                form.reset();
+
+                must<HTMLElement>(content, '#local-time-note').textContent = 'Saved, and in effect.';
+
+            })();
 
         }
 
@@ -1750,7 +1892,9 @@ export const ntsPage: Page = {
                 // beside them and not after: it only names fingerprints and
                 // offers them in the dialog, and a store this person may not
                 // read is no reason to show no page.
-                const [list, now, kept] = await Promise.all([api.ntsGroups.list(), api.clock(), storeOffers('nts')]);
+                const [list, now, kept, shownTime] = await Promise.all([api.ntsGroups.list(), api.clock(), storeOffers('nts'),
+                                                                        // A node too old to say has no card.
+                                                                        api.localTime.get().catch(() => null)]);
 
                 if (cancelled)
                     return;
@@ -1758,6 +1902,7 @@ export const ntsPage: Page = {
                 groups  = list;
                 clock   = now;
                 offers  = kept;
+                local   = shownTime ?? null;
 
                 // The tab the address names, or the first - the legal group
                 // where there is one, which the node lists first.
@@ -1790,7 +1935,8 @@ export const ntsPage: Page = {
 
         const release = unsaved.heldBy(() => typedSinceDrawn(content.querySelector('#policy-form'))    ||
                                              typedSinceDrawn(content.querySelector('#legal-form'))     ||
-                                             typedSinceDrawn(content.querySelector('#add-group-form')));
+                                             typedSinceDrawn(content.querySelector('#add-group-form'))   ||
+                                             typedSinceDrawn(content.querySelector('#local-time-form')));
 
         void load();
 

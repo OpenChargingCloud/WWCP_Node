@@ -11,9 +11,14 @@ import { open, refused, said, until, type Asked } from '../../test/node.ts';
 import { strict as assert }  from 'node:assert';
 import { describe, it }      from 'node:test';
 
-import type { Clock, NTSConfiguration, NTSGroups, NTSGroupSummary, NTSSyncResult, NTSUpdate } from '../api/client.ts';
+import type { Clock, LocalTime, LocalTimeSetting, NTSConfiguration, NTSGroups, NTSGroupSummary, NTSSyncResult, NTSUpdate } from '../api/client.ts';
+import { setLocalTime, timeZoneAt } from '../ui.ts';
 
 const { ntsPage } = await import('./nts.ts');
+
+/** The local time of the stand-in node, and what the page told it. */
+let localHeld: LocalTimeSetting = { inEffect: {}, machineTimeZone: 'Europe/Berlin' };
+const localTold: LocalTime[] = [];
 
 
 /** The legal group, which every test but the ones without it has first. */
@@ -99,6 +104,26 @@ function node({ method, path, body }: Asked): unknown {
 
     if (path === '/configuration/nts/groups' && method === 'GET')
         return theGroups();
+
+    if (path === '/configuration/localTime') {
+
+        if (method === 'PUT') {
+
+            const setting = body as LocalTime;
+
+            localTold.push(setting);
+
+            if (setting.timeZone === 'Mars/Olympus_Mons')
+                return refused(400, `'Mars/Olympus_Mons' is no time zone this machine knows.`);
+
+            localHeld = { ...setting, inEffect: setting.timeZone === 'Asia/Singapore' ? { timeZone: 'Asia/Singapore', offset: '+08:00' } : { ...setting },
+                          machineTimeZone: 'Europe/Berlin' };
+
+        }
+
+        return localHeld;
+
+    }
 
     if (path === '/configuration/nts/groups' && method === 'POST') {
 
@@ -731,6 +756,56 @@ describe('the NTS page', () => {
         const limited  = await opened({ nts: { ...aClock().nts, errorsInARow: 12, maxErrors: 10, limited: true } });
         assert.equal(errors(limited), '12 limited');
         assert.ok(limited.querySelector('#nts-errors .chip.bad') !== null, 'a limited group is not marked as one');
+
+    });
+
+});
+
+
+describe('the local time on the NTS page', () => {
+
+    it('says nothing is set, saves a time zone - the offsets by hand then not offered - and shows every time in it', async () => {
+
+        localHeld        = { inEffect: { timeZone: 'Europe/Berlin', offset: '+01:00' }, machineTimeZone: 'Europe/Berlin' };
+        localTold.length = 0;
+
+        const root  = await opened();
+        const card  = () => root.querySelector('#nts-local-time')!;
+        const text  = () => card().textContent!.replace(/\s+/g, ' ');
+
+        assert.match(text(), /Nothing is set: the machine's own time zone, Europe\/Berlin,/);
+        assert.equal(field(root, 'local-time-form', 'offset').disabled, false, 'the offsets by hand are not offered without a time zone');
+
+        field(root, 'local-time-form', 'timeZone').value = 'Asia/Singapore';
+        field(root, 'local-time-form', 'offset').value   = '+03:00';
+        submit(root, 'local-time-form');
+
+        await until(() => text().includes('Saved, and in effect.'), 'the local time was not saved');
+
+        assert.deepEqual(localTold, [ { timeZone: 'Asia/Singapore' } ], 'an offset was sent beside the time zone');
+        assert.match(text(), /In effect now: UTC\+08:00\./);
+        assert.equal(field(root, 'local-time-form', 'timeZone').value, 'Asia/Singapore');
+        assert.equal(field(root, 'local-time-form', 'offset').disabled, true, 'the offsets by hand are offered beside a time zone');
+        assert.equal(timeZoneAt(new Date()), 'Asia/Singapore', 'the times of the pages are not in the zone saved');
+
+        setLocalTime(null);
+
+    });
+
+    it('says why a time zone is refused, and changes nothing', async () => {
+
+        localHeld        = { inEffect: {}, machineTimeZone: 'Europe/Berlin' };
+        localTold.length = 0;
+
+        const root = await opened();
+
+        field(root, 'local-time-form', 'timeZone').value = 'Mars/Olympus_Mons';
+        submit(root, 'local-time-form');
+
+        await until(() => (root.querySelector('#local-time-error')?.textContent ?? '') !== '', 'the refusal was not said');
+
+        assert.match(root.querySelector('#local-time-error')!.textContent!, /no time zone this machine knows/);
+        assert.equal(timeZoneAt(new Date()), undefined, 'a refused zone was taken for the pages');
 
     });
 

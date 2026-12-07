@@ -53,13 +53,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="SSH">Whether and where the node's command line is served over SSH.</param>
     /// <param name="Web">Which reverse proxies in front of the node are believed when they name the client.</param>
     /// <param name="SignIns">How the node treats those who sign in wrong, at every door it has.</param>
+    /// <param name="LocalTime">The local time the node shows: on a display and on its web pages.</param>
     public sealed record WWCPConfiguration(DNSConfiguration?           DNS            = null,
                                            NTSSection?                 NTS            = null,
                                            CertificatesConfiguration?  Certificates   = null,
                                            RolesConfiguration?         Roles          = null,
                                            SSHConfiguration?           SSH            = null,
                                            WebConfiguration?           Web            = null,
-                                           SignInsConfiguration?       SignIns        = null)
+                                           SignInsConfiguration?       SignIns        = null,
+                                           LocalTimeConfiguration?     LocalTime      = null)
     {
 
         #region Properties
@@ -75,7 +77,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                Roles        is null &&
                SSH          is null &&
                Web          is null &&
-               SignIns      is null;
+               SignIns      is null &&
+               LocalTime    is null;
 
         #endregion
 
@@ -245,6 +248,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
             #endregion
 
+            #region LocalTime
+
+            LocalTimeConfiguration? localTime = null;
+
+            if (JSON[LocalTimeConfiguration.SectionName] is JToken localTimeToken && localTimeToken.Type != JTokenType.Null)
+            {
+
+                if (localTimeToken is not JObject localTimeJSON)
+                {
+                    Error = $"'{LocalTimeConfiguration.SectionName}' must be a JSON object.";
+                    return false;
+                }
+
+                if (!LocalTimeConfiguration.TryParse(localTimeJSON, out localTime, out Error))
+                    return false;
+
+            }
+
+            #endregion
+
             Configuration = new WWCPConfiguration(
                                 dns,
                                 nts,
@@ -252,7 +275,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                 roles,
                                 ssh,
                                 web,
-                                signIns
+                                signIns,
+                                localTime
                             );
 
             return true;
@@ -292,6 +316,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (SignIns is not null)
                 json.Add(SignInsConfiguration.     SectionName,  SignIns.     ToJSON());
 
+            if (LocalTime is not null)
+                json.Add(LocalTimeConfiguration.   SectionName,  LocalTime.   ToJSON());
+
             return json;
 
         }
@@ -312,7 +339,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                              Roles?.ToString(),
                              SSH?.ToString(),
                              Web?.ToString(),
-                             SignIns?.ToString()
+                             SignIns?.ToString(),
+                             LocalTime?.ToString()
                          }.Where(section => section is not null));
 
         #endregion
