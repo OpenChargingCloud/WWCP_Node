@@ -761,6 +761,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                                                                                Select (CertificateKind.AsText)))
                           );
 
+            // The local time the pages show their times in, where one is set;
+            // without it, the browser's own.
+            if (Node.LocalTimeNow.ToJSON() is JObject localTime)
+                me.Add(new JProperty("localTime", localTime));
+
             foreach (var property in ProductMe(User))
                 me.Add(property);
 

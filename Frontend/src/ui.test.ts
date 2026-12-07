@@ -11,9 +11,10 @@
  */
 
 import { strict as assert }  from 'node:assert';
-import { describe, it }      from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 
-import { beingSaved, formatTimestamp, humanizeKey, isChecked, numberField, numberFrom, safeNext, whileSaving } from './ui.ts';
+import { beingSaved, formatTime, formatTimestamp, humanizeKey, inputValueOf, isChecked, momentOfInput, numberField, numberFrom, safeNext,
+         setLocalTime, timeZoneAt, whileSaving } from './ui.ts';
 
 
 /** Something on a page that can be switched off; all whileSaving cares about. */
@@ -329,6 +330,68 @@ describe('the whole moment', () => {
 
     it('is what it was given, where that is no moment', () => {
         assert.equal(formatTimestamp('not a moment'), 'not a moment');
+    });
+
+});
+
+
+describe('the local time the node shows', () => {
+
+    afterEach(() => setLocalTime(null));
+
+    it('is the browser\'s own while the node names none', () => {
+
+        setLocalTime(undefined);
+
+        assert.equal(timeZoneAt(new Date('2027-01-15T12:00:00Z')), undefined);
+
+    });
+
+    it('is the time zone the node names, for every time of the pages', () => {
+
+        setLocalTime({ timeZone: 'Asia/Singapore' });
+
+        assert.equal(timeZoneAt(new Date('2027-01-15T12:00:00Z')), 'Asia/Singapore');
+        assert.ok(formatTime('2026-09-29T15:52:17.123Z').startsWith('23:52:17'), formatTime('2026-09-29T15:52:17.123Z'));
+        assert.match(formatTimestamp('2026-09-29T15:52:17.123Z'), /11:52:17.123|23:52:17.123/);
+
+    });
+
+    it('is the offset set by hand, and the next one from its transition on', () => {
+
+        setLocalTime({ offset: '+01:00', nextOffset: '+02:00', nextTransition: '2027-03-28T01:00:00Z' });
+
+        assert.equal(timeZoneAt(new Date('2027-03-28T00:59:59Z')), '+01:00');
+        assert.equal(timeZoneAt(new Date('2027-03-28T01:00:00Z')), '+02:00');
+        assert.ok(formatTime('2027-03-28T00:30:00Z').startsWith('01:30:00'), formatTime('2027-03-28T00:30:00Z'));
+        assert.ok(formatTime('2027-03-28T01:30:00Z').startsWith('03:30:00'), formatTime('2027-03-28T01:30:00Z'));
+
+    });
+
+    it('is what an input of a moment shows, and what it means typed in', () => {
+
+        setLocalTime({ timeZone: 'Europe/Berlin' });
+
+        assert.equal(inputValueOf('2027-01-15T12:00:00Z'), '2027-01-15T13:00');
+        assert.equal(inputValueOf('2027-03-28T01:30:00Z'), '2027-03-28T03:30', 'summer time');
+        assert.equal(momentOfInput('2027-01-15T13:00')?.toISOString(), '2027-01-15T12:00:00.000Z');
+        assert.equal(momentOfInput('2027-03-28T03:30')?.toISOString(), '2027-03-28T01:30:00.000Z', 'summer time');
+        assert.equal(momentOfInput('next sunday'), null);
+
+        setLocalTime({ offset: '+05:30' });
+
+        assert.equal(inputValueOf('2027-01-15T12:00:00Z'), '2027-01-15T17:30');
+        assert.equal(momentOfInput('2027-01-15T17:30')?.toISOString(), '2027-01-15T12:00:00.000Z');
+
+    });
+
+    it('is the browser\'s own for a zone the browser does not know, rather than no time at all', () => {
+
+        setLocalTime({ timeZone: 'Mars/Olympus_Mons' });
+
+        assert.match(formatTime('2026-09-29T15:52:17.123Z'), /:52:17/);
+        assert.equal(inputValueOf('2027-01-15T12:00:00Z').length, 16);
+
     });
 
 });

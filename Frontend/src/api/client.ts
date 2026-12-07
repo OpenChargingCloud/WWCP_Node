@@ -75,6 +75,12 @@ export type Permission<R extends string = NodeResource> = `${R}:${Operation}`;
 /** Who is signed in to the web interface, as every node says it. A kind of node may say more. */
 export interface NodeMe<R extends string = NodeResource> {
     username:       string;
+    /**
+     * The local time the pages show their times in, where the node has one
+     * set: its time zone, or the offsets set by hand. Nothing for the
+     * browser's own.
+     */
+    localTime?:     LocalTime;
     roles:          string[];
     permissions:    Permission<R>[];
     /**
@@ -1374,8 +1380,32 @@ export interface NTSConfiguration {
  * recent and on the difference being small, and `why` names whichever of
  * those is missing.
  */
+/**
+ * The local time the node shows its times in: its time zone by its IANA name,
+ * or the offsets set by hand - the next one from its transition on.
+ */
+export interface LocalTime {
+    timeZone?:        string;
+    offset?:          string;
+    nextOffset?:      string;
+    nextTransition?:  string;
+}
+
+/**
+ * The section "localTime", for its card: what is set - nothing for the
+ * machine's own time zone - and what is in effect now.
+ */
+export interface LocalTimeSetting extends LocalTime {
+    /** The time zone, or the offsets, in effect now - worked out from the zone. */
+    inEffect:          LocalTime;
+    /** The IANA name of the machine's own time zone, which is in effect where nothing is set. */
+    machineTimeZone?:  string;
+}
+
 export interface Clock {
     now:        string;
+    /** The local time to show it in; nothing for the screen's own. */
+    localTime?: LocalTime | null;
     /** Always "system": said out loud, because the check below did not set it. */
     source:     string;
     nts: {
@@ -2023,6 +2053,13 @@ export function nodeAPI<T extends NodeTypes = NodeTypes>() {
             query: (name: string, recordTypes: string[], seconds: number, server?: number) =>
                        request<DNSQueryResult>('POST', '/configuration/dns/query', { name, recordTypes, server },
                                                afterAsking([ seconds ]))
+        },
+
+        /** The local time the node shows: on a display and on these pages. */
+        localTime: {
+            get:   ()                    => request<LocalTimeSetting>('GET', '/configuration/localTime'),
+            /** The whole section: {} for the machine's own time zone. */
+            save:  (setting: LocalTime)  => request<LocalTimeSetting>('PUT', '/configuration/localTime', setting)
         },
 
         nts: {

@@ -290,6 +290,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                        // clock, and the check below did not set it.
                        new JProperty("source",          "system"),
 
+                       // The local time to show it in - the time zone, or the
+                       // offsets set by hand - and nothing where nothing is set:
+                       // the screen's own time zone then.
+                       new JProperty("localTime",       LocalTimeNow.ToJSON()),
+
                        // Against whom: the group the check asks, as the log line
                        // at the start names it, and how many of it have to
                        // answer - nobody while NTS is switched off. This used to

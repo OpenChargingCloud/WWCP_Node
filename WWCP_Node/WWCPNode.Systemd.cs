@@ -141,8 +141,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <para>
         /// The log file is opened anew, for logrotate. The certificate store is
         /// read again, and every listener shows the certificate it is to show
-        /// now. The connections are read again, of whatever store the node has -
-        /// made again where they changed, by whoever follows the store - and the
+        /// now; so are the PEM files the web interface shows a certificate of,
+        /// where it shows one of files. The connections are read again, of
+        /// whatever store the node has - made again where they changed, by whoever follows the store - and the
         /// chains each message server accepts. Then whatever the kind of node
         /// reads again, <see cref="OnReload"/>.
         /// </para>
@@ -178,6 +179,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 Certificates.Reload();
                 ListenerCertificates.Check();
             });
+
+            // The PEM files of --https-cert and --https-key, or of the "web"
+            // section: at once, not only within the ten seconds they are looked
+            // at again by themselves - certbot's deploy hook reloads, and checks.
+            Step("the certificate of the web interface", () => WebCertificate?.Reload());
 
             // Of a store the kind of node made itself as well, as a charging
             // station does, and not only of one it has from UseConnections.
