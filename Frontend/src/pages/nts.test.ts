@@ -29,6 +29,9 @@ let groupsHeld: NTSConfiguration[] = [];
 
 /** What the page told a group, by PUT; made by POST; and taken away by DELETE. */
 const told:     NTSUpdate[] = [];
+
+/** What the stand-in node says a save of the servers loses by name, or null for nothing. */
+let lostOnSave: string | null = null;
 const made:     unknown[]   = [];
 const removed:  string[]    = [];
 
@@ -178,7 +181,7 @@ function node({ method, path, body }: Asked): unknown {
         if (update.enabled !== undefined)
             group.enabled = update.enabled;
 
-        return group;
+        return lostOnSave === null ? group : { ...group, timeServersLost: lostOnSave };
 
     }
 
@@ -380,6 +383,33 @@ describe('the NTS page', () => {
         assert.equal(servers[1]!.noCertTimeCheckAfterReboot,  true, 'the other server\'s was not sent back, and the save would ask its validity by the clock');
 
         document.querySelector('dialog')?.remove();
+
+    });
+
+    it('says above the cards which servers a save loses by name', async () => {
+
+        lostOnSave = "After this change 'time-x.example.test' of the legal time would not resolve; 2 of its servers still would, and its quorum is 2.";
+
+        try
+        {
+
+            const root = await opened();
+
+            root.querySelector<HTMLButtonElement>('[data-edit="0"]')!.click();
+            await until(() => document.querySelector('dialog #server-form') !== null, 'the server\'s dialog did not open');
+
+            document.querySelector('dialog')!.querySelector<HTMLFormElement>('#server-form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+            await until(() => root.querySelector('#nts-servers-lost') !== null, 'what the save lost by name was not said');
+
+            assert.match(root.querySelector('#nts-servers-lost')!.textContent!, /'time-x\.example\.test' of the legal time would not resolve/);
+
+        }
+        finally
+        {
+            lostOnSave = null;
+            document.querySelector('dialog')?.remove();
+        }
 
     });
 

@@ -90,6 +90,9 @@ export const ntsPage: Page = {
         /** The local time the node shows, or null where this node does not say. */
         let local:   LocalTimeSetting | null = null;
 
+        /** What the last save of the legal group's servers lost by name, while its quorum was kept. */
+        let lostByName: string | null = null;
+
         /** The tab shown: a group's name, or NewGroupTab. */
         let shown   = '';
 
@@ -156,8 +159,9 @@ export const ntsPage: Page = {
             if (tab === shown || !unsaved.mayBeLost())
                 return;
 
-            shown    = tab;
-            current  = null;
+            shown       = tab;
+            current     = null;
+            lostByName  = null;
             rememberTab(tabs(), tab);
 
             draw();
@@ -183,6 +187,10 @@ export const ntsPage: Page = {
                         ${mayButNot('look at the time servers', 'change them')}
                     </div>
                 `}
+
+                ${lostByName === null
+                      ? nothing
+                      : html`<div class="notice" id="nts-servers-lost" role="status">${lostByName}</div>`}
 
                 ${local === null
                       ? nothing
@@ -1105,6 +1113,10 @@ export const ntsPage: Page = {
                     error().textContent = errorMessage(problem);
                     return;
                 }
+
+                // Taken, and said above the cards where it costs the legal
+                // time servers it can no longer find by name.
+                lostByName = current.timeServersLost ?? null;
 
                 dismiss();
 

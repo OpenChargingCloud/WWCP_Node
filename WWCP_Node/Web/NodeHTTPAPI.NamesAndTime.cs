@@ -243,16 +243,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
         /// PUT /api/v1/configuration/nts: change what may be changed about the
         /// legal group.
         /// </summary>
-        private Task<HTTPResponse> PutNTSConfiguration(HTTPRequest Request)
+        private async Task<HTTPResponse> PutNTSConfiguration(HTTPRequest Request)
         {
 
             if (!TryAuthorize(Request, Permission.Edit(NodeResources.NTS), true, out var user, out var refused))
-                return Task.FromResult(refused);
+                return refused;
 
             if (!TryGetNTSGroup(Request, NTSGroup.LegalId, out var legal, out var notFound))
-                return Task.FromResult(notFound);
+                return notFound;
 
-            return Task.FromResult(ChangeNTSGroup(Request, user, legal));
+            return await ChangeNTSGroup(Request, user, legal);
 
         }
 

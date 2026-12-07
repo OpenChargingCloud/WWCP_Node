@@ -159,16 +159,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
         /// PUT /api/v1/configuration/nts/groups/{id}: change what may be
         /// changed about a group, switching it on and off among it.
         /// </summary>
-        private Task<HTTPResponse> PutNTSGroup(HTTPRequest Request)
+        private async Task<HTTPResponse> PutNTSGroup(HTTPRequest Request)
         {
 
             if (!TryAuthorize(Request, Permission.Edit(NodeResources.NTS), true, out var user, out var refused))
-                return Task.FromResult(refused);
+                return refused;
 
             if (!TryGetNTSGroup(Request, GroupIdOf(Request), out var group, out var notFound))
-                return Task.FromResult(notFound);
+                return notFound;
 
-            return Task.FromResult(ChangeNTSGroup(Request, user, group));
+            return await ChangeNTSGroup(Request, user, group);
 
         }
 
@@ -254,13 +254,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
         /// What changing a group is, by whichever route: the body put into
         /// effect, and the group as it then stands.
         /// </summary>
-        private HTTPResponse ChangeNTSGroup(HTTPRequest  Request,
-                                            IUser        User,
-                                            NTSGroup     Group)
+        /// <remarks>
+        /// A change of the legal group is first asked by the names of its
+        /// servers - see <see cref="WWCPNode.LegalTimeServersAfterAsync"/>: 409
+        /// where its quorum would be lost, and the servers lost in
+        /// "timeServersLost" of the answer where it would not.
+        /// </remarks>
+        private async Task<HTTPResponse> ChangeNTSGroup(HTTPRequest  Request,
+                                                        IUser        User,
+                                                        NTSGroup     Group)
         {
 
             if (!TryParseJSONObject(Request, out var json, out var errorResponse))
                 return errorResponse;
+
+            var loss = Group.IsLegal
+                           ? await Node.LegalTimeServersAfterAsync(json, Request.CancellationToken)
+                           : TimeServerNameLoss.None;
+
+            if (loss.Refusal is String refusal)
+                return ErrorJSON(Request, HTTPStatusCode.Conflict, refusal);
 
             if (!Node.TryUpdateNTSConfiguration(Group, json, out var error, out var notSaved, ChangeOrigin.Web(User.Id.ToString())))
                 return NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved);
@@ -270,7 +283,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                            : $"'{User.Id}' changed the NTS group '{Group.Id}' of this {Node.Kind.Name}.",
                        "nts", "web");
 
-            return JSONResponse(Request, HTTPStatusCode.OK, Node.NTSConfigurationJSON(Group));
+            var answer = Node.NTSConfigurationJSON(Group);
+
+            if (loss.Note is String note)
+            {
+                Log.Warning($"'{User.Id}' changed the time source of this {Node.Kind.Name}, and the legal time loses servers by name: {note}", "nts", "web");
+                answer["timeServersLost"] = note;
+            }
+
+            return JSONResponse(Request, HTTPStatusCode.OK, answer);
 
         }
 

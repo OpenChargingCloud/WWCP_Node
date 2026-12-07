@@ -1295,6 +1295,11 @@ export interface NTSGroups {
 export interface NTSConfiguration {
     /** Which group, as the list of groups names it. */
     id:           string;
+    /**
+     * In the answer to a save of the legal group alone: which of its servers
+     * would not resolve after it, where its quorum is kept all the same.
+     */
+    timeServersLost?: string;
     displayName:  NTSDisplayName | null;
     /** Whether legal time rests on it. */
     legal:        boolean;
