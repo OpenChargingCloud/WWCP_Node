@@ -24,6 +24,7 @@ using Newtonsoft.Json.Linq;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 
+using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
@@ -68,7 +69,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
     public partial class WWCPNode
     {
 
-        #region ResolveWithAsync(Section, Names, Within, CancellationToken = default, WithoutRoots = null)
+        #region ResolveWithAsync(Section, Names, Within, CancellationToken = default, WithoutRoots = null, AnsweringOver = null)
 
         /// <summary>
         /// Resolve the given names as this node would with the given "dns"
@@ -98,7 +99,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// resolved before there is a connection to ask it over (white paper
         /// "DNS-over-SSH", section 7.2). So a name that only such a server
         /// would resolve does not resolve here, although it does while the
-        /// connection lasts.
+        /// connection lasts. The same for a server over an OCPP connection of
+        /// this node and the name that connection is dialled by.
+        /// </para>
+        /// <para>
+        /// A dry run made while this node answers a request - a SetVariables
+        /// of its CSMS - does not ask over the connection that request came
+        /// over: the node reads nothing more from it until it has answered, so
+        /// a server over OCPP there would only be waited for until the time is
+        /// up. It is not asked at all, and what only it would resolve does not
+        /// resolve here (white paper "DNS over OCPP", section 7.2).
         /// </para>
         /// </remarks>
         /// <param name="Section">A change of the "dns" section, in the shape of the configuration file.</param>
@@ -106,11 +116,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="Within">How long all of them may take together.</param>
         /// <param name="CancellationToken">A cancellation token.</param>
         /// <param name="WithoutRoots">The fingerprints of roots of this node's store to resolve without, as if they were deleted: whether the names would still resolve after a deletion of them.</param>
+        /// <param name="AnsweringOver">The node a request this node is answering came from directly - the last hop of its network path -, whose connections are not asked over; null for none.</param>
         public async Task<DNSPreflight> ResolveWithAsync(JObject                       Section,
                                                          IEnumerable<String>           Names,
                                                          TimeSpan                      Within,
                                                          CancellationToken             CancellationToken   = default,
-                                                         IReadOnlyCollection<String>?  WithoutRoots        = null)
+                                                         IReadOnlyCollection<String>?  WithoutRoots        = null,
+                                                         NetworkingNode_Id?            AnsweringOver       = null)
         {
 
             var names = Names.Select   (name => name.Trim().TrimEnd('.')).
@@ -161,7 +173,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // The servers on the connection of an SSH peer, by the host that
             // connection is connected to by: none of them is asked for that name.
             // The same for a server over a connection of this node: it cannot
-            // be asked for the name its own connection is dialled by.
+            // be asked for the name its own connection is dialled by - nor for
+            // any name over the connection of a request this node is answering,
+            // which it reads nothing more from until it has answered.
             Boolean CarriedBy(DNSServerConfig Server, String Name)
 
                 => (overSSH.GetValueOrDefault(Server) is { IsShared: true } &&
@@ -169,7 +183,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                    (overOCPP.GetValueOrDefault(Server) is DNSOverOCPP ocpp &&
                     ConnectionOfNameServer(ocpp) is ConnectionEntry connection &&
-                    String.Equals(connection.URL.Host.ToString().Trim('[', ']'), Name, StringComparison.OrdinalIgnoreCase));
+                    (String.Equals(connection.URL.Host.ToString().Trim('[', ']'), Name, StringComparison.OrdinalIgnoreCase) ||
+                     (AnsweringOver is NetworkingNode_Id answeringOver && NextHopOf(connection) == answeringOver)));
 
             DNSClient ClientAsking(IEnumerable<DNSServerConfig> Asked)
 
