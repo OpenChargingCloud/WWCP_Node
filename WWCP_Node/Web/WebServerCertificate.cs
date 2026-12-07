@@ -209,6 +209,30 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
         #endregion
 
+        #region Reload()
+
+        /// <summary>
+        /// Look at the files now, whenever they were looked at last - what a
+        /// reload asks for, so that a renewal is shown from the next handshake
+        /// on and not only once the files are looked at again by themselves.
+        /// Where they do not read, the certificate before stays, as it does then,
+        /// and the log says why. Nothing to do for the store, which the node
+        /// reads again itself.
+        /// </summary>
+        public void Reload()
+        {
+
+            if (files is null)
+                return;
+
+            files.Reload();
+
+            SayWhatChanged(files.Current);
+
+        }
+
+        #endregion
+
         #region ToJSON()
 
         /// <summary>

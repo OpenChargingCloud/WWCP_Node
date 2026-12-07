@@ -368,6 +368,74 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region AReloadReadsThePEMFilesAtOnce_AndKeepsTheOldOneWhereTheNewOnesDoNotRead()
+
+        /// <summary>
+        /// 'systemctl reload' after certbot renewed fullchain.pem and privkey.pem
+        /// - the deploy hook's way - shows the renewed certificate from the next
+        /// handshake on, not only once the files are looked at again by
+        /// themselves; and a reload of a renewal gone half-way keeps the one
+        /// before, and says why.
+        /// </summary>
+        [Test]
+        public async Task AReloadReadsThePEMFilesAtOnce_AndKeepsTheOldOneWhereTheNewOnesDoNotRead()
+        {
+
+            using var first    = SelfSigned("node web interface before the reload");
+            using var renewed  = SelfSigned("node web interface after the reload");
+
+            var fullchain      = Path.Combine(directory, "fullchain.pem");
+            var privkey        = Path.Combine(directory, "privkey.pem");
+
+            WritePEM(first, fullchain, privkey);
+
+            var node           = await Started(_ => new JObject(
+                                                        new JProperty("tls", new JObject(
+                                                            new JProperty("certificate", new JObject(
+                                                                new JProperty("fullchain",   fullchain),
+                                                                new JProperty("privateKey",  privkey)
+                                                            ))
+                                                        ))
+                                                    ).ToString());
+
+            var url            = $"https://127.0.0.1:{node.HTTPPort}/";
+
+            var (response, shown) = await Get(url);
+            response.Dispose();
+
+            Assert.That(shown, Is.EqualTo(CertificateEntry.ThumbprintOf(first)));
+
+            // Half of a renewal, and a reload: the one before stays, and why is said.
+            File.WriteAllText(fullchain, renewed.ExportCertificatePem());
+
+            await node.Reload();
+
+            (response, shown) = await Get(url);
+            response.Dispose();
+
+            Assert.That(shown, Is.EqualTo(CertificateEntry.ThumbprintOf(first)), "the certificate before is shown while the new files do not read");
+
+            lock (said)
+                Assert.That(said.Where(line => line.StartsWith("The certificate of the web interface was not taken from", StringComparison.Ordinal)),
+                            Has.Some.EndsWith("The one before is shown still."));
+
+            // The renewal completed, and a reload: shown at the very next handshake.
+            WritePEM(renewed, fullchain, privkey);
+
+            await node.Reload();
+
+            lock (said)
+                Assert.That(said, Has.Some.Contains("The web interface shows CN=node web interface after the reload"), "said by the reload, not only at the next handshake");
+
+            (response, shown) = await Get(url);
+            response.Dispose();
+
+            Assert.That(shown, Is.EqualTo(CertificateEntry.ThumbprintOf(renewed)), "the renewed certificate is shown right after the reload");
+
+        }
+
+        #endregion
+
         #region TheSessionCookieOfASignInOverHTTPSIsSecure()
 
         /// <summary>

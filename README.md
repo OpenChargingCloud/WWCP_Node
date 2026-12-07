@@ -1305,14 +1305,15 @@ file. They are read again when their content changes, looked at no more often
 than every ten seconds (Hermod's `ServerCertificateFile`, by their SHA-256
 and not their time stamps: certbot replaces symbolic links, and a deploy hook
 copies with the original times), so a renewal is shown from the next
-handshake on without a restart. Where the new files do not read - half of a
-renewal, the certificate copied and the key not yet - the certificate before
-is shown still, and the log says why, once per change. Files that are not
-there yet do not stop the start: a node waiting for its first certificate has
-to run for certbot to reach it. Both are asked at every handshake, and with
-nothing to show a connection is refused rather than served without TLS, which
-is what Hermod would do with no certificate; the log says that once, when it
-begins, and again when there is something to show.
+handshake on without a restart - and at once after a reload, which looks at
+them whenever they were looked at last (see Reloading). Where the new files
+do not read - half of a renewal, the certificate copied and the key not yet -
+the certificate before is shown still, and the log says why, once per
+change. Files that are not there yet do not stop the start: a node waiting for
+its first certificate has to run for certbot to reach it. Both are asked at
+every handshake, and with nothing to show a connection is refused rather than
+served without TLS, which is what Hermod would do with no certificate; the log
+says that once, when it begins, and again when there is something to show.
 
 `redirectPort` is a second port, of plain HTTP, that answers every request -
 whatever its method and path - with a 308 to the same path and query over
@@ -1857,6 +1858,11 @@ may change while it runs, and tells it `READY=1` once it has
 - **the certificate store**, read again as `certificates reload` reads it, and
   every listener then shows the certificate it is to show now - a renewed TLS
   identity is served without a restart;
+- **the PEM files of the web interface** (`--https-cert`/`--https-key`, or
+  `tls.certificate` of the "web" section), looked at at once rather than
+  within the ten seconds they are looked at again by themselves - certbot's
+  deploy hook reloads and may check right after; where the new files do not
+  read, the certificate before is shown still, and the journal says why;
 - **the connections**, read again, and those that changed made again;
 - **the chains each message server accepts** for TLS client certificates.
 
