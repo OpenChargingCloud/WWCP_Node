@@ -265,6 +265,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                                new JProperty("trustedChains",           Server.ClientTrust.EnabledCount),
                                new JProperty("hasCertificate",          Server.HasCertificate),
                                new JProperty("keyPin",                  Server.KeyPin?.    ToHex()),
+                               new JProperty("keyPins",                 new JArray(Server.KeyPins.Select(keyPin => keyPin.ToHex()))),
                                new JProperty("nextKeyPin",              Server.NextKeyPin?.ToHex()),
                                new JProperty("ssh",                     Server.OverSSHServed),
                                new JProperty("sshPort",                 Server.SSHPort?.ToUInt16()),

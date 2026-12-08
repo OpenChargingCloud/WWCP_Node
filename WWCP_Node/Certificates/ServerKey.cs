@@ -32,15 +32,24 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// A server key of one listener of this node: a key made here that the
     /// clients of that listener may pin, presented in a self-signed carrier
     /// certificate made from it until - and after - a certificate authority
-    /// issues one for it.
+    /// issues one for it, between its start and its end.
     /// </summary>
     /// <remarks>
     /// <para>
     /// What a certificate cannot say about itself, and the index therefore
-    /// has to: which listener the key is for, whether it is the one shown
-    /// now or the one announced for later, and since when. Everything else -
-    /// the key, its carrier, whatever was issued for it - is a TLS server
-    /// identity of the store like any other, and found by its key pin.
+    /// has to: which listener the key is for, and from when until when it may
+    /// be presented. Everything else - the key, its carrier, whatever was
+    /// issued for it - is a TLS server identity of the store like any other,
+    /// and found by its key pin.
+    /// </para>
+    /// <para>
+    /// <b>A listener holds one or more keys, each with an optional start and
+    /// end</b> (Achim, 2026-12-07; Key Pins Specification, section 9, rule 1):
+    /// two, three or more where its operator wants them. A key is valid from
+    /// its start - from when it was made, where it has none - until its end,
+    /// none where it has none, and a handshake presents the newest key that is
+    /// already valid: the one with the latest start. Nothing switches, ends or
+    /// takes out a key because another one was made or is presented.
     /// </para>
     /// <para>
     /// Keyed by the key pin and not by a certificate, because the key is what
@@ -53,16 +62,28 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// <param name="Algorithm">What kind of key it is, as <see cref="org.GraphDefined.Vanaheimr.Hermod.PKI.KeyAlgorithm"/> names it, e.g. "ecdsa-p256".</param>
     /// <param name="CreatedAt">When it was made, by the clock of the store.</param>
     /// <param name="CarrierId">The handle of its carrier certificate in the store.</param>
-    /// <param name="IsNext">Whether it is the announced next key: made ahead of a rollover, its key pin handed to the clients, and shown only once somebody switches to it.</param>
-    /// <param name="CurrentSince">Since when it is the current key - made as the first, or switched to - or null for one that never was.</param>
+    /// <param name="ValidFrom">From when it may be presented; null for from when it was made.</param>
+    /// <param name="ValidUntil">Until when it may be presented; null for no end.</param>
     public sealed record ServerKey(KeyPin            KeyPin,
                                    CertificateUsage  Listener,
                                    String            Algorithm,
                                    DateTimeOffset    CreatedAt,
                                    String            CarrierId,
-                                   Boolean           IsNext,
-                                   DateTimeOffset?   CurrentSince)
+                                   DateTimeOffset?   ValidFrom    = null,
+                                   DateTimeOffset?   ValidUntil   = null)
     {
+
+        #region Data
+
+        /// <summary>
+        /// The start of a key that nobody gave a start yet and that is not to be
+        /// presented before somebody does: 9999-12-31T23:59:59Z. What an old
+        /// index's announced next key, and the "next key" of the transition
+        /// calls, are made with.
+        /// </summary>
+        public static readonly DateTimeOffset NoStartYet = new (9999, 12, 31, 23, 59, 59, TimeSpan.Zero);
+
+        #endregion
 
         #region Properties
 
@@ -74,6 +95,76 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         public String Id
             => KeyPin.ToHex()[..CertificateEntry.IdLength];
 
+        /// <summary>
+        /// From when it may be presented: its start, or when it was made.
+        /// </summary>
+        public DateTimeOffset Start
+            => ValidFrom ?? CreatedAt;
+
+        /// <summary>
+        /// Whether it waits for a start somebody has yet to give it.
+        /// </summary>
+        public Boolean HasNoStartYet
+            => ValidFrom >= NoStartYet;
+
+        #endregion
+
+
+        #region IsValidAt(Moment) / HasEndedAt(Moment) / HasNotBegunAt(Moment)
+
+        /// <summary>
+        /// Whether it may be presented at the given moment: from its start, and
+        /// before its end.
+        /// </summary>
+        public Boolean IsValidAt(DateTimeOffset Moment)
+
+            => Start <= Moment &&
+               (ValidUntil is null || Moment < ValidUntil.Value);
+
+        /// <summary>
+        /// Whether its end has passed at the given moment.
+        /// </summary>
+        public Boolean HasEndedAt(DateTimeOffset Moment)
+
+            => ValidUntil is DateTimeOffset end && end <= Moment;
+
+        /// <summary>
+        /// Whether its start still lies ahead at the given moment.
+        /// </summary>
+        public Boolean HasNotBegunAt(DateTimeOffset Moment)
+
+            => Moment < Start;
+
+        #endregion
+
+        #region (static) TryCheckWindow(ValidFrom, ValidUntil, CreatedAt, out Error)
+
+        /// <summary>
+        /// Whether a start and an end make a window a key can have - an end
+        /// after the start - or why not.
+        /// </summary>
+        /// <param name="ValidFrom">The start, or null for from when the key was made.</param>
+        /// <param name="ValidUntil">The end, or null for none.</param>
+        /// <param name="CreatedAt">When the key was made.</param>
+        /// <param name="Error">Why not.</param>
+        public static Boolean TryCheckWindow(DateTimeOffset?                   ValidFrom,
+                                             DateTimeOffset?                   ValidUntil,
+                                             DateTimeOffset                    CreatedAt,
+                                             [NotNullWhen(false)] out String?  Error)
+        {
+
+            Error = null;
+
+            if (ValidUntil is DateTimeOffset end && end <= (ValidFrom ?? CreatedAt))
+            {
+                Error = $"The end {end:o} is not after the start {(ValidFrom ?? CreatedAt):o}{(ValidFrom is null ? " (when the key was made)" : "")}.";
+                return false;
+            }
+
+            return true;
+
+        }
+
         #endregion
 
 
@@ -83,6 +174,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// One server key as the index holds it - under its key pin - or the
         /// one sentence that says what is wrong with it.
         /// </summary>
+        /// <remarks>
+        /// An index written before keys had a start and an end says "next" and
+        /// "currentSince" instead; the store reads those - see
+        /// <see cref="IsOfAnOldIndex"/>.
+        /// </remarks>
         /// <param name="KeyPinText">The key pin it is held under, in hexadecimal.</param>
         /// <param name="JSON">What the index says of it.</param>
         /// <param name="Key">The server key.</param>
@@ -122,8 +218,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                       JSON.Value<String>("algorithm") ?? "",
                       Moment(JSON, "createdAt") ?? DateTimeOffset.MinValue,
                       carrier,
-                      JSON.Value<Boolean?>("next") ?? false,
-                      Moment(JSON, "currentSince")
+                      Moment(JSON, "validFrom"),
+                      Moment(JSON, "validUntil")
                   );
 
             return true;
@@ -132,7 +228,33 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         #endregion
 
-        #region (private static) Moment(JSON, Name)
+        #region (static) IsOfAnOldIndex(JSON, out WasNext, out CurrentSince)
+
+        /// <summary>
+        /// Whether what the index says of a key was written before keys had a
+        /// start and an end - with "next" and "currentSince" in their place -
+        /// and what it said.
+        /// </summary>
+        /// <param name="JSON">What the index says of it.</param>
+        /// <param name="WasNext">Whether it was the announced next key.</param>
+        /// <param name="CurrentSince">Since when it was the current key, or null for one that was not.</param>
+        internal static Boolean IsOfAnOldIndex(JObject              JSON,
+                                               out Boolean          WasNext,
+                                               out DateTimeOffset?  CurrentSince)
+        {
+
+            WasNext       = JSON.Value<Boolean?>("next") ?? false;
+            CurrentSince  = Moment(JSON, "currentSince");
+
+            return !JSON.ContainsKey("validFrom") &&
+                   !JSON.ContainsKey("validUntil") &&
+                   (JSON.ContainsKey("next") || JSON.ContainsKey("currentSince"));
+
+        }
+
+        #endregion
+
+        #region (internal static) Moment(JSON, Name)
 
         /// <summary>
         /// One moment out of the index, as written by <see cref="ToJSON"/>: a
@@ -140,21 +262,31 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// already - see <see cref="CertificateEntry"/> for why that is taken as
         /// it comes rather than cast.
         /// </summary>
-        private static DateTimeOffset? Moment(JObject  JSON,
-                                              String   Name)
+        internal static DateTimeOffset? Moment(JObject  JSON,
+                                               String   Name)
         {
 
             if (!JSON.TryGetValue(Name, out var token) || token.Type == JTokenType.Null)
                 return null;
 
-            if (token.Type == JTokenType.Date)
-                return token.ToObject<Object>() switch {
+            return Moment(token);
+
+        }
+
+        /// <summary>
+        /// One moment as JSON says it - see <see cref="Moment(JObject, String)"/>.
+        /// </summary>
+        internal static DateTimeOffset? Moment(JToken Token)
+        {
+
+            if (Token.Type == JTokenType.Date)
+                return Token.ToObject<Object>() switch {
                            DateTime       moment  => new DateTimeOffset(moment.ToUniversalTime(), TimeSpan.Zero),
                            DateTimeOffset moment  => moment,
                            _                      => null
                        };
 
-            return DateTimeOffset.TryParse(token.Value<String>(),
+            return DateTimeOffset.TryParse(Token.Value<String>(),
                                            System.Globalization.CultureInfo.InvariantCulture,
                                            System.Globalization.DateTimeStyles.AdjustToUniversal |
                                            System.Globalization.DateTimeStyles.AssumeUniversal,
@@ -170,18 +302,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         /// <summary>
         /// This server key as the index holds it, under its key pin - which is
-        /// therefore not in it.
+        /// therefore not in it. A start or an end it does not have is left out.
         /// </summary>
         public JObject ToJSON()
+        {
 
-            => new (
-                   new JProperty("listener",      Listener.ToString()),
-                   new JProperty("algorithm",     Algorithm),
-                   new JProperty("createdAt",     CreatedAt.ToString("o")),
-                   new JProperty("carrier",       CarrierId),
-                   new JProperty("next",          IsNext),
-                   new JProperty("currentSince",  CurrentSince?.ToString("o"))
-               );
+            var json = new JObject(
+                           new JProperty("listener",   Listener.ToString()),
+                           new JProperty("algorithm",  Algorithm),
+                           new JProperty("createdAt",  CreatedAt.ToString("o")),
+                           new JProperty("carrier",    CarrierId)
+                       );
+
+            if (ValidFrom.HasValue)
+                json.Add("validFrom",  ValidFrom. Value.ToString("o"));
+
+            if (ValidUntil.HasValue)
+                json.Add("validUntil", ValidUntil.Value.ToString("o"));
+
+            return json;
+
+        }
 
         #endregion
 
@@ -189,9 +330,45 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         public override String ToString()
 
-            => $"{Id} ({Algorithm}) of '{Listener}', key pin {KeyPin.ToHex()}{(IsNext ? ", the next key" : CurrentSince.HasValue ? $", made current {CurrentSince:o}" : "")}";
+            => $"{Id} ({Algorithm}) of '{Listener}', key pin {KeyPin.ToHex()}" +
+               (HasNoStartYet       ? ", no start yet"                  : ValidFrom.HasValue ? $", from {ValidFrom:o}" : "") +
+               (ValidUntil.HasValue ? $", until {ValidUntil:o}"         : "");
 
         #endregion
+
+    }
+
+
+    /// <summary>
+    /// Why a start or an end of a server key was not written.
+    /// </summary>
+    public enum ServerKeyRefusal
+    {
+
+        /// <summary>
+        /// It was.
+        /// </summary>
+        None,
+
+        /// <summary>
+        /// There is no server key with that key pin.
+        /// </summary>
+        UnknownKey,
+
+        /// <summary>
+        /// The end would not be after the start.
+        /// </summary>
+        InvalidValue,
+
+        /// <summary>
+        /// The listener has a key valid now, and would have none.
+        /// </summary>
+        NoValidKey,
+
+        /// <summary>
+        /// The index could not be written.
+        /// </summary>
+        NotSaved
 
     }
 

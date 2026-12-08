@@ -213,9 +213,9 @@ export function messageServerPageOf(Server: () => LoginServer): Page {
                                 <dd><code class="keypin" id="state-keypin">${state.keyPin}</code></dd>
                             ` : nothing}
 
-                            ${state.keyPin && state.nextKeyPin ? html`
-                                <dt>Next key pin</dt>
-                                <dd><code class="keypin" id="state-next-keypin">${state.nextKeyPin}</code></dd>
+                            ${state.keyPin && (state.keyPins ?? []).some(pin => pin !== state.keyPin) ? html`
+                                <dt>Other key pins</dt>
+                                <dd id="state-other-keypins">${(state.keyPins ?? []).filter(pin => pin !== state.keyPin).map(pin => html`<div><code class="keypin">${pin}</code></div>`)}</dd>
                             ` : nothing}
 
                             <dt>Connected</dt>

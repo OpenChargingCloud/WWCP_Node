@@ -35,12 +35,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// </summary>
     /// <param name="Entry">The identity of the store.</param>
     /// <param name="Chain">Its certificate with its key, and its intermediates.</param>
-    /// <param name="IsCarrier">Whether it is the carrier of the listener's current server key, shown where no certificate issued for the key is valid.</param>
+    /// <param name="IsCarrier">Whether it is the carrier of the server key the listener presents, shown where no certificate issued for the key is valid.</param>
     /// <param name="IsKeptOn">Whether nothing is valid and it is shown all the same - the last shown, or the one that lasted longest - by a listener that keeps serving the last.</param>
+    /// <param name="Key">The server key it presents, if it is a certificate of one.</param>
+    /// <param name="IsPastItsEnd">Whether that key's end has passed, and it is presented because no key of the listener is valid.</param>
     public sealed record ShownCertificate(CertificateEntry        Entry,
                                           ServerCertificateChain  Chain,
                                           Boolean                 IsCarrier,
-                                          Boolean                 IsKeptOn)
+                                          Boolean                 IsKeptOn,
+                                          ServerKey?              Key            = null,
+                                          Boolean                 IsPastItsEnd   = false)
     {
 
         /// <summary>
@@ -59,12 +63,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>The choice.</b> Where the listener has a current server key - see
-    /// <see cref="CertificateStore.TryCreateServerKey(String, String?, Boolean, out ServerKey?, out String?)"/> -
-    /// the newest certificate issued for that key that is switched on and
-    /// valid now, and the key's carrier where there is none: a client that
-    /// pinned the key gets the key either way, and one that checks chains gets
-    /// a chain whenever there is one. Where it has none, the TLS server
+    /// <b>The choice.</b> Where the listener has server keys - see
+    /// <see cref="CertificateStore.TryCreateServerKey(String, String?, DateTimeOffset?, DateTimeOffset?, out ServerKey?, out String?)"/> -
+    /// the newest key that is already valid, the one with the latest start
+    /// (Achim, 2026-12-07): the newest certificate issued for it that is
+    /// switched on and valid now, and the key's carrier where there is none -
+    /// a client that pinned the key gets the key either way, and one that
+    /// checks chains gets a chain whenever there is one. Where that key cannot
+    /// be presented by this machine, the next newest valid one. Where no key is
+    /// valid, the one whose end passed last, and an error in the log each
+    /// hour: a date passing is no reason to stop speaking TLS. Where it has no
+    /// server key it could present, the TLS server
     /// identities told the listener, or told no listener, that are switched on
     /// and valid now, the one whose validity began last - as the web interface
     /// has always chosen, so that a certificate put in before the old one runs
@@ -127,7 +136,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         private readonly Dictionary<String, Boolean>                   presentable = [];
         private          List<ServerCertificateChain>                  retired    = [];
         private          String?                                       lastShown;
+        private          DateTimeOffset?                               saidPastTheirEnd;
         private          Boolean                                       disposed;
+
+        /// <summary>
+        /// How often it is said in the log that a listener presents a key past
+        /// its end, because none of its keys is valid.
+        /// </summary>
+        public static readonly TimeSpan PastTheirEndSaidEvery = TimeSpan.FromHours(1);
 
         #endregion
 
@@ -164,29 +180,44 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             get
             {
 
+                return CandidatesOf(store.PresentableServerKeys(Listener, out _));
+            }
+        }
+
+        /// <summary>
+        /// The identities of the store the listener could show now, given the
+        /// server keys it may present: each key's certificates, the newest key
+        /// first - or, where it may present none, the generic choice.
+        /// </summary>
+        private IReadOnlyList<CertificateEntry> CandidatesOf(IReadOnlyList<ServerKey> Keys)
+        {
+
+            if (Keys.Count > 0)
+            {
+
                 var now = store.Clock.GetUtcNow();
 
-                if (store.GetCurrentAndNextKey(Listener, out _) is ServerKey key)
-                {
+                return [.. Keys.SelectMany(key => {
 
-                    var carrier = store.CarrierOf(key);
+                                   var carrier = store.CarrierOf(key);
 
-                    return [.. store.IssuedFor(key).
-                                     Where            (entry => entry.IsUsableAt(now) && !IsKnownUnpresentable(entry)).
-                                     OrderByDescending(entry => entry.NotBefore).
-                                     ThenByDescending (entry => entry.NotAfter).
-                                     ThenByDescending (entry => entry.Id, StringComparer.Ordinal),
-                            .. carrier is null || IsKnownUnpresentable(carrier) ? Array.Empty<CertificateEntry>() : new[] { carrier }];
+                                   return store.IssuedFor(key).
+                                                Where            (entry => entry.IsUsableAt(now) && !IsKnownUnpresentable(entry)).
+                                                OrderByDescending(entry => entry.NotBefore).
+                                                ThenByDescending (entry => entry.NotAfter).
+                                                ThenByDescending (entry => entry.Id, StringComparer.Ordinal).
+                                                Concat           (carrier is null || IsKnownUnpresentable(carrier) ? [] : [ carrier ]);
 
-                }
-
-                return [.. store.UsableFor(CertificateKind.TLSServerIdentity, Listener).
-                                 Where            (entry => !IsKnownUnpresentable(entry)).
-                                 OrderByDescending(entry => entry.NotBefore).
-                                 ThenByDescending (entry => entry.NotAfter).
-                                 ThenByDescending (entry => entry.Id, StringComparer.Ordinal)];
+                               })];
 
             }
+
+            return [.. store.UsableFor(CertificateKind.TLSServerIdentity, Listener).
+                             Where            (entry => !IsKnownUnpresentable(entry)).
+                             OrderByDescending(entry => entry.NotBefore).
+                             ThenByDescending (entry => entry.NotAfter).
+                             ThenByDescending (entry => entry.Id, StringComparer.Ordinal)];
+
         }
 
         /// <summary>
@@ -246,14 +277,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         public ShownCertificate? Choose()
         {
 
-            var key = store.GetCurrentAndNextKey(Listener, out _);
+            var keys = store.PresentableServerKeys(Listener, out var pastTheirEnd);
 
-            foreach (var entry in Candidates)
+            foreach (var entry in CandidatesOf(keys))
             {
                 if (Load(entry) is ServerCertificateChain chain)
                 {
+
                     Remember(entry);
-                    return new ShownCertificate(entry, chain, entry.Id == key?.CarrierId, IsKeptOn: false);
+
+                    var key = keys.Count > 0 ? store.ServerKeyOf(entry) : null;
+
+                    if (key is not null && pastTheirEnd)
+                        SayPastTheirEnd(key);
+
+                    return new ShownCertificate(entry,
+                                                chain,
+                                                IsCarrier:     key is not null && entry.Id == key.CarrierId,
+                                                IsKeptOn:      false,
+                                                Key:           key,
+                                                IsPastItsEnd:  key is not null && pastTheirEnd);
+
                 }
             }
 
@@ -532,6 +576,31 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         {
             lock (cacheLock)
                 lastShown = Entry.Id;
+        }
+
+        /// <summary>
+        /// Say in the log, once an hour, that the listener presents a key past
+        /// its end because none of its keys is valid.
+        /// </summary>
+        private void SayPastTheirEnd(ServerKey Key)
+        {
+
+            var now = store.Clock.GetUtcNow();
+
+            lock (cacheLock)
+            {
+
+                if (saidPastTheirEnd is DateTimeOffset said && now - said < PastTheirEndSaidEvery && now >= said)
+                    return;
+
+                saidPastTheirEnd = now;
+
+            }
+
+            log.Error($"No server key of {shownOn} is valid: the key '{Key.Id}' with the key pin {Key.KeyPin.ToHex()} is presented all the same, " +
+                      $"its end {Key.ValidUntil:o} having passed last. Give a key an end ahead, or make a new one, and hand its key pin to the clients.",
+                      "tls", "security", "certificates");
+
         }
 
         /// <summary>

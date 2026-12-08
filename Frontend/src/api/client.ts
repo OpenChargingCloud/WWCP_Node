@@ -843,7 +843,9 @@ export interface CertificateRequests<K extends string = string> {
 /**
  * One server key of a listener: a key the node made that the listener's
  * clients may pin, shown in a self-signed carrier certificate made from it
- * where no certificate an authority issued for it is valid.
+ * where no certificate an authority issued for it is valid - valid from its
+ * start until its end. A listener holds one or more and presents the newest
+ * one already valid (Achim, 2026-12-07).
  */
 export interface ServerKey<K extends string = string> {
     /** The first sixteen hexadecimal digits of its key pin. */
@@ -854,9 +856,20 @@ export interface ServerKey<K extends string = string> {
     keyPinCurl:     string;
     algorithm:      string;
     createdAt:      string;
-    /** The one shown, the one announced to be shown once somebody switches to it, or one that was current once. */
-    state:          'current' | 'next' | 'former';
-    currentSince:   string | null;
+    /**
+     * What it is now: the one presented - the newest key valid, or the one
+     * past its end presented because none is - one valid and not the newest,
+     * one whose start lies ahead, or one whose end has passed.
+     */
+    state:          'presented' | 'valid' | 'ahead' | 'ended';
+    /** Its start, or null for from when it was made. */
+    validFrom:      string | null;
+    /** Its end, or null for none. */
+    validUntil:     string | null;
+    /** From when it may be presented: its start, or when it was made. */
+    start:          string;
+    /** Whether it waits for a start somebody has yet to give it - a "next key" of the switch before. */
+    noStartYet:     boolean;
     /** The carrier, as the store says it - null where it is gone. */
     carrier:        Certificate<K> | null;
     /** Every certificate issued for the key, the one that lasts longest first. */
@@ -868,9 +881,15 @@ export interface ListenerServerKeys<K extends string = string> {
     listener:          string;
     /** Whether the listener goes on showing the last certificate it showed where nothing is valid. */
     keepsServingLast:  boolean;
-    /** The key pin of the current key, or null. */
+    /** The key pin of the key presented now, or null. */
+    presented:         string | null;
+    /** Whether no key is valid, and the one presented is past its end. */
+    pastTheirEnd:      boolean;
+    /** The key pins of the keys whose end has not passed - the one presented first: what the clients are to have. */
+    keyPins:           string[];
+    /** The key pin of the key presented now, as the switch before called it. */
     current:           string | null;
-    /** The key pin of the announced next key, or null. */
+    /** The key pin of the key whose start lies ahead and comes first, as the switch before called it. */
     next:              string | null;
     /** What the listener shows now: an identity of the store, and whether it is a key's carrier or kept on although nothing is valid. */
     shown:             { id: string; label: string; presentedAs: 'certificate' | 'carrier'; keptOn: boolean } | null;
@@ -2171,15 +2190,25 @@ export function nodeAPI<T extends NodeTypes = NodeTypes>() {
                                request<ListenerServerKeys<T['kind']>>('GET', `/certificates/serverKeys/${encodeURIComponent(listener)}`),
 
                 /**
-                 * A new server key: the current one where the listener shows
-                 * nothing yet, or the announced next one - never one that
-                 * takes the place of what is shown by itself.
+                 * A new server key beside those the listener has, valid from
+                 * its start - from now, without one - until its end, none
+                 * without one; "asNext" makes one without a start yet.
                  */
-                create:    (listener: string, make: { algorithm?: string; asNext?: boolean }) =>
+                create:    (listener: string, make: { algorithm?: string; validFrom?: string | null; validUntil?: string | null; asNext?: boolean }) =>
                                request<{ key: ServerKey<T['kind']>; serverKeys: ListenerServerKeys<T['kind']> }>(
                                    'POST', `/certificates/serverKeys/${encodeURIComponent(listener)}`, make),
 
-                /** Show the announced next key from now on - where it is still the key with the given key pin. */
+                /**
+                 * Another start, another end, or both, for one key - by its id
+                 * or key pin; left out is left as it is, null is from when it
+                 * was made and no end. Refused (409) where the listener would
+                 * have no key valid now.
+                 */
+                setWindow: (listener: string, key: string, window: { validFrom?: string | null; validUntil?: string | null }) =>
+                               request<{ key: ServerKey<T['kind']>; serverKeys: ListenerServerKeys<T['kind']> }>(
+                                   'PATCH', `/certificates/serverKeys/${encodeURIComponent(listener)}/${encodeURIComponent(key)}`, window),
+
+                /** The switch before keys had a start and an end: give the key with that key pin, whose start lies ahead, the start now. */
                 switchTo:  (listener: string, ifNextKeyPinIs?: string) =>
                                request<{ key: ServerKey<T['kind']>; before: string | null; serverKeys: ListenerServerKeys<T['kind']> }>(
                                    'POST', `/certificates/serverKeys/${encodeURIComponent(listener)}/switch`,

@@ -1,6 +1,7 @@
+
 import { nodeAPI, type CertificateStore, type ListenerServerKeys, type ServerKey } from './api/client';
 import { config } from './config';
-import { errorMessage, formatTimestamp, whileSaving } from './ui';
+import { errorMessage, formatTimestamp, inputValueOf, momentOfInput, whileSaving } from './ui';
 import { html, nothing, repeat, type TemplateResult } from './view';
 import type { CertificatesSection, SectionContext } from './pages/certificates';
 
@@ -15,13 +16,15 @@ const api = nodeAPI();
  * in a self-signed carrier certificate made from it until - and after - a
  * certificate authority issues one for it.
  *
- * One card per listener: the key pin of its current key, which is what is
- * handed to the clients, and of the announced next one, which is handed to
- * them before anybody switches to it - and the switch, which names the next
- * key's pin as the page shows it, so that a key announced meanwhile by
- * somebody else is refused rather than switched to. What was issued for a key
- * stands among the identities of the page like every other, and here under
- * its key as well.
+ * One card per listener (Achim, 2026-12-07): two, three or more keys, each
+ * with an optional start and end, of which the newest one already valid is
+ * presented. Nothing switches by itself: a key made with a start ahead gives
+ * the clients time to learn its key pin, and is presented from then on; a key
+ * whose end has passed is not presented again. The card lists the key pins
+ * the clients are to have - those of every key that has not ended - and lets
+ * whoever may change the certificates make a key and write a key's start and
+ * end. What was issued for a key stands among the identities of the page like
+ * every other, and here under its key as well.
  *
  * A listener is shown where it has a server key, or goes on serving the last
  * certificate it showed, or where the kind of node offers it one - its station
@@ -50,16 +53,52 @@ export function shownText(Keys: ListenerServerKeys): string {
         return 'Nothing: every connection to it is refused.';
 
     return `'${Keys.shown.label}'` +
-           (Keys.shown.presentedAs === 'carrier' ? ', the carrier of its current key' : '') +
+           (Keys.shown.presentedAs === 'carrier' ? ', the carrier of the key it presents' : '') +
+           (Keys.pastTheirEnd                    ? ' - its end has passed, and it is presented all the same: no key is valid' : '') +
            (Keys.shown.keptOn                    ? ' - not valid, and shown all the same: nothing else is' : '') +
            '.';
 
 }
 
+/** From when until when a key is valid, as its row says it. */
+export function windowText(Key: ServerKey): string {
+
+    const from  = Key.noStartYet         ? 'no start yet'
+                : Key.validFrom !== null ? `from ${formatTimestamp(Key.validFrom)}`
+                :                          `from ${formatTimestamp(Key.createdAt)}, when it was made`;
+
+    const until = Key.validUntil !== null ? `until ${formatTimestamp(Key.validUntil)}` : 'no end';
+
+    return `${from}, ${until}`;
+
+}
+
 /** A listener with no key, as the node would say it. */
 function none(Listener: string): ListenerServerKeys {
-    return { listener: Listener, keepsServingLast: false, current: null, next: null, shown: null, keys: [] };
+    return { listener: Listener, keepsServingLast: false, presented: null, pastTheirEnd: false, keyPins: [], current: null, next: null, shown: null, keys: [] };
 }
+
+/**
+ * What an input of type datetime-local means as the node is sent it: a moment
+ * in ISO 8601, null where it is empty - or undefined where it means nothing.
+ */
+function momentOf(Input: HTMLInputElement | null): string | null | undefined {
+
+    const text = Input?.value.trim() ?? '';
+
+    if (text.length === 0)
+        return null;
+
+    return momentOfInput(text)?.toISOString();
+
+}
+
+const chipOf: Record<ServerKey['state'], string> = {
+    presented:  'on',
+    valid:      '',
+    ahead:      'warn',
+    ended:      'off'
+};
 
 
 /**
@@ -87,6 +126,10 @@ export function serverKeysSection<S extends CertificateStore = CertificateStore>
 
     }
 
+    function say(Listener: string, Error: string): void {
+        Context.page.querySelector<HTMLElement>(`[data-server-keys="${Listener}"] [data-server-keys-error]`)?.replaceChildren(Error);
+    }
+
     async function act(Listener: string, Doing: () => Promise<unknown>, Done: string): Promise<void> {
 
         const card   = Context.page.querySelector<HTMLElement>(`[data-server-keys="${Listener}"]`);
@@ -104,23 +147,68 @@ export function serverKeysSection<S extends CertificateStore = CertificateStore>
         }
         catch (e)
         {
-            Context.page.querySelector<HTMLElement>(`[data-server-keys="${Listener}"] [data-server-keys-error]`)?.replaceChildren(errorMessage(e));
+            say(Listener, errorMessage(e));
         }
 
     }
 
-    function keyRow(Key: ServerKey): TemplateResult {
+    /** Make a key with the start and the end the card's form says. */
+    function make(Listener: string): void {
+
+        const card   = Context.page.querySelector<HTMLElement>(`[data-server-keys="${Listener}"]`);
+        const from   = momentOf(card?.querySelector<HTMLInputElement>('[data-new-valid-from]')  ?? null);
+        const until  = momentOf(card?.querySelector<HTMLInputElement>('[data-new-valid-until]') ?? null);
+
+        if (from === undefined || until === undefined)
+            return say(Listener, 'A start and an end are a date and a time of day, or nothing.');
+
+        void act(Listener,
+                 () => api.certificates.serverKeys.create(Listener, { validFrom: from, validUntil: until }),
+                 from === null
+                     ? 'The key was made and is presented from now on: hand its key pin to the clients that have not got it.'
+                     : 'The key was made: hand its key pin to the clients before its start.');
+
+    }
+
+    /** Write the start and the end a key's row says. */
+    function saveWindow(Listener: string, Key: ServerKey): void {
+
+        const row    = Context.page.querySelector<HTMLElement>(`[data-server-keys="${Listener}"] [data-server-key="${Key.id}"]`);
+        const from   = momentOf(row?.querySelector<HTMLInputElement>('[data-valid-from]')  ?? null);
+        const until  = momentOf(row?.querySelector<HTMLInputElement>('[data-valid-until]') ?? null);
+
+        if (from === undefined || until === undefined)
+            return say(Listener, 'A start and an end are a date and a time of day, or nothing.');
+
+        void act(Listener,
+                 () => api.certificates.serverKeys.setWindow(Listener, Key.keyPin, { validFrom: from, validUntil: until }),
+                 `The start and the end of the key ${Key.id} were written.`);
+
+    }
+
+    function keyRow(Listener: string, Key: ServerKey, May: boolean): TemplateResult {
 
         const valid = Key.issued.filter(entry => entry.active && !entry.expired && !entry.notYetValid);
 
         return html`
             <tr data-server-key="${Key.id}" data-state="${Key.state}">
                 <td>
-                    <span class="chip ${Key.state === 'current' ? 'on' : Key.state === 'next' ? 'warn' : ''}">${Key.state}</span>
+                    <span class="chip ${chipOf[Key.state]}">${Key.state}</span>
                 </td>
                 <td>
                     <code class="mono" data-key-pin="${Key.keyPin}" title="${Key.keyPinCurl}">${groupedKeyPin(Key.keyPin)}</code>
-                    <div class="muted small">${Key.algorithm}, made ${formatTimestamp(Key.createdAt)}${Key.currentSince !== null ? html`, current since ${formatTimestamp(Key.currentSince)}` : nothing}</div>
+                    <div class="muted small">${Key.algorithm}, made ${formatTimestamp(Key.createdAt)}</div>
+                </td>
+                <td data-window>
+                    <div class="small">${windowText(Key)}</div>
+                    ${May ? html`
+                        <div class="inline-form">
+                            <label class="small">Start <input type="datetime-local" data-valid-from  .value=${Key.noStartYet ? '' : inputValueOf(Key.validFrom ?? undefined)}></label>
+                            <label class="small">End   <input type="datetime-local" data-valid-until .value=${inputValueOf(Key.validUntil ?? undefined)}></label>
+                            <button type="button" class="btn small" data-save-window
+                                    @click=${() => saveWindow(Listener, Key)}>Save</button>
+                        </div>
+                    ` : nothing}
                 </td>
                 <td data-issued="${Key.issued.length}">
                     ${Key.issued.length === 0
@@ -134,9 +222,7 @@ export function serverKeysSection<S extends CertificateStore = CertificateStore>
 
     function card(Keys: ListenerServerKeys): TemplateResult {
 
-        const current   = Keys.keys.find(key => key.state === 'current') ?? null;
-        const next      = Keys.keys.find(key => key.state === 'next')    ?? null;
-        const may       = Context.mayChange;
+        const may = Context.mayChange;
 
         return html`
             <section class="card" data-server-keys="${Keys.listener}">
@@ -144,48 +230,47 @@ export function serverKeysSection<S extends CertificateStore = CertificateStore>
                 <h2><i class="fa-solid fa-key"></i> Server keys of ${nameOf(Keys.listener)}</h2>
 
                 <p class="hint">
-                    A key its clients may pin, shown in a certificate made from it where no certificate issued for it
-                    is valid. A new key is announced as the next one first, and its key pin handed to the clients,
-                    before anybody switches to it: a key never takes the place of what is shown by itself.
+                    Keys its clients may pin, each shown in a certificate made from it where no certificate issued for
+                    it is valid, and each valid from its start until its end. Of the keys valid now, the newest one is
+                    presented; nothing switches by itself. Give a new key a start ahead, and hand its key pin to the
+                    clients before then; a key made without a start is presented at once. Where no key is valid, the one
+                    whose end passed last is presented.
                     ${Keys.keepsServingLast ? html`Where nothing is valid, it goes on showing what it showed last.` : nothing}
                 </p>
 
                 <dl class="kv">
-                    <dt>Shows</dt>         <dd data-shown>${shownText(Keys)}</dd>
-                    <dt>Current key</dt>   <dd>${current !== null ? html`<code class="mono" data-current-pin>${groupedKeyPin(current.keyPin)}</code>` : html`<span class="muted">none</span>`}</dd>
-                    <dt>Next key</dt>      <dd>${next    !== null ? html`<code class="mono" data-next-pin>${groupedKeyPin(next.keyPin)}</code>`       : html`<span class="muted">none announced</span>`}</dd>
+                    <dt>Shows</dt>
+                    <dd data-shown>${shownText(Keys)}</dd>
+                    <dt>Presented key</dt>
+                    <dd>${Keys.presented !== null ? html`<code class="mono" data-presented-pin>${groupedKeyPin(Keys.presented)}</code>` : html`<span class="muted">none</span>`}</dd>
+                    <dt>Key pins for its clients</dt>
+                    <dd data-key-pins>${Keys.keyPins.length > 0
+                            ? Keys.keyPins.map(pin => html`<div><code class="mono">${groupedKeyPin(pin)}</code></div>`)
+                            : html`<span class="muted">none</span>`}</dd>
                 </dl>
 
                 ${Keys.keys.length > 0 ? html`
                     <table class="table">
-                        <thead><tr><th>State</th><th>Key pin</th><th>Certificates</th></tr></thead>
-                        <tbody>${repeat(Keys.keys, key => key.id, key => keyRow(key))}</tbody>
+                        <thead><tr><th>State</th><th>Key pin</th><th>Valid</th><th>Certificates</th></tr></thead>
+                        <tbody>${repeat(Keys.keys, key => key.id, key => keyRow(Keys.listener, key, may))}</tbody>
                     </table>
                 ` : nothing}
 
                 <div class="form-actions">
-                    ${current === null && Keys.keys.length === 0 && Keys.shown === null ? html`
-                        <button type="button" class="btn small" data-make-server-key ?disabled=${!may}
-                                @click=${() => void act(Keys.listener, () => api.certificates.serverKeys.create(Keys.listener, {}), 'The server key was made.')}>
-                            Make the server key
-                        </button>
-                    ` : next === null ? html`
-                        <button type="button" class="btn small" data-announce-next-key ?disabled=${!may}
-                                @click=${() => void act(Keys.listener, () => api.certificates.serverKeys.create(Keys.listener, { asNext: true }), 'The next key was announced: hand its key pin to the clients.')}>
-                            Announce a next key
-                        </button>
-                    ` : html`
-                        <button type="button" class="btn small danger" data-switch-to-next-key ?disabled=${!may}
-                                title="Clients that pinned only the current key are refused from their next connection on"
-                                @click=${() => void act(Keys.listener, () => api.certificates.serverKeys.switchTo(Keys.listener, next.keyPin), 'Switched to the next key.')}>
-                            Switch to the next key
-                        </button>
-                    `}
+                    ${may ? html`
+                        <label class="small">Start <input type="datetime-local" data-new-valid-from></label>
+                        <label class="small">End   <input type="datetime-local" data-new-valid-until></label>
+                    ` : nothing}
+                    <button type="button" class="btn small" data-make-server-key ?disabled=${!may}
+                            title="Without a start, the new key is presented at once: clients that pinned only the keys before are refused from their next connection on"
+                            @click=${() => make(Keys.listener)}>
+                        Make a key
+                    </button>
                     <span class="form-notice" role="status" data-server-keys-note></span>
                     <span class="form-error"  role="alert"  data-server-keys-error></span>
                 </div>
 
-                ${may ? nothing : html`<p class="hint">Making a key and switching are for whoever may change the certificates of this ${config.nodeName}.</p>`}
+                ${may ? nothing : html`<p class="hint">Making a key and writing its start and end are for whoever may change the certificates of this ${config.nodeName}.</p>`}
 
             </section>
         `;

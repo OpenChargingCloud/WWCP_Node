@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Diagnostics.CodeAnalysis;
+
 using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Hermod;
@@ -31,15 +33,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
     /// <summary>
     /// The part of the JSON API that is about the server keys of this node's
-    /// listeners: keys its clients may pin, the current and the announced
-    /// next one, and the switch from the one to the other.
+    /// listeners: keys its clients may pin, each with an optional start and
+    /// end, of which the newest one valid now is presented (Achim,
+    /// 2026-12-07).
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Below /v1/certificates, because a server key is shown in identities of
     /// the store - its carrier, and whatever was issued for it - and whoever
     /// may read the store may read which of them is which. Making a key and
-    /// switching to the next one change what the clients of a listener are
+    /// writing its start or end change what the clients of a listener are
     /// shown, which is changing the store: at "certificates:edit".
+    /// </para>
+    /// <para>
+    /// The switch of the model before - "asNext" and /switch - is kept for the
+    /// transition: a next key is one without a start yet, and the switch
+    /// gives it the start now.
+    /// </para>
     /// </remarks>
     public partial class NodeHTTPAPI
     {
@@ -58,6 +68,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             AddHandler(root + "/{listener}",        GetServerKeys,        HTTPMethod.GET);
             AddHandler(root + "/{listener}",        PostServerKey,        HTTPMethod.POST);
             AddHandler(root + "/{listener}/switch", PostServerKeySwitch,  HTTPMethod.POST);
+            AddHandler(root + "/{listener}/{key}",  PatchServerKey,       HTTPMethod.PATCH);
 
         }
 
@@ -92,9 +103,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
         /// <summary>
         /// GET /api/v1/certificates/serverKeys/{listener}: the server keys of
-        /// one listener - each with its key pin, whether it is the current or
-        /// the next one, its carrier and whatever was issued for it - and what
-        /// the listener shows now.
+        /// one listener - each with its key pin, its start and end and what
+        /// that makes it now, its carrier and whatever was issued for it - and
+        /// what the listener shows now.
         /// </summary>
         /// <remarks>
         /// At the reading permission, as the store is: a key pin is what is
@@ -121,12 +132,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
         /// <summary>
         /// POST /api/v1/certificates/serverKeys/{listener} with {"algorithm",
-        /// "asNext"}: a new server key of the listener - the current one where
-        /// the listener shows nothing yet, or the announced next one.
+        /// "validFrom", "validUntil"}: a new server key of the listener, beside
+        /// those it has, valid from its start - from now, without one - until
+        /// its end, none without one. {"asNext": true} of the transition makes
+        /// one without a start yet.
         /// </summary>
         /// <remarks>
-        /// A key that would take the place of what is shown is refused rather
-        /// than made: see <see cref="CertificateStore.TryCreateServerKey(String, String?, Boolean, out ServerKey?, out String?)"/>.
+        /// See <see cref="CertificateStore.TryCreateServerKey(String, String?, DateTimeOffset?, DateTimeOffset?, out ServerKey?, out String?, out Boolean)"/>.
         /// </remarks>
         private Task<HTTPResponse> PostServerKey(HTTPRequest Request)
         {
@@ -143,23 +155,35 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             if (json["asNext"] is JToken asNextToken && asNextToken.Type is not (JTokenType.Boolean or JTokenType.Null))
                 return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.BadRequest, "\"asNext\" is true or false."));
 
-            if (!Node.Certificates.TryCreateServerKey(listener.ToString(),
-                                                      json.Value<String>("algorithm"),
-                                                      json.Value<Boolean?>("asNext") ?? false,
-                                                      out var key,
-                                                      out var error,
-                                                      out var notSaved))
+            var asNext = json.Value<Boolean?>("asNext") ?? false;
+
+            if (!TryMoment(json, "validFrom",  out _, out var validFrom,  out var wrongFrom))
+                return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.BadRequest, wrongFrom));
+
+            if (!TryMoment(json, "validUntil", out _, out var validUntil, out var wrongUntil))
+                return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.BadRequest, wrongUntil));
+
+            if (asNext && (validFrom.HasValue || validUntil.HasValue))
+                return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.BadRequest, "\"asNext\" makes a key without a start yet, and takes no \"validFrom\" or \"validUntil\"."));
+
+            ServerKey? key;
+            String?    error;
+            Boolean    notSaved;
+
+            if (!(asNext
+                      ? Node.Certificates.TryCreateServerKey(listener.ToString(), json.Value<String>("algorithm"), true,                  out key, out error, out notSaved)
+                      : Node.Certificates.TryCreateServerKey(listener.ToString(), json.Value<String>("algorithm"), validFrom, validUntil, out key, out error, out notSaved)))
             {
-                return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved));
+                return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error!, notSaved));
             }
 
-            Log.Notice($"'{user.Id}' made the {(key.IsNext ? "next " : "")}server key '{key.Id}' of the listener '{listener}', with the key pin {key.KeyPin.ToHex()}.",
+            Log.Notice($"'{user.Id}' made the server key '{key!.Id}' of the listener '{listener}', with the key pin {key.KeyPin.ToHex()}, valid {CertificateStore.WindowText(key)}.",
                        "certificates", "web");
 
             return Task.FromResult(
                        JSONResponse(Request, HTTPStatusCode.Created,
                                     new JObject(
-                                        new JProperty("key",         ServerKeyJSON(key, key.IsNext ? "next" : "current")),
+                                        new JProperty("key",         ServerKeyJSON(key, StateOf(key, listener))),
                                         new JProperty("serverKeys",  ServerKeysJSON(listener))
                                     ))
                    );
@@ -219,7 +243,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             return Task.FromResult(
                        JSONResponse(Request, HTTPStatusCode.OK,
                                     new JObject(
-                                        new JProperty("key",         ServerKeyJSON(key, "current")),
+                                        new JProperty("key",         ServerKeyJSON(key, StateOf(key, listener))),
                                         new JProperty("before",      before?.KeyPin.ToHex()),
                                         new JProperty("serverKeys",  ServerKeysJSON(listener))
                                     ))
@@ -229,6 +253,112 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
         #endregion
 
+
+        #region (private) PatchServerKey(Request)
+
+        /// <summary>
+        /// PATCH /api/v1/certificates/serverKeys/{listener}/{key} with
+        /// {"validFrom", "validUntil"}: another start, another end, or both,
+        /// for the server key with that key pin or id. A property left out is
+        /// left as it is; null or "" is from when it was made, and no end.
+        /// </summary>
+        /// <remarks>
+        /// 404 for a key the listener does not have; 409 where the listener
+        /// has a key valid now and would have none afterwards - see
+        /// <see cref="CertificateStore.TrySetServerKeyWindow"/>.
+        /// </remarks>
+        private Task<HTTPResponse> PatchServerKey(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Edit(NodeResources.Certificates), true, out var user, out var refused))
+                return Task.FromResult(refused);
+
+            if (!TryListener(Request, out var listener, out var wrong))
+                return Task.FromResult(wrong);
+
+            var name  = Request.ParsedURLParameters.Length > 1 ? Request.ParsedURLParameters[1] : "";
+            var keys  = Node.Certificates.ServerKeys(listener);
+            var found = KeyPin.TryParse(name, out var keyPin)
+                            ? keys.FirstOrDefault(key => key.KeyPin == keyPin)
+                            : keys.FirstOrDefault(key => String.Equals(key.Id, name, StringComparison.OrdinalIgnoreCase));
+
+            if (found is null)
+                return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.NotFound,
+                                                 $"The listener '{listener}' has no server key '{name}'."));
+
+            if (!TryParseJSONObject(Request, out var json, out var errorResponse))
+                return Task.FromResult(errorResponse);
+
+            if (!TryMoment(json, "validFrom",  out var setFrom,  out var validFrom,  out var wrongFrom))
+                return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.BadRequest, wrongFrom));
+
+            if (!TryMoment(json, "validUntil", out var setUntil, out var validUntil, out var wrongUntil))
+                return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.BadRequest, wrongUntil));
+
+            if (!Node.Certificates.TrySetServerKeyWindow(found.KeyPin, setFrom, validFrom, setUntil, validUntil,
+                                                         out var key, out var refusal, out var error))
+            {
+                return Task.FromResult(NotChanged(Request,
+                                                  refusal switch {
+                                                      ServerKeyRefusal.UnknownKey  => HTTPStatusCode.NotFound,
+                                                      ServerKeyRefusal.NoValidKey  => HTTPStatusCode.Conflict,
+                                                      _                            => HTTPStatusCode.BadRequest
+                                                  },
+                                                  error,
+                                                  refusal == ServerKeyRefusal.NotSaved));
+            }
+
+            Log.Notice($"'{user.Id}' made the server key '{key.Id}' of the listener '{listener}' valid {CertificateStore.WindowText(key)}.",
+                       "certificates", "web");
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK,
+                                    new JObject(
+                                        new JProperty("key",         ServerKeyJSON(key, StateOf(key, listener))),
+                                        new JProperty("serverKeys",  ServerKeysJSON(listener))
+                                    ))
+                   );
+
+        }
+
+        #endregion
+
+        #region (private static) TryMoment(JSON, Name, out IsSet, out Moment, out Error)
+
+        /// <summary>
+        /// A start or an end out of a request: left out, null or "" - none - or
+        /// a moment in ISO 8601, with its offset or in UTC.
+        /// </summary>
+        private static Boolean TryMoment(JObject                           JSON,
+                                         String                            Name,
+                                         out Boolean                       IsSet,
+                                         out DateTimeOffset?               Moment,
+                                         [NotNullWhen(false)] out String?  Error)
+        {
+
+            IsSet   = JSON.TryGetValue(Name, out var token);
+            Moment  = null;
+            Error   = null;
+
+            if (!IsSet || token!.Type == JTokenType.Null ||
+                (token.Type == JTokenType.String && token.Value<String>()!.Trim().Length == 0))
+            {
+                return true;
+            }
+
+            if (token.Type is not (JTokenType.String or JTokenType.Date) ||
+                ServerKey.Moment(token) is not DateTimeOffset moment)
+            {
+                Error = $"\"{Name}\" is a moment in ISO 8601, e.g. \"2027-01-01T00:00:00Z\", or null or \"\" for none.";
+                return false;
+            }
+
+            Moment = moment.ToUniversalTime();
+            return true;
+
+        }
+
+        #endregion
 
         #region (private) TryListener(Request, out Listener, out Refused)
 
@@ -267,6 +397,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
             var store     = Node.Certificates;
             var current   = store.GetCurrentAndNextKey(Listener, out var next);
+            var pinned    = store.PinnedServerKeys(Listener);
+            store.PresentableServerKeys(Listener, out var pastTheirEnd);
             var keeps     = Node.ListenerCertificates.KeepServingLastOn.Contains(Listener);
 
             // What a listener of the node shows, as it chooses; where nothing
@@ -285,6 +417,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             return new JObject(
                        new JProperty("listener",          Listener.ToString()),
                        new JProperty("keepsServingLast",  keeps),
+                       new JProperty("presented",         current?.KeyPin.ToHex()),
+                       new JProperty("pastTheirEnd",      current is not null && pastTheirEnd),
+                       new JProperty("keyPins",           new JArray(pinned.Select(key => key.KeyPin.ToHex()))),
                        new JProperty("current",           current?.KeyPin.ToHex()),
                        new JProperty("next",              next?.   KeyPin.ToHex()),
                        new JProperty("shown",             shown is null
@@ -298,17 +433,40 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                        new JProperty("keys",              new JArray(
                                                               store.ServerKeys(Listener).Select(key => ServerKeyJSON(
                                                                   key,
-                                                                  key.KeyPin == current?.KeyPin ? "current"
-                                                                      : key.IsNext              ? "next"
-                                                                      : "former"))
+                                                                  StateOf(key, current)))
                                                           ))
                    );
 
         }
 
         /// <summary>
+        /// What a server key is now, as the JSON API says it: "presented" - the
+        /// newest key valid now, or the one past its end that is presented
+        /// because none is - "valid", "ahead" - its start has not come - or
+        /// "ended".
+        /// </summary>
+        private String StateOf(ServerKey         Key,
+                               CertificateUsage  Listener)
+
+            => StateOf(Key, Node.Certificates.PresentedServerKey(Listener));
+
+        private String StateOf(ServerKey   Key,
+                               ServerKey?  Presented)
+        {
+
+            var now = Node.Certificates.Clock.GetUtcNow();
+
+            return Key.KeyPin == Presented?.KeyPin ? "presented"
+                       : Key.IsValidAt    (now)    ? "valid"
+                       : Key.HasNotBegunAt(now)    ? "ahead"
+                       :                             "ended";
+
+        }
+
+        /// <summary>
         /// One server key as the JSON API answers: its key pin and state, its
-        /// carrier and whatever was issued for it, each as the store says it.
+        /// start and end, its carrier and whatever was issued for it, each as
+        /// the store says it.
         /// </summary>
         private JObject ServerKeyJSON(ServerKey  Key,
                                       String     State)
@@ -324,7 +482,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                        new JProperty("algorithm",     Key.Algorithm),
                        new JProperty("createdAt",     Key.CreatedAt.ToString("o")),
                        new JProperty("state",         State),
-                       new JProperty("currentSince",  Key.CurrentSince?.ToString("o")),
+                       new JProperty("validFrom",     Key.ValidFrom?. ToString("o")),
+                       new JProperty("validUntil",    Key.ValidUntil?.ToString("o")),
+                       new JProperty("start",         Key.Start.ToString("o")),
+                       new JProperty("noStartYet",    Key.HasNoStartYet),
                        new JProperty("carrier",       store.CarrierOf(Key)?.ToJSON(WithDiagnostics: true, now)),
                        new JProperty("issued",        new JArray(store.IssuedFor(Key).Select(entry => entry.ToJSON(WithDiagnostics: true, now))))
                    );

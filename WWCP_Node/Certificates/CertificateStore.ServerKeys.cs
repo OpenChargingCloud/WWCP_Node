@@ -42,10 +42,24 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// <summary>
     /// The server keys of this node's listeners: keys made here that the
     /// clients of a listener may pin, each presented in a self-signed carrier
-    /// certificate made from it, one of them current and perhaps one announced
-    /// as the next.
+    /// certificate made from it, each with an optional start and end - and of
+    /// those that are valid now, the newest one presented.
     /// </summary>
     /// <remarks>
+    /// <para>
+    /// <b>Two, three or more keys, and nothing automatic</b> (Achim,
+    /// 2026-12-07; Key Pins Specification, section 9, rule 1). A listener
+    /// holds as many keys as its operator wants, each valid from its start -
+    /// from when it was made, where it has none - until its end, none where it
+    /// has none. A handshake presents the newest key that is already valid:
+    /// the one with the latest start. A key whose start lies ahead is not
+    /// presented before it, one whose end passed is not presented again and
+    /// is kept until somebody takes it out; nothing is switched, ended or
+    /// taken out because another key was made or is presented. Where no key of
+    /// a listener is valid, it presents the key whose end passed last rather
+    /// than stop speaking TLS because a date passed - and says so in the log,
+    /// each hour, see <see cref="ListenerCertificate"/>.
+    /// </para>
     /// <para>
     /// <b>A key pin vouches for a key, and not for a certificate.</b> A client
     /// that pinned a key checks the key it is shown and nothing else, so the
@@ -58,18 +72,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// written as the store writes every identity, owner-only.
     /// </para>
     /// <para>
-    /// <b>The rest is the index's.</b> Which listener a key is for, whether it
-    /// is the current or the next one and since when, and which identity is its
-    /// carrier are what no certificate says about itself, so they are kept in
-    /// <c>index.json</c> under "serverKeys", keyed by key pin, beside the
-    /// labels and switches: one file written whole and moved over, so that a
-    /// key made, or a switch, is in the index together with what it needs, or
-    /// not at all - never a switch whose key is in another file that was not
-    /// written. A lost index costs as little as it can: a carrier says in its
-    /// own subject which key and which listener it is for, so it is told that
-    /// listener again and taken back as a server key; where a listener had
-    /// only the one, it is current again, and where it had several, which of
-    /// them was current is what was lost - see <see cref="ReconcileServerKeys"/>.
+    /// <b>The rest is the index's.</b> Which listener a key is for, its start
+    /// and its end, and which identity is its carrier are what no certificate
+    /// says about itself, so they are kept in <c>index.json</c> under
+    /// "serverKeys", keyed by key pin, beside the labels and switches: one file
+    /// written whole and moved over, so that a key made, or a start or end
+    /// changed, is in the index together with what it needs, or not at all. A
+    /// lost index costs as little as it can: a carrier says in its own subject
+    /// which key and which listener it is for, so it is told that listener
+    /// again and taken back as a server key; where a listener had only the
+    /// one, it is presented again, and where it had several, their starts and
+    /// ends are what was lost - see <see cref="ReconcileServerKeys"/>. An index
+    /// written before keys had a start and an end - with a current key and an
+    /// announced next one - is read into starts and ends, see
+    /// <see cref="ReadServerKeys"/>.
     /// </para>
     /// <para>
     /// <b>A certificate issued for a server key</b> arrives as any renewal of
@@ -82,9 +98,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// <para>
     /// Which of a key's certificates a listener shows - the issued one while it
     /// is valid, the carrier otherwise - is decided elsewhere. What is kept
-    /// from happening here is what would lock clients out: a new key taking
-    /// over by itself, and the current key, or whatever a listener is showing
-    /// right now, being deleted.
+    /// from happening here is what would lock clients out by accident: a
+    /// change of a start or an end that leaves a listener no valid key, and
+    /// the key presented now, or whatever a listener is showing right now,
+    /// being deleted.
+    /// </para>
+    /// <para>
+    /// <b>The transition.</b> The calls of the model before - a key made "as
+    /// the next one", and the switch to it - are kept for whoever still makes
+    /// them: a next key is a key without a start yet
+    /// (<see cref="ServerKey.NoStartYet"/>), and the switch gives it the start
+    /// now.
     /// </para>
     /// </remarks>
     public sealed partial class CertificateStore
@@ -153,17 +177,24 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         #region Events
 
         /// <summary>
-        /// A listener switched to its announced next server key - whoever
-        /// asked for it: the listener, the key pin of the key that was current
-        /// before, where there was one, and the key pin of the one current from
-        /// now on.
+        /// A change somebody made - a key made, a start or an end written, the
+        /// switch of the transition - changed the server key a listener
+        /// presents at once: the listener, the key pin of the key presented
+        /// before, where there was one, and the key pin of the one presented
+        /// from now on.
         /// </summary>
         /// <remarks>
-        /// Raised once the switch is written, outside the lock: what it sets
+        /// <para>
+        /// Raised once the change is written, outside the lock: what it sets
         /// off may read this store again. Raised after <see cref="OnChanged"/>,
         /// so that whoever chooses what a listener shows has chosen again by
         /// then. A listener that throws is caught and complained about; the
-        /// switch has been made either way.
+        /// change has been made either way.
+        /// </para>
+        /// <para>
+        /// Not raised when a key's start or end is simply reached: nothing
+        /// happens then but that the next handshake presents another key.
+        /// </para>
         /// </remarks>
         public event Action<CertificateUsage, KeyPin?, KeyPin>? OnServerKeySwitched;
 
@@ -219,14 +250,95 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         }
 
         /// <summary>
-        /// The current server key of a listener and its announced next key, as
-        /// one pair: read together, so that a switch in between cannot show the
-        /// key before it beside no next key, or the new current key as the next
-        /// one as well.
+        /// The server key a listener presents now: of its keys that are valid
+        /// now, the newest - the one with the latest start - or, where none is,
+        /// the one whose end passed last; null where it has neither.
         /// </summary>
         /// <param name="Listener">The listener.</param>
-        /// <param name="Next">The announced next key, or null where none was made.</param>
-        /// <returns>The current key, or null where there is none.</returns>
+        public ServerKey? PresentedServerKey(CertificateUsage Listener)
+
+            => PresentableServerKeys(Listener, out _).FirstOrDefault();
+
+        /// <summary>
+        /// The server keys a listener may present now, the one it presents
+        /// first: those valid now, the newest - the one with the latest start -
+        /// first; where none is, the one whose end passed last alone; and none
+        /// where it has neither.
+        /// </summary>
+        /// <remarks>
+        /// More than one, because the newest one may be one this machine
+        /// cannot present: the listener then presents the next one of them.
+        /// </remarks>
+        /// <param name="Listener">The listener.</param>
+        /// <param name="PastTheirEnd">Whether no key is valid, and the one given is past its end.</param>
+        public IReadOnlyList<ServerKey> PresentableServerKeys(CertificateUsage  Listener,
+                                                              out Boolean       PastTheirEnd)
+        {
+
+            storeLock.Wait();
+
+            try
+            {
+                return PresentableKeysOf(Listener, Clock.GetUtcNow(), out PastTheirEnd);
+            }
+            finally
+            {
+                storeLock.Release();
+            }
+
+        }
+
+        /// <summary>
+        /// The server keys of a listener whose end has not passed - those its
+        /// clients are to have the key pins of, as the Key Pins Specification's
+        /// <c>KeyPins</c> lists them: the one presented now first, then by
+        /// their start, the latest first.
+        /// </summary>
+        /// <remarks>
+        /// Where every key's end has passed, the one presented all the same
+        /// alone.
+        /// </remarks>
+        /// <param name="Listener">The listener.</param>
+        public IReadOnlyList<ServerKey> PinnedServerKeys(CertificateUsage Listener)
+        {
+
+            storeLock.Wait();
+
+            try
+            {
+
+                var now        = Clock.GetUtcNow();
+                var presented  = PresentableKeysOf(Listener, now, out _).FirstOrDefault();
+
+                return [.. presented is not null ? [ presented ] : Array.Empty<ServerKey>(),
+                        .. serverKeys.Values.Where            (key => key.Listener == Listener   &&
+                                                                      key.KeyPin   != presented?.KeyPin &&
+                                                                      !key.HasEndedAt(now)        &&
+                                                                      HasCarrier(key)).
+                                             OrderByDescending(key => key.Start).
+                                             ThenByDescending (key => key.CreatedAt).
+                                             ThenBy           (key => key.Id, StringComparer.Ordinal)];
+
+            }
+            finally
+            {
+                storeLock.Release();
+            }
+
+        }
+
+        /// <summary>
+        /// The key presented now and the key of the transition's "next key",
+        /// as one pair: read together, so that a change in between cannot show
+        /// the one without the other.
+        /// </summary>
+        /// <remarks>
+        /// For whoever still speaks of a current and a next key. The "next" one
+        /// is the key that begins soonest of those whose start lies ahead.
+        /// </remarks>
+        /// <param name="Listener">The listener.</param>
+        /// <param name="Next">The key whose start lies ahead and comes first, or null where there is none.</param>
+        /// <returns>The key presented now, or null where there is none.</returns>
         public ServerKey? GetCurrentAndNextKey(CertificateUsage    Listener,
                                                out ServerKey?      Next)
         {
@@ -235,8 +347,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
             try
             {
-                Next = NextKeyOf(Listener);
-                return CurrentKeyOf(Listener);
+                var now = Clock.GetUtcNow();
+                Next = NextKeyOf(Listener, now);
+                return PresentableKeysOf(Listener, now, out _).FirstOrDefault();
             }
             finally
             {
@@ -372,30 +485,32 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         #endregion
 
 
-        #region TryCreateServerKey(Listener, Algorithm, AsNext, out Key, out Error [, out NotSaved])
+        #region TryCreateServerKey(Listener, Algorithm, ValidFrom, ValidUntil, out Key, out Error [, out NotSaved])
 
         /// <summary>
         /// Generate a server key of a listener that its clients may pin,
-        /// presented in a self-signed carrier certificate made from it - as the
-        /// current key where the listener shows nothing yet, or as the
-        /// announced next key.
+        /// presented in a self-signed carrier certificate made from it, from
+        /// its start until its end.
         /// </summary>
         /// <param name="Listener">The listener it is a server key of, e.g. "ocpp".</param>
         /// <param name="Algorithm">One of <see cref="KeyAlgorithm.All"/>; P-256 when nothing is said.</param>
-        /// <param name="AsNext">Whether this is the next key, announced ahead of a rollover and shown only once somebody switches to it.</param>
+        /// <param name="ValidFrom">From when it may be presented; null for from now.</param>
+        /// <param name="ValidUntil">Until when it may be presented; null for no end.</param>
         /// <param name="Key">The server key that was made.</param>
         /// <param name="Error">Why none was.</param>
         public Boolean TryCreateServerKey(String                              Listener,
                                           String?                             Algorithm,
-                                          Boolean                             AsNext,
+                                          DateTimeOffset?                     ValidFrom,
+                                          DateTimeOffset?                     ValidUntil,
                                           [NotNullWhen(true)]  out ServerKey?  Key,
                                           [NotNullWhen(false)] out String?     Error)
 
-            => TryCreateServerKey(Listener, Algorithm, AsNext, out Key, out Error, out _);
+            => CreateServerKey(Listener, Algorithm, ValidFrom, ValidUntil, AsNext: false, out Key, out Error, out _);
 
         /// <summary>
-        /// Generate a server key of a listener that its clients may pin - and
-        /// say whether a refusal was the files' rather than the request's.
+        /// Generate a server key of a listener that its clients may pin, from
+        /// its start until its end - and say whether a refusal was the files'
+        /// rather than the request's.
         /// </summary>
         /// <remarks>
         /// <para>
@@ -409,14 +524,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// Transport, key pins, section 4, B0).
         /// </para>
         /// <para>
-        /// <b>Never in place of what is shown.</b> Where the listener shows
-        /// something already - a current server key, or any identity of the
-        /// store that is switched on and may be shown on it, those for every
-        /// listener among them - the new key has to be announced as the next
-        /// one and switched to: a key made here never takes over by itself,
-        /// because every client that checks the old certificate or pinned the
-        /// old key would be locked out at once. And where nothing is shown yet,
-        /// there is nothing to announce a next key after.
+        /// <b>Beside the keys there are.</b> The new key is added to the
+        /// listener's keys and takes nothing's place: it is presented from its
+        /// start on where it is the newest key valid then - from now, where it
+        /// is given no start, and then clients that pinned only the keys
+        /// before are refused from their next handshake on. A start ahead gives
+        /// the clients time to learn its key pin first.
         /// </para>
         /// <para>
         /// <b>One write of the index.</b> The key is put into the index before
@@ -433,16 +546,75 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// </remarks>
         /// <param name="Listener">The listener it is a server key of, e.g. "ocpp".</param>
         /// <param name="Algorithm">One of <see cref="KeyAlgorithm.All"/>; P-256 when nothing is said.</param>
-        /// <param name="AsNext">Whether this is the next key, announced ahead of a rollover and shown only once somebody switches to it.</param>
+        /// <param name="ValidFrom">From when it may be presented; null for from now.</param>
+        /// <param name="ValidUntil">Until when it may be presented; null for no end.</param>
         /// <param name="Key">The server key that was made.</param>
         /// <param name="Error">Why none was.</param>
         /// <param name="NotSaved">True where the carrier or the index could not be written: nothing about the request was wrong, and no key was made.</param>
+        public Boolean TryCreateServerKey(String                              Listener,
+                                          String?                             Algorithm,
+                                          DateTimeOffset?                     ValidFrom,
+                                          DateTimeOffset?                     ValidUntil,
+                                          [NotNullWhen(true)]  out ServerKey?  Key,
+                                          [NotNullWhen(false)] out String?     Error,
+                                          out Boolean                         NotSaved)
+
+            => CreateServerKey(Listener, Algorithm, ValidFrom, ValidUntil, AsNext: false, out Key, out Error, out NotSaved);
+
+        #endregion
+
+        #region TryCreateServerKey(Listener, Algorithm, AsNext, out Key, out Error [, out NotSaved])   (the transition)
+
+        /// <summary>
+        /// The call of the model before keys had a start and an end: a key from
+        /// now, or - as the "next" key - one without a start yet, presented once
+        /// somebody gives it one or switches to it.
+        /// </summary>
+        /// <param name="Listener">The listener it is a server key of, e.g. "ocpp".</param>
+        /// <param name="Algorithm">One of <see cref="KeyAlgorithm.All"/>; P-256 when nothing is said.</param>
+        /// <param name="AsNext">Whether it is made without a start yet.</param>
+        /// <param name="Key">The server key that was made.</param>
+        /// <param name="Error">Why none was.</param>
+        public Boolean TryCreateServerKey(String                              Listener,
+                                          String?                             Algorithm,
+                                          Boolean                             AsNext,
+                                          [NotNullWhen(true)]  out ServerKey?  Key,
+                                          [NotNullWhen(false)] out String?     Error)
+
+            => TryCreateServerKey(Listener, Algorithm, AsNext, out Key, out Error, out _);
+
+        /// <summary>
+        /// The call of the model before keys had a start and an end - and
+        /// whether a refusal was the files' rather than the request's. One
+        /// "next" key at a time, as before.
+        /// </summary>
+        /// <param name="Listener">The listener it is a server key of, e.g. "ocpp".</param>
+        /// <param name="Algorithm">One of <see cref="KeyAlgorithm.All"/>; P-256 when nothing is said.</param>
+        /// <param name="AsNext">Whether it is made without a start yet.</param>
+        /// <param name="Key">The server key that was made.</param>
+        /// <param name="Error">Why none was.</param>
+        /// <param name="NotSaved">True where the carrier or the index could not be written.</param>
         public Boolean TryCreateServerKey(String                              Listener,
                                           String?                             Algorithm,
                                           Boolean                             AsNext,
                                           [NotNullWhen(true)]  out ServerKey?  Key,
                                           [NotNullWhen(false)] out String?     Error,
                                           out Boolean                         NotSaved)
+
+            => CreateServerKey(Listener, Algorithm, AsNext ? ServerKey.NoStartYet : null, null, AsNext, out Key, out Error, out NotSaved);
+
+        #endregion
+
+        #region (private) CreateServerKey(Listener, Algorithm, ValidFrom, ValidUntil, AsNext, out Key, out Error, out NotSaved)
+
+        private Boolean CreateServerKey(String                              Listener,
+                                        String?                             Algorithm,
+                                        DateTimeOffset?                     ValidFrom,
+                                        DateTimeOffset?                     ValidUntil,
+                                        Boolean                             AsNext,
+                                        [NotNullWhen(true)]  out ServerKey?  Key,
+                                        [NotNullWhen(false)] out String?     Error,
+                                        out Boolean                         NotSaved)
         {
 
             Key       = null;
@@ -475,7 +647,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
             try
             {
-                if (!MayCreate(listener, AsNext, out Error))
+                if (!MayCreate(listener, ValidFrom, ValidUntil, AsNext, Clock.GetUtcNow(), out Error))
                     return false;
             }
             finally
@@ -528,23 +700,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                           algorithm.Id,
                           createdAt,
                           Convert.ToHexStringLower(SHA256.HashData(carrierDER))[..CertificateEntry.IdLength],
-                          AsNext,
-                          AsNext ? null : createdAt
+                          ValidFrom,
+                          ValidUntil
                       );
 
             #endregion
 
             #region In the index first, then in through the door every identity comes in by
 
+            ServerKey? before;
+
             storeLock.Wait();
 
             try
             {
 
-                // Asked again under the lock that puts it in: two keys made at
-                // once must not both become the current one, or both the next.
-                if (!MayCreate(listener, AsNext, out Error))
+                // Asked again under the lock that puts it in: two "next" keys
+                // of the transition made at once must not both be made.
+                if (!MayCreate(listener, ValidFrom, ValidUntil, AsNext, createdAt, out Error))
                     return false;
+
+                before = PresentableKeysOf(listener, createdAt, out _).FirstOrDefault();
 
                 serverKeys[keyPin] = key;
                 makingKeys.Add(keyPin);
@@ -664,13 +840,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
             #endregion
 
+            var presented = PresentedServerKey(listener);
+
             log.Metrological(LogLevel.Notice,
-                             AsNext
-                                 ? $"Certificates: a new {algorithm.Name} key '{key.Id}' was generated as the next server key of the listener '{listener}', " +
-                                   $"with the key pin {keyPin.ToHex()}, in the carrier '{carrier.Id}'. It is shown once somebody switches to it; until then, " +
-                                    "hand its key pin to the clients."
-                                 : $"Certificates: a new {algorithm.Name} key '{key.Id}' was generated as the server key of the listener '{listener}', " +
-                                   $"with the key pin {keyPin.ToHex()}, and is shown in the carrier '{carrier.Id}' made from it.",
+                             $"Certificates: a new {algorithm.Name} key '{key.Id}' was generated as a server key of the listener '{listener}', " +
+                             $"with the key pin {keyPin.ToHex()}, in the carrier '{carrier.Id}'" +
+                             (ValidUntil is DateTimeOffset until ? $", valid until {until:o}" : "") +
+                             (presented?.KeyPin == keyPin
+                                  ? before is not null
+                                        ? $". It is presented from now on, in place of the key pin {before.KeyPin.ToHex()}: clients that pinned only the keys before are refused from their next handshake on."
+                                        : ". It is presented from now on."
+                                  : key.HasNoStartYet
+                                        ? ". It is presented once somebody gives it a start; until then, hand its key pin to the clients."
+                                        : key.HasNotBegunAt(createdAt)
+                                              ? $". It is presented from {key.Start:o} on, where no newer key is valid then; until then, hand its key pin to the clients."
+                                              : ". A newer key is presented."),
                              "certificates", "security");
 
             if (unanswered)
@@ -679,6 +863,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                              "handshake and shows the key once the answer is yes; a no is said then.",
                             "certificates", "security");
 
+            if (presented?.KeyPin == keyPin)
+                RaiseServerKeySwitched(listener, before?.KeyPin, keyPin);
+
             Key = key;
             return true;
 
@@ -686,16 +873,167 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         #endregion
 
-        #region TrySwitchToNextKey(Listener, IfNextKeyPinIs, out Key, out Error [, out NotSaved])
+        #region TrySetServerKeyWindow(KeyPin, SetValidFrom, ValidFrom, SetValidUntil, ValidUntil, out Key, out Refusal, out Error)
 
         /// <summary>
-        /// Show a listener's announced next key from now on, where it is still
-        /// the key with the given key pin: it becomes the current one, and the
-        /// key before it is kept, no longer current, until somebody removes it.
+        /// Give a server key another start, another end, or both: null for
+        /// from when it was made, and for no end.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Taken from the next handshake on; no connection is dropped. Nothing
+        /// else moves: no other key's start or end changes with it.
+        /// </para>
+        /// <para>
+        /// Refused where the end would not be after the start, and where the
+        /// listener has a key valid now and would have none afterwards: a
+        /// listener whose keys all end is one whose clients are all refused,
+        /// which a date written by mistake is not to do. A listener that has
+        /// none valid already - every key past its end - may be given any.
+        /// Writing what a key has already is accepted and writes nothing.
+        /// </para>
+        /// </remarks>
+        /// <param name="KeyPin">The key pin of the server key.</param>
+        /// <param name="SetValidFrom">Whether its start is to be set.</param>
+        /// <param name="ValidFrom">Its start; null for from when it was made.</param>
+        /// <param name="SetValidUntil">Whether its end is to be set.</param>
+        /// <param name="ValidUntil">Its end; null for none.</param>
+        /// <param name="Key">The server key as it is now.</param>
+        /// <param name="Refusal">Why nothing was changed, as a kind of reason.</param>
+        /// <param name="Error">Why nothing was changed, in a sentence.</param>
+        public Boolean TrySetServerKeyWindow(KeyPin                              KeyPin,
+                                             Boolean                             SetValidFrom,
+                                             DateTimeOffset?                     ValidFrom,
+                                             Boolean                             SetValidUntil,
+                                             DateTimeOffset?                     ValidUntil,
+                                             [NotNullWhen(true)]  out ServerKey?  Key,
+                                             out ServerKeyRefusal                Refusal,
+                                             [NotNullWhen(false)] out String?     Error)
+        {
+
+            Key      = null;
+            Refusal  = ServerKeyRefusal.None;
+            Error    = null;
+
+            ServerKey  before;
+            ServerKey  changed;
+            KeyPin?    presentedBefore;
+            KeyPin?    presentedAfter;
+
+            storeLock.Wait();
+
+            try
+            {
+
+                if (!serverKeys.TryGetValue(KeyPin, out var key) ||
+                    !(makingKeys.Contains(key.KeyPin) || entries.ContainsKey((key.CarrierId, CertificateKind.TLSServerIdentity))))
+                {
+                    Refusal  = ServerKeyRefusal.UnknownKey;
+                    Error    = $"This {NodeName} has no server key with the key pin {KeyPin.ToHex()}.";
+                    return false;
+                }
+
+                before   = key;
+                changed  = key with {
+                               ValidFrom   = SetValidFrom  ? ValidFrom  : key.ValidFrom,
+                               ValidUntil  = SetValidUntil ? ValidUntil : key.ValidUntil
+                           };
+
+                if (!ServerKey.TryCheckWindow(changed.ValidFrom, changed.ValidUntil, changed.CreatedAt, out var wrong))
+                {
+                    Refusal  = ServerKeyRefusal.InvalidValue;
+                    Error    = $"The server key '{key.Id}' of the listener '{key.Listener}' cannot be given that window: {wrong}";
+                    return false;
+                }
+
+                if (changed == key)
+                {
+                    Key = key;
+                    return true;
+                }
+
+                var now              = Clock.GetUtcNow();
+                var presentableNow   = PresentableKeysOf(key.Listener, now, out var pastBefore);
+                presentedBefore      = presentableNow.FirstOrDefault()?.KeyPin;
+
+                serverKeys[KeyPin]   = changed;
+
+                var presentableThen  = PresentableKeysOf(key.Listener, now, out var pastAfter);
+                presentedAfter       = presentableThen.FirstOrDefault()?.KeyPin;
+
+                if (presentableNow.Count > 0 && !pastBefore &&
+                    (presentableThen.Count == 0 || pastAfter))
+                {
+
+                    serverKeys[KeyPin] = key;
+
+                    Refusal  = ServerKeyRefusal.NoValidKey;
+                    Error    = $"With that window the listener '{key.Listener}' would have no key valid now, and every client would be refused. " +
+                                "Give another key a start that has come first, or this one a later end.";
+                    return false;
+
+                }
+
+                if (!TryWriteIndex(PutBack: true, out var problem))
+                {
+
+                    serverKeys[KeyPin] = key;
+
+                    Refusal  = ServerKeyRefusal.NotSaved;
+                    Error    = $"The new window of the server key '{key.Id}' could not be written: {problem}";
+                    return false;
+
+                }
+
+            }
+            finally
+            {
+                storeLock.Release();
+            }
+
+            log.Metrological(LogLevel.Notice,
+                             $"Certificates: the server key '{changed.Id}' of the listener '{changed.Listener}', key pin {changed.KeyPin.ToHex()}, " +
+                             $"is valid {WindowText(changed)} now, {WindowText(before)} before" +
+                             (presentedAfter != presentedBefore && presentedAfter is not null
+                                  ? $". The listener presents the key pin {presentedAfter.ToHex()} from its next handshake on" +
+                                    (presentedBefore is not null ? $", in place of {presentedBefore.ToHex()}" : "") + "."
+                                  : "."),
+                             "certificates", "security");
+
+            Changed();
+
+            if (presentedAfter is not null && presentedAfter != presentedBefore)
+                RaiseServerKeySwitched(changed.Listener, presentedBefore, presentedAfter);
+
+            Key = changed;
+            return true;
+
+        }
+
+        /// <summary>
+        /// A key's window as a sentence says it.
+        /// </summary>
+        public static String WindowText(ServerKey Key)
+
+            => (Key.HasNoStartYet        ? "with no start yet"
+                : Key.ValidFrom.HasValue ? $"from {Key.ValidFrom.Value:o}"
+                                         : "from when it was made") +
+               (Key.ValidUntil.HasValue  ? $" until {Key.ValidUntil.Value:o}"
+                                         : " with no end");
+
+        #endregion
+
+        #region TrySwitchToNextKey(Listener, IfNextKeyPinIs, out Key, out Error [, out NotSaved])   (the transition)
+
+        /// <summary>
+        /// The switch of the model before keys had a start and an end: give the
+        /// key whose start lies ahead - the one with the given key pin, or the
+        /// one that begins soonest - the start now, so that it is the newest key
+        /// valid and presented from the next handshake on.
         /// </summary>
         /// <param name="Listener">The listener.</param>
-        /// <param name="IfNextKeyPinIs">The key pin the announced next key has to have; whichever it has where null.</param>
-        /// <param name="Key">The key that is current now.</param>
+        /// <param name="IfNextKeyPinIs">The key pin the key has to have; whichever begins soonest where null.</param>
+        /// <param name="Key">The key presented now.</param>
         /// <param name="Error">Why nothing was switched.</param>
         public Boolean TrySwitchToNextKey(String                              Listener,
                                           KeyPin?                             IfNextKeyPinIs,
@@ -705,35 +1043,24 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             => TrySwitchToNextKey(Listener, IfNextKeyPinIs, out Key, out Error, out _);
 
         /// <summary>
-        /// Show a listener's announced next key from now on, where it is still
-        /// the key with the given key pin - and say whether a refusal was the
-        /// index's rather than the request's.
+        /// The switch of the model before keys had a start and an end - and
+        /// whether a refusal was the index's rather than the request's.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// Asked for, never done by itself: whether every client has the next
-        /// key pin by now is known to whoever handed it out, and not to this
-        /// store. A client that has not is refused at its next handshake.
-        /// </para>
-        /// <para>
         /// <b>Compare and switch.</b> Whoever names the pin - the CSMS, which
         /// handed exactly that pin to its stations - gets that key or nothing:
-        /// the next key is compared under the same lock that switches, so a
-        /// switch and a new next key made meanwhile on the command line cannot
-        /// make it a switch to a key nobody handed out.
+        /// the key is looked up under the same lock that gives it its start.
         /// </para>
         /// <para>
-        /// One thing changes, the next key's: it stops being next and becomes
-        /// the current one from now on - never earlier than the key it takes
-        /// over from became current, so that a clock set back cannot leave the
-        /// old key the newer one. The key before is current no longer because
-        /// the newer of the two is, so there is no moment at which a switch
-        /// leaves two current keys or none.
+        /// The start given is now. The key before keeps its window: it is
+        /// valid still, and no longer the newest - where it began at the very
+        /// same moment, the key made later is the newer one.
         /// </para>
         /// </remarks>
         /// <param name="Listener">The listener.</param>
-        /// <param name="IfNextKeyPinIs">The key pin the announced next key has to have; whichever it has where null.</param>
-        /// <param name="Key">The key that is current now.</param>
+        /// <param name="IfNextKeyPinIs">The key pin the key has to have; whichever begins soonest where null.</param>
+        /// <param name="Key">The key presented now.</param>
         /// <param name="Error">Why nothing was switched.</param>
         /// <param name="NotSaved">True where the index could not be written: nothing was switched.</param>
         public Boolean TrySwitchToNextKey(String                              Listener,
@@ -761,18 +1088,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             try
             {
 
-                var next = NextKeyOf(listener);
+                var now   = Clock.GetUtcNow();
+                var soonest = NextKeyOf(listener, now);
+                var next  = IfNextKeyPinIs is null
+                                ? soonest
+                                : serverKeys.GetValueOrDefault(IfNextKeyPinIs) is ServerKey named &&
+                                  named.Listener == listener &&
+                                  named.HasNotBegunAt(now)
+                                      ? named
+                                      : null;
 
-                if (next is null)
+                if (soonest is null)
                 {
-                    Error = $"No next server key has been announced for the listener '{listener}', so there is nothing to switch to.";
+                    Error = $"No server key of the listener '{listener}' has a start ahead, so there is nothing to switch to.";
                     return false;
                 }
 
-                if (IfNextKeyPinIs is not null && next.KeyPin != IfNextKeyPinIs)
+                if (next is null)
                 {
-                    Error = $"The announced next key of the listener '{listener}' is '{next.Id}' with the key pin {next.KeyPin.ToHex()}, " +
-                            $"not the key with the key pin {IfNextKeyPinIs.ToHex()}.";
+                    Error = $"The key of the listener '{listener}' that begins next is '{soonest.Id}' with the key pin {soonest.KeyPin.ToHex()}, " +
+                            $"and no key with the key pin {IfNextKeyPinIs!.ToHex()} has a start ahead.";
                     return false;
                 }
 
@@ -782,14 +1117,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                     return false;
                 }
 
-                var current  = CurrentKeyOf(listener);
-                var now      = Clock.GetUtcNow();
+                var current  = PresentableKeysOf(listener, now, out _).FirstOrDefault();
+                var start    = now;
 
-                if (current?.CurrentSince is DateTimeOffset since && since >= now)
-                    now = since.AddTicks(1);
+                if (next.ValidUntil is DateTimeOffset end && end <= start)
+                {
+                    Error = $"The key '{next.Id}' ends at {end:o}, and would not be valid from now on.";
+                    return false;
+                }
 
                 before    = current?.KeyPin;
-                switched  = next with { IsNext = false, CurrentSince = now };
+                switched  = next with { ValidFrom = start };
 
                 serverKeys[next.KeyPin] = switched;
 
@@ -811,22 +1149,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             }
 
             log.Metrological(LogLevel.Notice,
-                             $"Certificates: the listener '{listener}' switched to the server key '{switched.Id}' with the key pin {switched.KeyPin.ToHex()}" +
-                             (before is not null ? $", which takes over from the key pin {before.ToHex()}" : "") +
-                              ". Clients that pinned only the key before are refused from their next handshake on.",
+                             $"Certificates: the listener '{listener}' switched to the server key '{switched.Id}' with the key pin {switched.KeyPin.ToHex()}, " +
+                             $"which is valid from now on" +
+                             (before is not null ? $" and taken in place of the key pin {before.ToHex()}" : "") +
+                              ". Clients that pinned only the keys before are refused from their next handshake on.",
                              "certificates", "security");
 
             Changed();
 
-            try
-            {
-                OnServerKeySwitched?.Invoke(listener, before, switched.KeyPin);
-            }
-            catch (Exception e)
-            {
-                log.Warning($"Certificates: whoever follows the server keys failed at the switch of the listener '{listener}' - {e.Message}",
-                            "certificates");
-            }
+            RaiseServerKeySwitched(listener, before, switched.KeyPin);
 
             Key = switched;
             return true;
@@ -836,78 +1167,117 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         #endregion
 
 
-        #region (private) CurrentKeyOf(Listener) / NextKeyOf(Listener) / MayCreate(Listener, AsNext, out Error)
+        #region (private) PresentableKeysOf(Listener, Now, out PastTheirEnd) / NextKeyOf(Listener, Now) / MayCreate(...) / RaiseServerKeySwitched(...)
 
         /// <summary>
-        /// The current server key of a listener: of its keys that are not the
-        /// next one and have their carrier, the one that became current last -
-        /// or null. Called under the lock.
+        /// Whether a server key has its carrier, or is being made. Called under
+        /// the lock.
         /// </summary>
-        private ServerKey? CurrentKeyOf(CertificateUsage Listener)
+        private Boolean HasCarrier(ServerKey Key)
 
-            => serverKeys.Values.Where            (key => key.Listener == Listener &&
-                                                          !key.IsNext               &&
-                                                           key.CurrentSince.HasValue &&
-                                                          (makingKeys.Contains(key.KeyPin) ||
-                                                           entries.ContainsKey((key.CarrierId, CertificateKind.TLSServerIdentity)))).
-                                 OrderByDescending(key => key.CurrentSince!.Value).
+            => makingKeys.Contains(Key.KeyPin) ||
+               entries.ContainsKey((Key.CarrierId, CertificateKind.TLSServerIdentity));
+
+        /// <summary>
+        /// The server keys a listener may present at the given moment, the one
+        /// it presents first - see <see cref="PresentableServerKeys"/>. Called
+        /// under the lock.
+        /// </summary>
+        private IReadOnlyList<ServerKey> PresentableKeysOf(CertificateUsage  Listener,
+                                                           DateTimeOffset    Now,
+                                                           out Boolean       PastTheirEnd)
+        {
+
+            var keys   = serverKeys.Values.Where(key => key.Listener == Listener && HasCarrier(key)).ToList();
+
+            var valid  = keys.Where            (key => key.IsValidAt(Now)).
+                              OrderByDescending(key => key.Start).
+                              ThenByDescending (key => key.CreatedAt).
+                              ThenBy           (key => key.Id, StringComparer.Ordinal).
+                              ToList();
+
+            if (valid.Count > 0)
+            {
+                PastTheirEnd = false;
+                return valid;
+            }
+
+            var ended  = keys.Where            (key => key.HasEndedAt(Now)).
+                              OrderByDescending(key => key.ValidUntil!.Value).
+                              ThenByDescending (key => key.Start).
+                              ThenBy           (key => key.Id, StringComparer.Ordinal).
+                              FirstOrDefault();
+
+            PastTheirEnd = ended is not null;
+
+            return ended is not null
+                       ? [ ended ]
+                       : [];
+
+        }
+
+        /// <summary>
+        /// Of the server keys of a listener whose start lies ahead, the one
+        /// that begins soonest - the "next" key of the transition - or null.
+        /// Called under the lock.
+        /// </summary>
+        private ServerKey? NextKeyOf(CertificateUsage  Listener,
+                                     DateTimeOffset    Now)
+
+            => serverKeys.Values.Where            (key => key.Listener == Listener && key.HasNotBegunAt(Now) && HasCarrier(key)).
+                                 OrderBy          (key => key.Start).
+                                 ThenByDescending (key => key.CreatedAt).
                                  ThenBy           (key => key.Id, StringComparer.Ordinal).
                                  FirstOrDefault();
 
         /// <summary>
-        /// The announced next server key of a listener, or null. Called under
-        /// the lock.
-        /// </summary>
-        private ServerKey? NextKeyOf(CertificateUsage Listener)
-
-            => serverKeys.Values.FirstOrDefault(key => key.Listener == Listener && key.IsNext);
-
-        /// <summary>
-        /// Whether a server key of a listener may be made now, as the current
-        /// one or as the next - or why not. Called under the lock.
+        /// Whether a server key of a listener may be made now with the given
+        /// start and end - or why not. Called under the lock.
         /// </summary>
         private Boolean MayCreate(CertificateUsage                  Listener,
+                                  DateTimeOffset?                   ValidFrom,
+                                  DateTimeOffset?                   ValidUntil,
                                   Boolean                           AsNext,
+                                  DateTimeOffset                    Now,
                                   [NotNullWhen(false)] out String?  Error)
         {
 
-            Error = null;
+            if (!ServerKey.TryCheckWindow(ValidFrom, ValidUntil, Now, out Error))
+                return false;
 
-            if (AsNext && NextKeyOf(Listener) is ServerKey next)
+            if (ValidUntil is DateTimeOffset end && end <= Now)
+            {
+                Error = $"The end {end:o} has passed already: the new key would never be presented.";
+                return false;
+            }
+
+            if (AsNext && serverKeys.Values.FirstOrDefault(key => key.Listener == Listener && key.HasNoStartYet && HasCarrier(key)) is ServerKey next)
             {
                 Error = $"'{next.Id}' is announced as the next server key of the listener '{Listener}' already. Switch to it, or remove its carrier, before announcing another.";
                 return false;
             }
 
-            var current = CurrentKeyOf(Listener);
-
-            // An identity shows on the listener where it is switched on, may
-            // be shown there - told the listener, or told nothing, which is
-            // every listener - and is no certificate of a server key other
-            // than the current one: a next key's, or one that was current once,
-            // is not shown.
-            var shown   = current?.CarrierId ??
-                          entries.Values.FirstOrDefault(entry => entry.Kind == CertificateKind.TLSServerIdentity &&
-                                                                 entry.HasPrivateKey                             &&
-                                                                 entry.IsActive                                  &&
-                                                                 entry.IsFor(Listener)                           &&
-                                                                 (entry.KeyPin is null || !serverKeys.ContainsKey(entry.KeyPin)))?.Id;
-
-            if (AsNext && shown is null)
-            {
-                Error = $"Nothing is shown on the listener '{Listener}' yet, so there is nothing to announce a next key after. Make the server key itself first.";
-                return false;
-            }
-
-            if (!AsNext && shown is not null)
-            {
-                Error = $"'{shown}' is shown on the listener '{Listener}' already, and a new key does not take its place by itself: every client that " +
-                         "checks it would be locked out at once. Announce the new key as the next one, hand its key pin to the clients, and switch to it.";
-                return false;
-            }
-
             return true;
 
+        }
+
+        /// <summary>
+        /// Tell whoever follows the server keys that a listener presents another
+        /// key from now on. Called outside the lock.
+        /// </summary>
+        private void RaiseServerKeySwitched(CertificateUsage  Listener,
+                                            KeyPin?           Before,
+                                            KeyPin            After)
+        {
+            try
+            {
+                OnServerKeySwitched?.Invoke(Listener, Before, After);
+            }
+            catch (Exception e)
+            {
+                log.Warning($"Certificates: whoever follows the server keys failed at the change of the listener '{Listener}' - {e.Message}",
+                            "certificates");
+            }
         }
 
         #endregion
@@ -924,10 +1294,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// Two things stay. What a listener is showing right now: a listener
         /// without its certificate stops speaking TLS, and doing that by
         /// deleting a file is not a decision anybody means to make. And the
-        /// carrier of a listener's current server key, whether or not it is
-        /// shown right now: it is what the next handshake shows once a
+        /// carrier of the server key a listener presents now, whether or not it
+        /// is shown right now: it is what the next handshake shows once a
         /// certificate issued for the key has run out, and taking it away would
-        /// hand the clients that pinned the key another one.
+        /// hand the clients that pinned the key another one. A key is taken out
+        /// once its end has passed, or another key is newer.
         /// </remarks>
         /// <param name="Targets">What is to be taken out.</param>
         /// <param name="Doing">What is done to it, as the sentence says it: "removed", "switched off", "moved".</param>
@@ -950,10 +1321,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                 }
 
                 if (CarriedKey(target) is ServerKey key &&
-                    CurrentKeyOf(key.Listener)?.KeyPin == key.KeyPin)
+                    PresentableKeysOf(key.Listener, Clock.GetUtcNow(), out _).FirstOrDefault()?.KeyPin == key.KeyPin)
                 {
-                    Error = $"'{target.Label}' carries the current server key '{key.Id}' of the listener '{key.Listener}', which its clients pinned, and is not {Doing}. " +
-                             "Announce a next key, switch to it, then try again.";
+                    Error = $"'{target.Label}' carries the server key '{key.Id}' the listener '{key.Listener}' presents now, which its clients pinned, and is not {Doing}. " +
+                             "Give it an end that has passed, or another key a start that has come, then try again.";
                     return false;
                 }
 
@@ -1023,9 +1394,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         /// <summary>
         /// The key pins whose certificates no generic choice may show: those of
-        /// every server key that is not its listener's current one - an
-        /// announced next key, which is shown once somebody switches to it, and
-        /// one that was current once, which its clients no longer pin.
+        /// every server key that is not the one its listener presents now - one
+        /// whose start lies ahead, one past its end, and one that is valid and
+        /// not the newest.
         /// </summary>
         /// <remarks>
         /// Asked by <see cref="UsableByKind"/> and <see cref="UsableFor"/>, so
@@ -1042,7 +1413,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
             try
             {
-                return [.. serverKeys.Values.Where (key => CurrentKeyOf(key.Listener)?.KeyPin != key.KeyPin).
+                var now = Clock.GetUtcNow();
+
+                return [.. serverKeys.Values.Where (key => PresentableKeysOf(key.Listener, now, out _).FirstOrDefault()?.KeyPin != key.KeyPin).
                                              Select(key => key.KeyPin)];
             }
             finally
@@ -1085,8 +1458,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                 serverKeys.Remove(key.KeyPin);
 
                 log.Metrological(LogLevel.Notice,
-                                 $"Certificates: the server key '{key.Id}' of the listener '{key.Listener}' went with its carrier '{key.CarrierId}'" +
-                                 $"{(key.IsNext ? "; no next key is announced any more" : "")}.",
+                                 $"Certificates: the server key '{key.Id}' of the listener '{key.Listener}' went with its carrier '{key.CarrierId}'.",
                                  "certificates", "security");
 
             }
@@ -1102,15 +1474,29 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// the index is read.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// One that cannot be read is named and skipped: its carrier is still
         /// in the store, and comes back as a server key from its own subject -
         /// see <see cref="ReconcileServerKeys"/>.
+        /// </para>
+        /// <para>
+        /// <b>An index of the model before</b> - a current key, an announced
+        /// next key, and keys that were current once - is read into starts and
+        /// ends that present the same key as before: the current key is valid
+        /// from when it became current; the next key has no start yet, and is
+        /// presented once somebody gives it one; a key that was current once
+        /// ended when the key after it became current - or, where that is not
+        /// known, when the current one did. Written in the new form with the
+        /// next change of the index.
+        /// </para>
         /// </remarks>
         private void ReadServerKeys(JObject Index)
         {
 
             if (Index[ServerKeysProperty] is not JObject keys)
                 return;
+
+            var old = new List<(ServerKey Key, Boolean WasNext, DateTimeOffset? CurrentSince)>();
 
             foreach (var property in keys.Properties())
             {
@@ -1126,7 +1512,51 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                     continue;
                 }
 
+                if (ServerKey.IsOfAnOldIndex(json, out var wasNext, out var currentSince))
+                    old.Add((key, wasNext, currentSince));
+
                 serverKeys[key.KeyPin] = key;
+
+            }
+
+            foreach (var listener in old.GroupBy(one => one.Key.Listener))
+            {
+
+                // Those that were current, in the order they became current.
+                var wereCurrent  = listener.Where  (one => !one.WasNext && one.CurrentSince.HasValue).
+                                            OrderBy(one => one.CurrentSince!.Value).
+                                            ToList();
+
+                var current      = wereCurrent.Count > 0 ? wereCurrent[^1].CurrentSince : null;
+
+                for (var i = 0; i < wereCurrent.Count; i++)
+                {
+
+                    var (key, _, since) = wereCurrent[i];
+
+                    serverKeys[key.KeyPin] = key with {
+                                                 ValidFrom   = since,
+                                                 ValidUntil  = i < wereCurrent.Count - 1
+                                                                   ? wereCurrent[i + 1].CurrentSince
+                                                                   : null
+                                             };
+
+                }
+
+                foreach (var (key, wasNext, since) in listener.Where(one => one.WasNext || !one.CurrentSince.HasValue))
+                {
+
+                    serverKeys[key.KeyPin] = wasNext
+                                                 ? key with { ValidFrom = ServerKey.NoStartYet }
+                                                 : key with { ValidUntil = current is DateTimeOffset end && end > key.CreatedAt
+                                                                               ? end
+                                                                               : key.CreatedAt.AddTicks(1) };
+
+                }
+
+                log.Notice($"Certificates: the server keys of the listener '{listener.Key}' were written before keys had a start and an end, with a current and a next key; " +
+                           $"they are read as keys with a start and an end that present the same key as before.",
+                           "certificates");
 
             }
 
@@ -1159,12 +1589,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// from a backup - says in its subject which key it carries and which
         /// listener it was made for, so it is told that listener again where
         /// it came back told nothing, and is a server key again. What its
-        /// subject cannot say is whether it was the current key or the next:
-        /// where the listener has no current key and this is the only one taken
-        /// back for it, it is current, because a listener with one key showed
-        /// that one; where several are, none of them is, because guessing would
-        /// hand the clients a key that may not be the one they pinned - and
-        /// that is said in the log, with every key pin, for somebody who knows.
+        /// subject cannot say is its start and its end: where the listener has
+        /// no other key and this is the only one taken back for it, it is
+        /// valid from when it was made, because a listener with one key showed
+        /// that one; where several are, none of them has a start yet, because
+        /// guessing would hand the clients a key that may not be the one they
+        /// pinned - and that is said in the log, with every key pin, for
+        /// somebody who knows.
         /// </para>
         /// </remarks>
         private void ReconcileServerKeys()
@@ -1230,8 +1661,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             foreach (var group in takenBack.GroupBy(found => found.Listener))
             {
 
-                var current = group.Count() == 1 && CurrentKeyOf(group.Key) is null;
-                var now     = Clock.GetUtcNow();
+                var current = group.Count() == 1 &&
+                              PresentableKeysOf(group.Key, Clock.GetUtcNow(), out _).Count == 0 &&
+                              !serverKeys.Values.Any(key => key.Listener == group.Key && key.KeyPin != group.First().Carrier.KeyPin);
 
                 foreach (var (carrier, listener) in group)
                 {
@@ -1242,8 +1674,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                   KeyAlgorithm.All.FirstOrDefault(algorithm => algorithm.Name == carrier.KeyAlgorithm)?.Id ?? carrier.KeyAlgorithm,
                                   carrier.ImportedAt,
                                   carrier.Id,
-                                  IsNext:        false,
-                                  CurrentSince:  current ? now : null
+                                  ValidFrom:     current ? null : ServerKey.NoStartYet
                               );
 
                     serverKeys[key.KeyPin] = key;
@@ -1252,9 +1683,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                      $"Certificates: the carrier '{carrier.Id}' was not in the index and was taken back as the server key '{key.Id}' " +
                                      $"of the listener '{listener}', with the key pin {key.KeyPin.ToHex()}" +
                                      (current
-                                          ? ", the current one: it is the only one of that listener."
-                                          : ", not the current one: which of the listener's keys was current is not in the index any more. " +
-                                            "Announce the one the clients pinned as the next key, and switch to it."),
+                                          ? ", presented: it is the only one of that listener."
+                                          : ", with no start yet: the starts and ends of the listener's keys are not in the index any more. " +
+                                            "Give the one the clients pinned a start."),
                                      "certificates", "security");
 
                 }

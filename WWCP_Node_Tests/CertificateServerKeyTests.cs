@@ -246,8 +246,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(carrier. IsFor("web"),                             Is.False, "A carrier of the station port was offered to the web interface.");
 
                 Assert.That(key.Id,            Is.EqualTo(key.KeyPin.ToHex()[..16]));
-                Assert.That(key.IsNext,        Is.False);
-                Assert.That(key.CurrentSince,  Is.EqualTo(clock.Now));
+                Assert.That(key.ValidFrom,                          Is.Null);
+                Assert.That(key.ValidUntil,                         Is.Null);
+                Assert.That(key.Start,                              Is.EqualTo(clock.Now));
+                Assert.That(store.PresentedServerKey((CertificateUsage) Listener)?.KeyPin, Is.EqualTo(key.KeyPin));
 
                 var index = Index();
 
@@ -262,57 +264,270 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
-        #region ANewKey_NeverTakesOverByItself()
+        #region SeveralKeys_TheNewestValidOneIsPresented()
 
         /// <summary>
-        /// Nothing shown: a next key has nothing to be announced after. A
-        /// current key: another one is announced as the next, never made in
-        /// its place - and only one next key at a time.
+        /// Two, three keys beside each other (Achim, 2026-12-07): a key without
+        /// a start is valid from when it was made, and the newest valid one is
+        /// presented - the keys before stay, valid, and are not presented. A
+        /// key whose start lies ahead is presented once it has come, by itself
+        /// and without anybody switching; nothing is said to whoever follows
+        /// then, because nobody changed anything.
         /// </summary>
         [Test]
-        public void ANewKey_NeverTakesOverByItself()
+        public void SeveralKeys_TheNewestValidOneIsPresented()
         {
 
-            Assert.That(store.TryCreateServerKey(Listener, null, AsNext: true, out _, out var error), Is.False);
-            Assert.That(error, Does.Contain("nothing to announce"));
+            var listener  = (CertificateUsage) Listener;
+            var told      = new List<(KeyPin? Before, KeyPin After)>();
 
-            var current = AServerKey();
+            store.OnServerKeySwitched += (_, before, after) => told.Add((before, after));
 
-            Assert.That(store.TryCreateServerKey(Listener, null, AsNext: false, out _, out error), Is.False);
-            Assert.That(error, Does.Contain("does not take its place by itself"));
+            var first     = AServerKey();
 
-            var next = AServerKey(AsNext: true);
+            clock.Advance(TimeSpan.FromHours(1));
 
-            Assert.That(store.TryCreateServerKey(Listener, null, AsNext: true, out _, out error), Is.False);
-            Assert.That(error, Does.Contain("already"));
+            var second    = AServerKey();
 
-            Assert.That(store.GetCurrentAndNextKey(Listener, out var announced)?.KeyPin, Is.EqualTo(current.KeyPin));
-            Assert.That(announced?.KeyPin,                                                Is.EqualTo(next.KeyPin));
-            Assert.That(announced?.CurrentSince,                                          Is.Null);
+            Assert.That(store.TryCreateServerKey(Listener, null, clock.Now.AddDays(7), clock.Now.AddDays(400), out var third, out var error),
+                        Is.True, error);
+
+            Assert.Multiple(() => {
+                Assert.That(store.ServerKeys(listener),                                   Has.Count.EqualTo(3));
+                Assert.That(store.PresentedServerKey(listener)?.KeyPin,                   Is.EqualTo(second.KeyPin));
+                Assert.That(store.PresentableServerKeys(listener, out var past).Select(key => key.KeyPin),
+                            Is.EqualTo(new[] { second.KeyPin, first.KeyPin }));
+                Assert.That(past,                                                         Is.False);
+                Assert.That(store.PinnedServerKeys(listener).Select(key => key.KeyPin),
+                            Is.EqualTo(new[] { second.KeyPin, third!.KeyPin, first.KeyPin }));
+                Assert.That(told,                                                         Is.EqualTo(new[] { ((KeyPin?) null, first.KeyPin), (first.KeyPin, second.KeyPin) }));
+            });
+
+            clock.Advance(TimeSpan.FromDays(7));
+
+            Assert.Multiple(() => {
+                Assert.That(store.PresentedServerKey(listener)?.KeyPin,                   Is.EqualTo(third!.KeyPin));
+                Assert.That(told,                                                         Has.Count.EqualTo(2));
+                Assert.That(store.CarrierOf(first),                                       Is.Not.Null, "an older key was thrown away");
+            });
 
         }
 
         #endregion
 
-        #region AnIdentityForEveryListener_CountsAsShown()
+        #region AStartOrAnEnd_IsWritten_AndNeverLeavesAListenerWithoutAValidKey()
+
+        /// <summary>
+        /// A start and an end are written and survive a restart; an end not
+        /// after the start, and a window that would leave the listener no key
+        /// valid now, are refused and change nothing; an unknown key is said
+        /// to be unknown. Writing what a key has already writes nothing.
+        /// </summary>
+        [Test]
+        public void AStartOrAnEnd_IsWritten_AndNeverLeavesAListenerWithoutAValidKey()
+        {
+
+            var listener  = (CertificateUsage) Listener;
+            var first     = AServerKey();
+
+            clock.Advance(TimeSpan.FromHours(1));
+
+            var second    = AServerKey();
+            var end       = clock.Now.AddDays(30);
+
+            Assert.That(store.TrySetServerKeyWindow(second.KeyPin, false, null, true, end, out var changed, out var refusal, out var error),
+                        Is.True, error);
+            Assert.That(changed!.ValidUntil, Is.EqualTo(end));
+
+            Assert.That(store.TrySetServerKeyWindow(second.KeyPin, true, end.AddDays(1), false, null, out _, out refusal, out error), Is.False);
+            Assert.That(refusal, Is.EqualTo(ServerKeyRefusal.InvalidValue));
+
+            clock.Advance(TimeSpan.FromMinutes(1));
+
+            // Ending the first is fine: the second is valid.
+            Assert.That(store.TrySetServerKeyWindow(first.KeyPin, false, null, true, clock.Now, out _, out refusal, out error), Is.True, error);
+
+            // Ending the second now too would leave none.
+            Assert.That(store.TrySetServerKeyWindow(second.KeyPin, false, null, true, clock.Now, out _, out refusal, out error), Is.False);
+            Assert.Multiple(() => {
+                Assert.That(refusal,                                        Is.EqualTo(ServerKeyRefusal.NoValidKey));
+                Assert.That(store.ServerKeyOf(second.KeyPin)?.ValidUntil,   Is.EqualTo(end), "a refused window was kept");
+            });
+
+            var unknown = KeyPin.FromSHA256(SHA256.HashData("somebody else's key"u8));
+
+            Assert.That(store.TrySetServerKeyWindow(unknown, true, null, false, null, out _, out refusal, out _), Is.False);
+            Assert.That(refusal, Is.EqualTo(ServerKeyRefusal.UnknownKey));
+
+            var again = AStore();
+
+            Assert.Multiple(() => {
+                Assert.That(again.ServerKeyOf(second.KeyPin)?.ValidUntil,   Is.EqualTo(end));
+                Assert.That(again.ServerKeyOf(first.KeyPin)?.ValidUntil,    Is.EqualTo(clock.Now));
+                Assert.That(again.PresentedServerKey(listener)?.KeyPin,     Is.EqualTo(second.KeyPin));
+                Assert.That(again.PinnedServerKeys(listener).Select(key => key.KeyPin), Is.EqualTo(new[] { second.KeyPin }));
+            });
+
+        }
+
+        #endregion
+
+        #region WithNoKeyValid_TheOneThatEndedLast_IsPresented_AndSaidEachHour()
+
+        /// <summary>
+        /// Where every key's end has passed, the one whose end passed last is
+        /// presented rather than nothing - a date passing is no reason to stop
+        /// speaking TLS - and an error is said in the log once an hour.
+        /// </summary>
+        [Test]
+        public void WithNoKeyValid_TheOneThatEndedLast_IsPresented_AndSaidEachHour()
+        {
+
+            var listener  = (CertificateUsage) Listener;
+
+            Assert.That(store.TryCreateServerKey(Listener, null, null, clock.Now.AddDays(10), out var older, out var error), Is.True, error);
+
+            clock.Advance(TimeSpan.FromHours(1));
+
+            Assert.That(store.TryCreateServerKey(Listener, null, null, clock.Now.AddDays(5),  out var newer, out error), Is.True, error);
+
+            using var chooser = new ListenerCertificate(store, listener, log);
+
+            Assert.That(chooser.Choose()?.Key?.KeyPin, Is.EqualTo(newer!.KeyPin));
+
+            clock.Advance(TimeSpan.FromDays(6));
+
+            Assert.That(chooser.Choose()?.Key?.KeyPin, Is.EqualTo(older!.KeyPin), "the newer key is presented past its end while the older one is valid");
+
+            clock.Advance(TimeSpan.FromDays(6));
+
+            var shown = chooser.Choose();
+            chooser.Choose();
+
+            Assert.Multiple(() => {
+                Assert.That(shown?.Key?.KeyPin,                         Is.EqualTo(older!.KeyPin), "not the key whose end passed last");
+                Assert.That(shown?.IsPastItsEnd,                        Is.True);
+                Assert.That(shown?.IsCarrier,                           Is.True);
+                Assert.That(log.Recent(200).Count(entry => entry.Message.Contains("No server key of")), Is.EqualTo(1));
+            });
+
+            clock.Advance(TimeSpan.FromMinutes(61));
+            chooser.Choose();
+
+            Assert.That(log.Recent(200).Count(entry => entry.Message.Contains("No server key of")), Is.EqualTo(2));
+
+        }
+
+        #endregion
+
+        #region AnOldIndex_IsReadAsStartsAndEnds()
+
+        /// <summary>
+        /// An index written by a node that knew a current and a next key is
+        /// read into starts and ends that present the same key: the current one
+        /// valid from when it became current, the next one without a start yet,
+        /// one that was current before ended when the current one began.
+        /// </summary>
+        [Test]
+        public void AnOldIndex_IsReadAsStartsAndEnds()
+        {
+
+            var listener  = (CertificateUsage) Listener;
+            var former    = AServerKey();
+
+            clock.Advance(TimeSpan.FromHours(1));
+
+            var current   = AServerKey();
+            var next      = AServerKey(AsNext: true);
+
+            var formerSince   = former. CreatedAt;
+            var currentSince  = current.CreatedAt;
+
+            // As the node before wrote it.
+            var index = Index();
+
+            foreach (var (key, wasNext, since) in new[] { (former, false, (DateTimeOffset?) formerSince), (current, false, currentSince), (next, true, null) })
+            {
+                var json = (JObject) index["serverKeys"]![key.KeyPin.ToHex()]!;
+                json.Remove("validFrom");
+                json.Remove("validUntil");
+                json["next"]         = wasNext;
+                json["currentSince"] = since?.ToString("o");
+            }
+
+            File.WriteAllText(Path.Combine(directory, CertificateStore.IndexFileName), index.ToString());
+
+            var again = AStore();
+
+            Assert.Multiple(() => {
+                Assert.That(again.PresentedServerKey(listener)?.KeyPin,            Is.EqualTo(current.KeyPin));
+                Assert.That(again.ServerKeyOf(current.KeyPin)?.ValidFrom,          Is.EqualTo(currentSince));
+                Assert.That(again.ServerKeyOf(current.KeyPin)?.ValidUntil,         Is.Null);
+                Assert.That(again.ServerKeyOf(former. KeyPin)?.ValidUntil,         Is.EqualTo(currentSince));
+                Assert.That(again.ServerKeyOf(next.   KeyPin)?.HasNoStartYet,      Is.True);
+                Assert.That(again.GetCurrentAndNextKey(listener, out var soonest)?.KeyPin, Is.EqualTo(current.KeyPin));
+                Assert.That(soonest?.KeyPin,                                       Is.EqualTo(next.KeyPin));
+            });
+
+        }
+
+        #endregion
+
+        #region TheTransitionsNextKey_HasNoStartYet_AndOneAtATime()
+
+        /// <summary>
+        /// The calls of the model before still work: a key made "as the next"
+        /// has no start yet and is not presented, a second one is refused while
+        /// it waits, and the switch gives it the start now.
+        /// </summary>
+        [Test]
+        public void TheTransitionsNextKey_HasNoStartYet_AndOneAtATime()
+        {
+
+            var current = AServerKey();
+            var next    = AServerKey(AsNext: true);
+
+            Assert.That(store.TryCreateServerKey(Listener, null, AsNext: true, out _, out var error), Is.False);
+            Assert.That(error, Does.Contain("already"));
+
+            Assert.Multiple(() => {
+                Assert.That(next.HasNoStartYet,                                              Is.True);
+                Assert.That(store.GetCurrentAndNextKey(Listener, out var announced)?.KeyPin, Is.EqualTo(current.KeyPin));
+                Assert.That(announced?.KeyPin,                                                Is.EqualTo(next.KeyPin));
+            });
+
+        }
+
+        #endregion
+
+        #region AServerKey_IsPresentedBeforeAnIdentityForEveryListener()
 
         /// <summary>
         /// An identity told nothing may be shown on every listener, the station
-        /// port among them: a server key does not take its place by itself.
+        /// port among them; a server key made for the port is presented there
+        /// in its place, from its start.
         /// </summary>
         [Test]
-        public void AnIdentityForEveryListener_CountsAsShown()
+        public void AServerKey_IsPresentedBeforeAnIdentityForEveryListener()
         {
 
             using var key      = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             var request        = new CertificateRequest("CN=gateway.example.org", key, HashAlgorithmName.SHA256);
             using var identity = request.CreateSelfSigned(clock.Now.AddDays(-1), clock.Now.AddDays(90));
 
-            Assert.That(store.Import(identity.Export(X509ContentType.Pkcs12)!, CertificateKind.TLSServerIdentity, null, null, out _, out var error),
+            Assert.That(store.Import(identity.Export(X509ContentType.Pkcs12)!, CertificateKind.TLSServerIdentity, null, null, out var generic, out var error),
                         Is.True, error);
 
-            Assert.That(store.TryCreateServerKey(Listener, null, AsNext: false, out _, out error), Is.False);
-            Assert.That(store.TryCreateServerKey(Listener, null, AsNext: true,  out _, out error), Is.True, error);
+            using var chooser = new ListenerCertificate(store, (CertificateUsage) Listener, log);
+
+            Assert.That(chooser.Choose()?.Entry.Id, Is.EqualTo(generic!.Id));
+
+            Assert.That(store.TryCreateServerKey(Listener, null, clock.Now.AddDays(1), null, out var serverKey, out error), Is.True, error);
+            Assert.That(chooser.Choose()?.Entry.Id, Is.EqualTo(generic.Id), "a key was presented before its start");
+
+            clock.Advance(TimeSpan.FromDays(1));
+
+            Assert.That(chooser.Choose()?.Entry.Id, Is.EqualTo(serverKey!.CarrierId));
 
         }
 
@@ -341,7 +556,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Assert.Multiple(() => {
                 Assert.That(switched?.KeyPin,                                        Is.EqualTo(next.KeyPin));
-                Assert.That(switched?.CurrentSince,                                  Is.EqualTo(clock.Now));
+                Assert.That(switched?.ValidFrom,                                     Is.EqualTo(clock.Now));
                 Assert.That(store.GetCurrentAndNextKey(Listener, out var announced)?.KeyPin, Is.EqualTo(next.KeyPin));
                 Assert.That(announced,                                               Is.Null);
                 Assert.That(told?.Listener.ToString(),                               Is.EqualTo(Listener));
@@ -396,7 +611,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var next     = AServerKey(AsNext: true);
 
             Assert.That(store.Remove(current.CarrierId, out var error), Is.False);
-            Assert.That(error, Does.Contain("current server key"));
+            Assert.That(error, Does.Contain("presents now"));
             Assert.That(store.CarrierOf(current), Is.Not.Null);
 
             Assert.That(store.Remove(next.CarrierId, out error), Is.True, error);
@@ -489,7 +704,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// Without its index, a store takes its carriers back as server keys of
         /// the listener their subjects name, told that listener again - the one
-        /// key of a listener as its current key, several as none.
+        /// key of a listener as presented, several with no start yet.
         /// </summary>
         [Test]
         public void ALostIndex_CostsWhichKeyWasCurrent_AndNoMore()
@@ -513,8 +728,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var thrice  = AStore();
 
             Assert.That(thrice.ServerKeys(Listener),                             Has.Count.EqualTo(2));
-            Assert.That(thrice.GetCurrentAndNextKey(Listener, out var next),     Is.Null);
-            Assert.That(next,                                                    Is.Null);
+            Assert.That(thrice.ServerKeys(Listener).All(key => key.HasNoStartYet), Is.True);
+            Assert.That(thrice.GetCurrentAndNextKey(Listener, out _),            Is.Null);
 
         }
 
@@ -574,6 +789,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.That(store.UsableFor   (CertificateKind.TLSServerIdentity, Listener).Select(entry => entry.Id), Is.EqualTo(new[] { current.CarrierId }));
             Assert.That(store.UsableByKind(CertificateKind.TLSServerIdentity).          Select(entry => entry.Id), Is.EqualTo(new[] { current.CarrierId }));
             Assert.That(store.CarrierOf(next)!.IsActive, Is.True);
+
+            clock.Advance(TimeSpan.FromMinutes(1));
 
             Assert.That(store.TrySwitchToNextKey(Listener, next.KeyPin, out _, out var error), Is.True, error);
 

@@ -87,7 +87,9 @@ export interface MessageServer {
         hasCertificate:      boolean;
         /** What a client pins to reach this port: 64 hexadecimal digits, or null on an unencrypted one. */
         keyPin?:             string | null;
-        /** The key pin of the announced next key, to be handed to the clients before the switch. */
+        /** The key pins of the port's keys whose end has not passed, the one presented first: what its clients are to have pinned. */
+        keyPins?:            string[];
+        /** The key pin of the key whose start lies ahead and comes first. */
         nextKeyPin?:         string | null;
         ssh:                 boolean;
         sshPort?:            number | null;

@@ -289,9 +289,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
                    : null;
 
         /// <summary>
-        /// The key pin of the announced next server key of the port, to be
-        /// handed to its clients before the switch - or null where none was
-        /// announced.
+        /// The key pins of the port's server keys whose end has not passed -
+        /// the one presented now first, then by their start, the latest first:
+        /// what its clients are to have pinned. Empty on an unencrypted port.
+        /// </summary>
+        public IReadOnlyList<KeyPin>       KeyPins
+            => tls
+                   ? [.. node.Certificates.PinnedServerKeys(ServerCertificate.Listener).Select(key => key.KeyPin)]
+                   : [];
+
+        /// <summary>
+        /// The key pin of the port's server key whose start lies ahead and
+        /// comes first - the "next key" of the model before keys had a start
+        /// and an end - or null where there is none.
         /// </summary>
         public KeyPin?                     NextKeyPin
         {
