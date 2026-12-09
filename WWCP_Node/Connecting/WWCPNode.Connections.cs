@@ -1086,8 +1086,35 @@ namespace cloud.charging.open.protocols.WWCP.Node
                          PasswordMayBeSent: password is not null || (totp is not null && !totpIsBound),
                          Connection.URL.Host.ToString(),
                          Connection.URL.Port ?? IPPort.Parse(22),
-                         Awaiting: ForTest ? null : Connection.SshAwaitingHostKey
+                         Awaiting:  ForTest ? null : Connection.SshAwaitingHostKey,
+                         CAs:       Connection.SshHostCAs,
+                         Clock:     TimeProvider
                      );
+
+            // A host certificate is evidence of whom the station talks to: the
+            // first one in the metrological log, and every other one after it,
+            // with its CA - and another one than before is told to the CSMS
+            // (Achim, 2026-12-09). Not for a test: it is no connection.
+            if (!ForTest)
+            {
+
+                var where = $"The server of '{Connection.Description.FirstText()}' ({Connection.URL})";
+
+                Trust.OnCertified += blob => {
+
+                    var change = ObserveSSHHostCertificate("ssh",
+                                                           $"ssh://{Connection.URL.Host}:{Connection.URL.Port ?? IPPort.Parse(22)}",
+                                                           where,
+                                                           blob,
+                                                           TimeProvider.GetUtcNow(),
+                                                           TagsOf(Connection, "connections", "ssh", "security"));
+
+                    if (change is { IsFirst: false })
+                        SshSecurityEvent(Connection, "CsmsHostCertificateChanged", $"'{Connection.Id}': {change.TechInfo}");
+
+                };
+
+            }
 
             // The station's DNS client resolves the server's name, as it
             // resolves a WebSocket's: never the operating system's resolver.
@@ -1471,7 +1498,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         protected static String WhatItBelieves(SshHostKeyTrust Trust)
 
             => Trust.Pinned is not null
-                   ? $"its server must show one of the host keys pinned ({Trust.Pinned})" +
+                   ? $"its server must show one of the host keys pinned or a host certificate of one of its CAs ({Trust.Pinned})" +
                      (Trust.OnPinMismatch != SshOnPinMismatch.Refuse && !Trust.PasswordMayBeSent
                           ? $", and another one is believed all the same ({Trust.OnPinMismatch})"
                           : "")
@@ -2660,7 +2687,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 Step(sshTrust.Pinned is not null ? "info" : "warning",
                      sshTrust.Pinned is not null
-                         ? $"Its server must show one of the host keys pinned: {sshTrust.Pinned}."
+                         ? $"Its server must show one of the host keys pinned or a host certificate of one of its CAs for {sshTrust.Host}: {sshTrust.Pinned}."
                          : sshTrust.Learned is String learned
                                ? $"Its server must show the host key learned on its first connection, {learned}, which is on probation."
                                : "No host key is pinned. Whatever key the server shows is said below and believed for this test; " +
@@ -3326,7 +3353,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                          ? $"The server showed the host key {ShownKey()}, which is none of those pinned; it was believed all the same, as OnPinMismatch " +
                            $"says '{Trust.OnPinMismatch}'. A host key pin is the only check of the server, so it may be anybody."
                          : Trust.Pinned is not null
-                               ? $"The server showed the host key {ShownKey()}, one of those pinned."
+                               ? Trust.Certified &&
+                                 SshCertificate.TryParse(Trust.ShownBlob ?? [], out var shownCertificate) && shownCertificate is not null
+                                     ? $"The server showed the host key {ShownKey()} with a host certificate of its CA {shownCertificate.CaFingerprint} " +
+                                       $"(serial {shownCertificate.Serial}, key id '{shownCertificate.KeyId}', valid until {shownCertificate.ValidBefore:yyyy-MM-ddTHH:mm:ssZ})."
+                                     : $"The server showed the host key {ShownKey()}, one of those pinned."
                                : $"The server showed the host key {ShownKey()}. None is pinned, so it was believed for this test. Pin it to decide yourself.");
 
                 StepAt(TestStages.ClientAuthentication, "notice", $"The server let '{Login.Username}' in.");

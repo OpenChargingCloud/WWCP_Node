@@ -19,10 +19,13 @@
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Illias;
+
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 
 using cloud.charging.open.protocols.WWCP.Node.Logging;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
+using cloud.charging.open.protocols.WWCP.Node.Connections;
 
 #endregion
 
@@ -244,23 +247,78 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                               NTSServerSSH?  Now)
         {
 
-            static (String[] Pins, String[] CAs) HeldTo(NTSServerSSH? SSH)
+            static (IReadOnlyList<String> Pins, IReadOnlyList<String> CAs) HeldTo(NTSServerSSH? SSH)
 
                 => SSH is null || SSH.IsShared
                        ? ([], [])
-                       : (SSH.Pins.Order(StringComparer.Ordinal).ToArray(),
-                          SSH.CAs. Order(StringComparer.Ordinal).ToArray());
+                       : (SSH.Pins, SSH.CAs);
 
             var before  = HeldTo(Was);
             var after   = HeldTo(Now);
 
-            if (before.Pins.SequenceEqual(after.Pins, StringComparer.Ordinal) &&
-                before.CAs. SequenceEqual(after.CAs,  StringComparer.Ordinal))
+            return SSHPinsChange(before.Pins, before.CAs, after.Pins, after.CAs);
+
+        }
+
+        /// <summary>
+        /// How the host keys and CAs a server over SSH is held to changed, as a
+        /// sentence ends with it; null where they did not. The order they are
+        /// written in is no change.
+        /// </summary>
+        internal static String? SSHPinsChange(IEnumerable<String>  WasPins,
+                                              IEnumerable<String>  WasCAs,
+                                              IEnumerable<String>  NowPins,
+                                              IEnumerable<String>  NowCAs)
+        {
+
+            var wasPins  = WasPins.Order(StringComparer.Ordinal).ToArray();
+            var wasCAs   = WasCAs. Order(StringComparer.Ordinal).ToArray();
+            var nowPins  = NowPins.Order(StringComparer.Ordinal).ToArray();
+            var nowCAs   = NowCAs. Order(StringComparer.Ordinal).ToArray();
+
+            if (wasPins.SequenceEqual(nowPins, StringComparer.Ordinal) &&
+                wasCAs. SequenceEqual(nowCAs,  StringComparer.Ordinal))
             {
                 return null;
             }
 
-            return $"held to {HeldToText(after.Pins, after.CAs)} from now on, and was to {HeldToText(before.Pins, before.CAs)} before";
+            return $"held to {HeldToText(nowPins, nowCAs)} from now on, and was to {HeldToText(wasPins, wasCAs)} before";
+
+        }
+
+        /// <summary>
+        /// What the server of an ssh:// connection is held to was changed:
+        /// into the metrological log, by whoever changed it, and to the CSMS
+        /// where it was not the CSMS (Achim, 2026-12-09).
+        /// </summary>
+        private void WhenSshHostKeysChanged(ConnectionEntry  Connection,
+                                            String?          Before,
+                                            String?          Origin)
+        {
+
+            if (SSHPinsChange(ConnectionEntry.KeysOf(Before), ConnectionEntry.CAsOf(Before),
+                              Connection.SshHostKeys,         Connection.SshHostCAs) is not String change)
+                return;
+
+            Log.Metrological(LogLevel.Notice,
+                             $"The server of '{Connection.Description.FirstText()}' ({Connection.URL}) is {change} over SSH{ChangeOrigin.By(Origin)}.",
+                             JSONObject.Create(
+                                 new JProperty("connection",  Connection.Id),
+                                 new JProperty("hostKeys",    new JArray(Connection.SshHostKeys)),
+                                 new JProperty("hostCAs",     new JArray(Connection.SshHostCAs)),
+                                 new JProperty("before",      new JObject(
+                                                                  new JProperty("hostKeys",  new JArray(ConnectionEntry.KeysOf(Before))),
+                                                                  new JProperty("hostCAs",   new JArray(ConnectionEntry.CAsOf(Before)))
+                                                              )),
+                                 Origin is not null
+                                     ? new JProperty("origin", Origin)
+                                     : null
+                             ),
+                             TagsOf(Connection, "connections", "ssh", "config", "security"));
+
+            if (!ChangeOrigin.IsOCPP(Origin))
+                SshSecurityEvent(Connection, "ReconfigurationOfSecurityParameters",
+                                 $"'{Connection.Id}': host keys and CAs changed{ChangeOrigin.By(Origin)}");
 
         }
 

@@ -52,6 +52,12 @@ export function onThePage(server: DNSServer): DNSServer {
 }
 
 
+/** Whether a name server is asked over SSH. */
+export function isOverSSH(server: Pick<DNSServerEntry, 'transport'>): boolean {
+    return server.transport.toUpperCase() === 'SSH';
+}
+
+
 /**
  * Whether a row of the page is a name server: one with an address, or one over
  * an OCPP connection. An empty row is not sent.
@@ -99,6 +105,13 @@ export function entryOf(server: DNSServerEntry): SentDNSServer {
         transport:            server.transport,
         queryTimeoutSeconds:  server.queryTimeoutSeconds
     };
+
+    // Over SSH, how and what its host key is held to: left out, the node
+    // would hold it to nothing from then on. Only over SSH, which the node
+    // refuses it on anything else.
+    if (isOverSSH(server) && server.ssh !== undefined)
+        entry.ssh = { ...server.ssh, ...(server.ssh.hostKeyPins ? { hostKeyPins: [ ...server.ssh.hostKeyPins ] } : {}),
+                                     ...(server.ssh.hostCAs     ? { hostCAs:     [ ...server.ssh.hostCAs ] }     : {}) };
 
     return isEncrypted(server.transport)
                ? withPins(entry, pinsIn(server))

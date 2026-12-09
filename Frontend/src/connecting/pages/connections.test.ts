@@ -470,6 +470,38 @@ describe('the Connections page', () => {
 
     });
 
+    it('shows and saves the SSH CAs of an ssh:// connection beside its host keys, among them as known_hosts writes them', async () => {
+
+        const root = await opened(() => {
+            const station = anSshStation();
+            return { ...station,
+                     connections: [ { ...station.connections[0]!, sshHostKey: 'SHA256:pinned, @cert-authority SHA256:theCA' }, station.connections[1]! ] };
+        });
+
+        assert.equal(root.querySelector('[data-host-key="c1"]')?.textContent?.trim(),  'SHA256:pinned');
+        assert.equal(root.querySelector('[data-host-cas="c1"]')?.textContent?.trim(),  'SHA256:theCA');
+        assert.equal(field(root, 'form[data-edit="c1"]', 'sshHostKey').value,          'SHA256:pinned', 'a CA was offered as a host key');
+        assert.equal(field(root, 'form[data-edit="c1"]', 'sshHostCAs').value,          'SHA256:theCA');
+
+        submit(root, 'form[data-edit="c1"]');
+        await until(() => lastSaved !== null, 'the connection was not saved');
+
+        assert.equal(lastSaved!.sshHostKey,          'SHA256:pinned, @cert-authority SHA256:theCA', 'the CA did not go among the host keys');
+        assert.equal(lastSaved!.sshHostKeyAsShown,   'SHA256:pinned, @cert-authority SHA256:theCA', 'what the page showed was not sent as it was');
+
+        lastSaved = null;
+        await until(() => root.querySelector('[data-note="c1"]')?.textContent === 'Saved.', 'the save was not said');
+
+        field(root, 'form[data-edit="c1"]', 'sshHostKey').value = '';
+        field(root, 'form[data-edit="c1"]', 'sshHostCAs').value = ' SHA256:other, @cert-authority SHA256:another ';
+
+        submit(root, 'form[data-edit="c1"]');
+        await until(() => lastSaved !== null, 'the connection was not saved again');
+
+        assert.equal(lastSaved!.sshHostKey,          '@cert-authority SHA256:other, @cert-authority SHA256:another', 'a CA typed with its marker got it twice');
+
+    });
+
     it('shows how the server of a wss:// connection is known: by its key pins, by a key pin learned on probation, or by its CA', async () => {
 
         const root   = await opened(aKeyPinnedStation);

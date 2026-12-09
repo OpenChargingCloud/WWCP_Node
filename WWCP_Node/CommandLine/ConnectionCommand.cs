@@ -139,7 +139,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                         if (Arguments[1] == "confirm-key")
                         {
 
-                            if (!cli.Node.Connections.TryConfirmKey(id, who, Arguments.Length == 4 ? Arguments[3] : null, out var confirmed, out var error))
+                            if (!cli.Node.Connections.TryConfirmKey(id, who, Arguments.Length == 4 ? Arguments[3] : null, out var confirmed, out var error, ChangeOrigin.CLI(who)))
                                 return Task.FromResult<String[]>([ error ]);
 
                             cli.Node.Log.Notice($"{cli.Caller.Asker} confirmed the key {confirmed} of connection '{id}' at the command line.",

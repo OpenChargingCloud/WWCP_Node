@@ -627,6 +627,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             // What each server was held to, to tell what a hand changed in the
             // file - of a connection that goes where it went.
             var pinsChanged = new List<(ConnectionEntry Connection, protocols.WWCP.Node.Configuration.ServerPins? Before)>();
+            var keysChanged = new List<(ConnectionEntry Connection, String? Before)>();
 
             lock (updateLock)
             {
@@ -695,12 +696,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                         !(was.Pins ?? protocols.WWCP.Node.Configuration.ServerPins.None).SameAs(entry.Pins))
                         pinsChanged.Add((entry.Copy(), was.Pins));
 
+                    if (was.URL == entry.URL && entry.IsSSH && was.SshHostKey != entry.SshHostKey)
+                        keysChanged.Add((entry.Copy(), was.SshHostKey));
+
                 }
 
             }
 
             foreach (var (connection, pinsBefore) in pinsChanged)
                 TellServerPins(connection, pinsBefore, ChangeOrigin.File);
+
+            foreach (var (connection, keysBefore) in keysChanged)
+                TellSshHostKeys(connection, keysBefore, ChangeOrigin.File);
 
             // Told outside the lock, as after every change.
             if (OnConnectionsChanged is Action changed)
@@ -838,6 +845,43 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 catch (Exception e)
                 {
                     Notice(LogLevel.Warning, $"Telling that '{Connection.Description.FirstText()}' holds its server to something else failed: {e.Message}");
+                }
+            }
+
+        }
+
+        /// <summary>
+        /// What the server of an ssh:// connection is held to - its host keys
+        /// and CAs - was changed: the connection as it is now, its host keys
+        /// as they were written before (null for none), and who changed it -
+        /// see ChangeOrigin -, or null where nobody said. Told when somebody
+        /// changed it through TryUpdateConnection, a signed pin set or the
+        /// confirmation of a key, and for every connection a reload found
+        /// changed in the file ("file") - of a connection that still goes where
+        /// it went. A key learned on first use is told by news of its own.
+        /// </summary>
+        public event Action<ConnectionEntry, String?, String?>? OnSshHostKeysChanged;
+
+        /// <summary>
+        /// Tell OnSshHostKeysChanged, outside the lock.
+        /// </summary>
+        private void TellSshHostKeys(ConnectionEntry  Connection,
+                                     String?          Before,
+                                     String?          Origin)
+        {
+
+            if (OnSshHostKeysChanged is not Action<ConnectionEntry, String?, String?> changed)
+                return;
+
+            foreach (var listener in changed.GetInvocationList().Cast<Action<ConnectionEntry, String?, String?>>())
+            {
+                try
+                {
+                    listener(Connection, Before, Origin);
+                }
+                catch (Exception e)
+                {
+                    Notice(LogLevel.Warning, $"Telling that '{Connection.Description.FirstText()}' holds its SSH server to something else failed: {e.Message}");
                 }
             }
 
@@ -2115,6 +2159,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             // lock is let go.
             ConnectionEntry?                               pinsChanged  = null;
             protocols.WWCP.Node.Configuration.ServerPins?  pinsBefore   = null;
+            ConnectionEntry?                               keysChanged  = null;
+            String?                                        keysBefore   = null;
 
             if (!ConnectionEntry.Validate(Description, URL, ConnectionType, OCPPVersion,
                                           out var url, out var type, out var version, out Error, NodeNoun))
@@ -2474,12 +2520,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                     pinsBefore   = was.Pins;
                 }
 
+                if (was.URL == entry.URL && entry.IsSSH && was.SshHostKey != entry.SshHostKey)
+                {
+                    keysChanged  = entry.Copy();
+                    keysBefore   = was.SshHostKey;
+                }
+
                 Error = null;
 
             }
 
             if (pinsChanged is not null)
                 TellServerPins(pinsChanged, pinsBefore, Origin);
+
+            if (keysChanged is not null)
+                TellSshHostKeys(keysChanged, keysBefore, Origin);
 
             return true;
 
@@ -2746,16 +2801,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// <param name="Learned">The host key that was learned on probation and is among them, or the one that is not; null where none was learned.</param>
         /// <param name="Confirmed">Whether the host key learned on probation is among them.</param>
         /// <param name="Error">Why they were not taken.</param>
+        /// <param name="Origin">Who sent the pin set - see ChangeOrigin -, or null where nobody said: told with OnSshHostKeysChanged.</param>
         public Boolean TryTakeSignedHostKeys(String                           Id,
                                              String                           HostKeys,
                                              UInt64                           Version,
                                              out String?                      Learned,
                                              out Boolean                      Confirmed,
-                                             [NotNullWhen(false)] out String? Error)
+                                             [NotNullWhen(false)] out String? Error,
+                                             String?                          Origin   = null)
         {
 
             Learned    = null;
             Confirmed  = false;
+
+            ConnectionEntry? keysChanged = null;
+            String?          keysBefore  = null;
 
             lock (updateLock)
             {
@@ -2809,10 +2869,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                             ? $"; they confirm the one learned on its first connection ({Learned}), and its probation ends."
                                             : $"; the one learned on its first connection ({Learned}) is not among them, so that server is not believed any more."));
 
+                if (was.SshHostKey != entry.SshHostKey)
+                {
+                    keysChanged  = entry.Copy();
+                    keysBefore   = was.SshHostKey;
+                }
+
                 Error = null;
-                return true;
 
             }
+
+            if (keysChanged is not null)
+                TellSshHostKeys(keysChanged, keysBefore, Origin);
+
+            return true;
 
         }
 

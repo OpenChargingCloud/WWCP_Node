@@ -170,6 +170,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             Connections.KnownCertificateIds  = () => Certificates.ByKind(CertificateKind.TLSIdentity).Select(entry => entry.Id);
             Connections.OnNotice            += (level, message) => Log.Log(level, message, [.. LogTags, "connections"]);
+            Connections.OnSshHostKeysChanged += WhenSshHostKeysChanged;
 
             // How the servers this node connects to over wss:// are believed by
             // their key pins, where they are.

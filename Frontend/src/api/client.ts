@@ -251,6 +251,8 @@ export interface DNSServerEntry extends PinKeys {
     queryTimeoutSeconds:  number | null;
     /** Over an OCPP connection: which one - and then no address and no port are sent. */
     ocpp?:                DNSOverOCPPEntry;
+    /** Over SSH: how, and what its host key is held to - only where its transport is SSH. */
+    ssh?:                 NTSServerSSH;
     /**
      * What the page showed the server held to, in the keys above: the node
      * changes only what was changed on the page, and keeps what the server
@@ -271,6 +273,13 @@ export interface DNSServer extends DNSServerEntry {
     ocppStatus?:      string | null;
     /** Over an OCPP connection: the connection it is asked over now, none where there is none. */
     ocppConnection?:  string | null;
+    /** Over SSH: what its last attempt came to (Accepted, PinMismatch, Untrusted, ...), none before the first. */
+    sshStatus?:       string | null;
+    /** Over SSH: the SHA-256 fingerprint of the host key it showed last - the certified key, where it showed a certificate. */
+    sshHostKey?:      string | null;
+    /** Over SSH: what the host key it showed last came to. */
+    sshJudgement?:    { at: string; status: string; hostKey: string; matched: boolean; accepted: boolean; why: string;
+                        hostCertificate?: SSHHostCertificateChange } | null;
     heldTo?:     ServerPins | null;
     judgement?:  ServerJudgement | null;
     known?:      KnownServer | null;
@@ -1140,6 +1149,16 @@ export interface NTSServerSSH {
     onMismatch?:   'refuse' | 'record' | 'accept';
     /** "shared": the key exchange goes over the SSH connection the node shares with the server's host, with its login and the host key it is held to: none of the above then. Left out, "dedicated". */
     connection?:   'dedicated' | 'shared';
+}
+
+/**
+ * A host certificate an SSH server was believed with by one of its CAs, where
+ * it is another than before: the certificate, and the one before with its CA.
+ */
+export interface SSHHostCertificateChange {
+    certificate:  { fingerprint: string; ca: string; serial: string; keyId: string; validBefore: string };
+    previously?:  string;
+    previousCA?:  string;
 }
 
 /** What the host key a time server showed over SSH came to. */

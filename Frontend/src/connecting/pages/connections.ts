@@ -1,4 +1,4 @@
-import { connectionsAPI as api, type ConnectionIdentity, type ConnectionState, type ConnectionTest, type ConnectionTestAsks, type ConnectionToSave, type LoginToSave, type EncodingOfAConnection, type HTTPVersionOfAConnection, type SignatureFormatsOfAConnection, type ConnectionPeer, type FoundService, type FoundServices, type StationConnection, type StationConnections, inEnglish, textOf } from '../api/connections';
+import { connectionsAPI as api, type ConnectionIdentity, type ConnectionState, type ConnectionTest, type ConnectionTestAsks, type ConnectionToSave, type LoginToSave, type EncodingOfAConnection, type HTTPVersionOfAConnection, type SignatureFormatsOfAConnection, type ConnectionPeer, type FoundService, type FoundServices, type StationConnection, type StationConnections, inEnglish, sshHostCAsOf, sshHostKeysOf, sshHostKeysWith, textOf } from '../api/connections';
 import { auth } from '../auth';
 import { credentialsPanel } from './authentication';
 import { peersPanel } from './peers';
@@ -450,12 +450,26 @@ export const connectionsPage: Page = {
 
                 <label>Host keys of its server
                     <input type="text" name="sshHostKey" class="mono"
-                           placeholder="SHA256:... or ssh-ed25519 AAAA..." value="${entry?.sshHostKey ?? ''}"
+                           placeholder="SHA256:... or ssh-ed25519 AAAA..." value="${sshHostKeysOf(entry?.sshHostKey).join(', ')}"
                            ?disabled=${!mayManage} />
                     <span class="hint">
                         For an <code>ssh://</code> URL only: the SHA-256 fingerprints or public-key lines its server
                         may show, separated by commas - two while it changes its key. Testing says which key it shows.
                         MD5 fingerprints are not taken.
+                    </span>
+                </label>
+
+                <label>SSH CAs of its server
+                    <input type="text" name="sshHostCAs" class="mono"
+                           placeholder="SHA256:... of the CA's key" value="${sshHostCAsOf(entry?.sshHostKey).join(', ')}"
+                           ?disabled=${!mayManage} />
+                    <span class="hint">
+                        For an <code>ssh://</code> URL only: the SHA-256 fingerprints - or public-key lines - of the SSH CAs
+                        whose host certificates (OpenSSH certificates) its server is believed by, beside the host keys above:
+                        one for the host of the URL, valid now. Where one is set, nothing is learned on first use. The first
+                        certificate, every other one after it and another CA go into the metrological log; another
+                        certificate than before is told to the CSMS. A change of the host keys or CAs goes into the
+                        metrological log too.
                     </span>
                 </label>
 
@@ -1057,7 +1071,9 @@ export const connectionsPage: Page = {
                         ${entry.transport === 'ssh' ? html`
                             <dt>Host keys</dt>
                             <dd>${entry.sshHostKey !== undefined
-                                      ? html`<code class="wrap" data-host-key="${entry.id}">${entry.sshHostKey}</code>${(entry.sshHostKeysVersion ?? 0) > 0
+                                      ? html`${sshHostKeysOf(entry.sshHostKey).length > 0
+                                                  ? html`<code class="wrap" data-host-key="${entry.id}">${sshHostKeysOf(entry.sshHostKey).join(', ')}</code>`
+                                                  : html`<span class="hint" data-host-key="${entry.id}">none - believed by its CAs</span>`}${(entry.sshHostKeysVersion ?? 0) > 0
                                             ? html` <span class="hint">from the signed pin set of version ${entry.sshHostKeysVersion}</span>`
                                             : nothing}`
                                       : entry.sshAwaitingHostKey !== undefined
@@ -1071,6 +1087,10 @@ export const connectionsPage: Page = {
                                             : entry.sshTrustOnFirstUse === 'HostKey'
                                                   ? html`<span class="hint" data-host-key="${entry.id}">none pinned yet - the first one its server shows is learned, on probation</span>`
                                                   : html`<span class="hint" data-host-key="${entry.id}">none pinned - not connected</span>`}</dd>
+                            ${sshHostCAsOf(entry.sshHostKey).length > 0 ? html`
+                                <dt>SSH CAs</dt>
+                                <dd><code class="wrap" data-host-cas="${entry.id}">${sshHostCAsOf(entry.sshHostKey).join(', ')}</code></dd>
+                            ` : nothing}
                         ` : nothing}
                         ${entry.secure && entry.inbound !== true ? html`
                             <dt>Its server</dt>
@@ -1763,6 +1783,7 @@ export const connectionsPage: Page = {
             // one it has, which the first connection may have written down
             // since this page last asked.
             const hostKey  = form.querySelector<HTMLInputElement>('[name="sshHostKey"]');
+            const hostCAs  = form.querySelector<HTMLInputElement>('[name="sshHostCAs"]');
 
             const probation = Number(form.querySelector<HTMLInputElement>('[name="sshProbationTime"]')?.value ?? '600');
 
@@ -1800,8 +1821,8 @@ export const connectionsPage: Page = {
 
             return {
                 ...certificate,
-                sshHostKey:          hostKey?.value.trim() ?? '',
-                ...(id !== undefined && hostKey !== null ? { sshHostKeyAsShown: hostKey.defaultValue.trim() } : {}),
+                sshHostKey:          sshHostKeysWith(hostKey?.value ?? '', hostCAs?.value ?? ''),
+                ...(id !== undefined && hostKey !== null ? { sshHostKeyAsShown: sshHostKeysWith(hostKey.defaultValue, hostCAs?.defaultValue ?? '') } : {}),
                 sshTrustOnFirstUse:  (form.querySelector<HTMLSelectElement>('[name="sshTrustOnFirstUse"]')?.value ?? 'None') as 'None' | 'HostKey',
                 sshOnPinMismatch:    (form.querySelector<HTMLSelectElement>('[name="sshOnPinMismatch"]')?.value ?? 'Refuse') as 'Refuse' | 'Record' | 'Accept',
                 sshProbationTime:    Number.isFinite(probation) ? probation : 600,

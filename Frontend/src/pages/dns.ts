@@ -4,10 +4,12 @@ import { config } from '../config';
 import { must } from '../html';
 import type { Page } from '../router';
 import { mayButNot, reloadButton, shell } from '../shell';
-import { errorMessage, formatValue, humanizeKey, numberField, numberFrom, whileSaving } from '../ui';
+import { errorMessage, formatTimestamp, formatValue, humanizeKey, numberField, numberFrom, whileSaving } from '../ui';
 import { typedSinceDrawn, unsaved } from '../unsaved';
 import { html, live, nothing, render, repeat, type TemplateResult } from '../view';
-import { allServersTake, entryOf, isEncrypted, isListed, isOverOCPP, onThePage, oneServerTakes, sentOf } from './dnsServers';
+import { allServersTake, entryOf, isEncrypted, isListed, isOverOCPP, isOverSSH, onThePage, oneServerTakes, sentOf } from './dnsServers';
+import { sshHeldToText } from './ntsServers';
+import { readSSHFieldset, sshFieldset } from './sshBlock';
 import { keysOf, pinsIn, saysAnything, withPins, type StoreOffers } from './pins';
 import { certificateVerdictView, heldToView, judgementView, pinsFieldset, readPinsFieldset, shownView, storeOffers } from './pinViews';
 
@@ -359,6 +361,15 @@ export const dnsPage: Page = {
                                          <i class="fa-solid fa-certificate"></i>
                                      </button>`
                               : nothing}
+                        ${isOverSSH(server)
+                              ? html`<button type="button" class="btn small" data-ssh="${index}"
+                                             title="How it is reached over SSH, and what its host key is held to"
+                                             aria-label="How it is reached over SSH, and what its host key is held to"
+                                             ?disabled=${!mayChange}
+                                             @click=${() => editSSH(server)}>
+                                         <i class="fa-solid fa-key"></i>
+                                     </button>`
+                              : nothing}
                         <button type="button" class="btn small" data-ask="${index}"
                                 title="Ask this server, and only this one"
                                 ?disabled=${!mayTest}
@@ -370,6 +381,10 @@ export const dnsPage: Page = {
 
                     ${overOCPP
                           ? ocppStatusView(server)
+                          : nothing}
+
+                    ${isOverSSH(server)
+                          ? sshStatusView(server, index)
                           : nothing}
 
                     ${!encrypted && !overOCPP && configuration.settings.encryptedOnly
@@ -417,6 +432,107 @@ export const dnsPage: Page = {
                     `)}
                 </select>
             `;
+
+        }
+
+        /**
+         * What a name server over SSH is held to - as the list on screen has it
+         * -, and what its last attempt came to: its status, the host key it
+         * showed, and the host certificate it was believed with where that was
+         * another one than before.
+         */
+        function sshStatusView(server: DNSServer, index: number): TemplateResult {
+
+            const saved        = asTheNodeHasIt(server);
+            const certificate  = saved?.sshJudgement?.hostCertificate;
+
+            return html`
+                <div class="server-certificate small" data-ssh-state="${index}">
+                    <span data-ssh-held="${index}">${sshHeldToText(server.ssh ?? {})}</span>
+                    ${saved === undefined
+                          ? html`<span class="muted">not saved yet</span>`
+                          : saved.sshStatus
+                                ? html`<span class="chip ${saved.sshStatus === 'Accepted' ? 'ok' : 'warn'}">${saved.sshStatus}</span>`
+                                : html`<span class="muted">not asked yet</span>`}
+                    ${saved?.sshHostKey
+                          ? html`<span class="fingerprint" title="SHA-256 fingerprint of the host key it showed last">${saved.sshHostKey}</span>`
+                          : nothing}
+                    ${certificate
+                          ? html`<span data-ssh-certificate="${index}">
+                                     host certificate ${certificate.certificate.fingerprint} of the CA ${certificate.certificate.ca},
+                                     serial ${certificate.certificate.serial}, valid until ${formatTimestamp(certificate.certificate.validBefore)}${certificate.previously
+                                         ? `, before ${certificate.previously}${certificate.previousCA && certificate.previousCA !== certificate.certificate.ca ? ` of the CA ${certificate.previousCA}` : ''}`
+                                         : ''}
+                                 </span>`
+                          : nothing}
+                </div>
+            `;
+
+        }
+
+        /**
+         * Say how one name server is reached over SSH and what its host key is
+         * held to - its host keys and SSH CAs -, in a dialog: into the list on
+         * screen, which "Save" below sends with everything else.
+         */
+        function editSSH(server: DNSServer): void {
+
+            const name    = server.address.includes(':') ? `[${server.address}]:${server.port}` : `${server.address}:${server.port}`;
+            const dialog  = document.createElement('dialog');
+
+            dialog.className = 'test-dialog server-dialog';
+
+            document.body.appendChild(dialog);
+
+            /** Shut it and take it away - both, as not every browser fires "close". */
+            const dismiss = (): void => { dialog.close(); dialog.remove(); };
+
+            function take(event: SubmitEvent): void {
+
+                event.preventDefault();
+
+                const index = servers.indexOf(server);
+
+                if (index >= 0) {
+                    const ssh   = readSSHFieldset(event.currentTarget as HTMLFormElement) ?? {};
+                    const held  = { ...server, ssh };
+                    keys.set(held, keyOf(server));
+                    servers[index] = held;
+                }
+
+                dismiss();
+                draw();
+
+            }
+
+            render(dialog, html`
+
+                <h2><i class="fa-solid fa-key"></i> ${name} over SSH</h2>
+
+                <form id="ssh-form" class="form-stack" @submit=${take}>
+
+                    ${sshFieldset(server.ssh, {
+                          what:         'name server',
+                          usualUser:    null,
+                          offerNone:    false,
+                          goesOverSSH:  'every query'
+                      })}
+
+                    <div class="form-actions">
+                        <button type="submit" class="btn primary">Take it into the list</button>
+                        <button type="button" class="btn" id="ssh-cancel" @click=${dismiss}>Cancel</button>
+                    </div>
+
+                    <span class="hint">The ${config.nodeName} is told when the list is saved, with "Save" under the settings.</span>
+
+                </form>
+
+            `);
+
+            dialog.addEventListener('close',  dismiss);
+            dialog.addEventListener('cancel', dismiss);
+
+            dialog.showModal();
 
         }
 

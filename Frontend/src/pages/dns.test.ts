@@ -207,6 +207,61 @@ describe('the DNS page', () => {
     });
 
 
+    it('shows a name server over SSH by what it is held to and its host certificate, keeps its SSH block, and edits it in a dialog', async () => {
+
+        const pinA = 'SHA256:' + 'A'.repeat(43);
+        const caC  = 'SHA256:' + 'C'.repeat(43);
+        const caD  = 'SHA256:' + 'D'.repeat(43);
+        const root = await opened(configuration => {
+            configuration.limits.transports = [ 'UDP', 'TCP', 'TLS', 'HTTPS', 'SSH' ];
+            configuration.servers = [ { id: 'ns1', address: '192.0.2.54', port: 22, transport: 'SSH', queryTimeoutSeconds: null,
+                                        ssh: { hostKeyPins: [ pinA ], hostCAs: [ caC ] },
+                                        sshStatus: 'Accepted', sshHostKey: pinA,
+                                        sshJudgement: { at: '2026-12-09T12:00:00Z', status: 'Accepted', hostKey: pinA, matched: true, accepted: true,
+                                                        why: 'its host certificate for 192.0.2.54 was signed by its CA',
+                                                        hostCertificate: { certificate: { fingerprint: 'SHA256:' + 'N'.repeat(43), ca: caC, serial: '7',
+                                                                                          keyId: 'resolver', validBefore: '2027-01-08T12:00:00Z' },
+                                                                           previously: 'SHA256:' + 'E'.repeat(43), previousCA: caD } } } ] as DNSConfiguration['servers'];
+        });
+
+        const state = root.querySelector('[data-ssh-state="0"]')!.textContent!.replace(/\s+/g, ' ');
+
+        assert.match(state, new RegExp(`held to ${pinA}, the CA ${caC}`));
+        assert.match(state, /Accepted/);
+        assert.match(state, new RegExp(`host certificate SHA256:N{43} of the CA ${caC}, serial 7`));
+        assert.match(state, new RegExp(`before SHA256:E{43} of the CA ${caD}`));
+
+        // Saved with the settings, it keeps how it is reached over SSH.
+        root.querySelector<HTMLFormElement>('#dns-form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+        await until(() => told.some(update => update.servers !== undefined), 'the servers were not saved');
+
+        assert.deepEqual((told.find(update => update.servers !== undefined)!.servers![0] as { ssh?: unknown }).ssh,
+                         { hostKeyPins: [ pinA ], hostCAs: [ caC ] }, 'the save would have held it to nothing');
+
+        told.length = 0;
+        await until(() => root.querySelector('#form-note')?.textContent === 'Saved, and in effect.', 'the save was not said');
+
+        // Another CA beside it, and no key: into the list, then saved.
+        root.querySelector<HTMLButtonElement>('[data-ssh="0"]')!.click();
+        await until(() => document.querySelector('dialog #ssh-form') !== null, 'the SSH dialog did not open');
+
+        const dialog = document.querySelector('dialog')!;
+
+        dialog.querySelector<HTMLTextAreaElement>('[name="sshHostKeyPins"]')!.value = '';
+        dialog.querySelector<HTMLTextAreaElement>('[name="sshHostCAs"]')!.value     = `${caC}, ${caD}`;
+        dialog.querySelector<HTMLFormElement>('#ssh-form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+
+        await until(() => document.querySelector('dialog #ssh-form') === null, 'the SSH dialog did not close');
+
+        assert.match(root.querySelector('[data-ssh-held="0"]')!.textContent!, new RegExp(`the CA ${caC}, the CA ${caD}`), 'the list does not show what was taken into it');
+
+        root.querySelector<HTMLFormElement>('#dns-form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+        await until(() => told.some(update => update.servers !== undefined), 'the servers were not saved again');
+
+        assert.deepEqual((told.find(update => update.servers !== undefined)!.servers![0] as { ssh?: unknown }).ssh, { hostCAs: [ caC, caD ] });
+
+    });
+
     it('sends with the settings whether only encrypted name servers are asked', async () => {
 
         const root = await opened();

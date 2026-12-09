@@ -16,7 +16,7 @@ everyPageIn(new URL('./', import.meta.url), {
 
     withForms:    [ 'account.ts', 'certificates.ts', 'dns.ts', 'nts.ts', 'ssh.ts' ],
 
-    dialogForms:  [ 'pins-form', 'query-form', 'server-form', 'usages-form' ],
+    dialogForms:  [ 'pins-form', 'query-form', 'server-form', 'ssh-form', 'usages-form' ],
 
     notDrafts:    { 'login.ts': 'signing in is the way in, and nothing typed there is the node\'s to lose' }
 

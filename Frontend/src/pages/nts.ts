@@ -10,6 +10,7 @@ import { typedSinceDrawn, unsaved } from '../unsaved';
 import { html, keyed, live, nothing, render, repeat, type TemplateResult } from '../view';
 import { displayNameOf, firstLanguage, isGroupId, labelOf, NewGroupTab, type DisplayNameRow } from './ntsGroups';
 import { correctionText, modeText, nameTaken, readable, refreshSet, refreshText, sentOf, sshHeldToText, sshText, withServer, withoutServer, type UsualPorts } from './ntsServers';
+import { readSSHFieldset, sshFieldset } from './sshBlock';
 import { asShown, draftOf, withPins, type StoreOffers } from './pins';
 import { certificateVerdictView, heldToView, pinsFieldset, readPinsFieldset, storeOffers } from './pinViews';
 
@@ -1197,10 +1198,21 @@ export const ntsPage: Page = {
                 if (shown !== null)
                     entry.pinsAsShown = asShown(shown.heldTo);
 
-                // And its key exchange over SSH, which the dialog does not
-                // change: left out, it would go over TLS from then on.
-                if (shown?.ssh)
-                    entry.ssh = { ...shown.ssh };
+                // And its key exchange over SSH, as the dialog says it - with
+                // the host keys and CAs it is held to (Achim, 2026-12-09).
+                const ssh = readSSHFieldset(form);
+
+                if (ssh !== undefined)
+                    entry.ssh = ssh;
+
+                // And its mode and the versions of NTP it is asked in, which
+                // the dialog does not change: left out, a server of NTP over
+                // SSH would be one of NTS, and asked in NTPv4 alone.
+                if (shown?.mode && shown.mode !== 'NTS' && shown.mode !== 'NTSSSH')
+                    entry.mode = shown.mode;
+
+                if (shown?.versions?.length)
+                    entry.versions = [ ...shown.versions ];
 
                 void tell(withServer(list, index, withPins(entry, pins.draft)));
 
@@ -1232,8 +1244,8 @@ export const ntsPage: Page = {
                 ${shown?.ssh
                       ? html`<p class="notice small" id="server-over-ssh">
                                  ${shown.mode === 'NTPSSH' ? 'Its NTP goes' : 'Its key exchange goes'} over SSH, <code>${sshText(shown.ssh, shown.hostname, shown.mode)}</code>,
-                                 ${sshHeldToText(shown.ssh)}. That is kept as it is: the configuration file and a CSMS
-                                 change it. The NTS-KE server and port and what a certificate is held to do not apply.
+                                 ${sshHeldToText(shown.ssh)}, as "Over SSH" below says. The NTS-KE server and port and what a
+                                 certificate is held to do not apply.
                              </p>`
                       : nothing}
 
@@ -1355,6 +1367,13 @@ export const ntsPage: Page = {
                         Ask this server
                         <span class="hint">Switched off, it stays in the list and is not asked.</span>
                     </label>
+
+                    ${sshFieldset(shown?.ssh, {
+                          what:         'time server',
+                          usualUser:    shown?.mode === 'NTPSSH' ? 'ntp' : 'ntske',
+                          offerNone:    true,
+                          goesOverSSH:  shown?.mode === 'NTPSSH' ? 'its NTP' : 'its key exchange'
+                      })}
 
                     ${pinsFieldset(draftOf(shown?.heldTo), {
                           service:  'nts',

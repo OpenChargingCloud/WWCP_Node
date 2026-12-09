@@ -483,6 +483,67 @@ describe('the NTS page', () => {
 
     });
 
+    it('edits the whole SSH block of a time server in its dialog: port, user, host keys, SSH CAs, mismatch and the shared connection', async () => {
+
+        const pinA = 'SHA256:' + 'A'.repeat(43);
+        const caC  = 'SHA256:' + 'C'.repeat(43);
+        const caD  = 'SHA256:' + 'D'.repeat(43);
+        const root = await opened({}, configuration => {
+            configuration.timeSources![1]!.ssh  = { port: 2222, hostKeyPins: [ pinA ], hostCAs: [ caC ] };
+            configuration.timeSources![1]!.mode = 'NTPSSH';
+        });
+
+        async function edited(change: (dialog: HTMLDialogElement) => void) {
+            told.length = 0;
+            root.querySelector<HTMLButtonElement>('[data-edit="1"]')!.click();
+            await until(() => document.querySelector('dialog #server-form') !== null, 'the dialog did not open');
+            const dialog = document.querySelector('dialog')!;
+            change(dialog);
+            dialog.querySelector<HTMLFormElement>('#server-form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+            await until(() => told.some(update => update.servers !== undefined), 'the server was not saved');
+            document.querySelector('dialog')?.remove();
+            return told.find(update => update.servers !== undefined)!.servers![1]!;
+        }
+
+        const set = (dialog: HTMLDialogElement, name: string, value: string) => {
+            dialog.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`[name="${name}"]`)!.value = value;
+        };
+
+        // As it is: what the dialog shows is what is sent back - and its mode.
+        const kept = await edited(dialog => {
+            assert.equal(dialog.querySelector<HTMLSelectElement>('[name="sshConnection"]')!.value,   'dedicated');
+            assert.equal(dialog.querySelector<HTMLInputElement>('[name="sshPort"]')!.value,          '2222');
+            assert.equal(dialog.querySelector<HTMLInputElement>('[name="sshUser"]')!.placeholder,    'ntp', 'NTP over SSH signs in as "ntp"');
+            assert.equal(dialog.querySelector<HTMLTextAreaElement>('[name="sshHostKeyPins"]')!.value, pinA);
+            assert.equal(dialog.querySelector<HTMLTextAreaElement>('[name="sshHostCAs"]')!.value,     caC);
+        });
+
+        assert.deepEqual(kept.ssh, { port: 2222, hostKeyPins: [ pinA ], hostCAs: [ caC ] });
+        assert.equal(kept.mode, 'NTPSSH', 'the dialog would have made NTP over SSH a key exchange of NTS');
+
+        // Another CA, another user, no key, recorded mismatches.
+        const changed = await edited(dialog => {
+            set(dialog, 'sshUser',         'time');
+            set(dialog, 'sshHostKeyPins',  '');
+            set(dialog, 'sshHostCAs',      `${caC}\n${caD}`);
+            set(dialog, 'sshOnMismatch',   'record');
+            set(dialog, 'sshPort',         '22');
+        });
+
+        assert.deepEqual(changed.ssh, { user: 'time', hostCAs: [ caC, caD ], onMismatch: 'record' });
+
+        // The connection shared with its host's SSH peer: nothing else counts.
+        const shared = await edited(dialog => set(dialog, 'sshConnection', 'shared'));
+
+        assert.deepEqual(shared.ssh, { connection: 'shared' });
+
+        // And not over SSH at all.
+        const none = await edited(dialog => set(dialog, 'sshConnection', ''));
+
+        assert.equal(none.ssh, undefined);
+
+    });
+
     it('names a server\'s key exchange server, and keeps every other server\'s', async () => {
 
         const root = await opened({}, configuration => {

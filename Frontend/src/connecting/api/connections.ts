@@ -90,7 +90,12 @@ export interface StationConnection {
      * there for the node's own key. Each from when on, where it says.
      */
     identities?:         ConnectionIdentity[];
-    /** The host keys the server of an ssh:// connection may show, separated by commas; none where nothing is pinned. */
+    /**
+     * The host keys the server of an ssh:// connection may show, separated by
+     * commas, and the SSH CAs whose host certificates for its host it is
+     * believed by, written among them as OpenSSH writes one in known_hosts:
+     * "@cert-authority SHA256:..."; none where nothing is pinned.
+     */
     sshHostKey?:         string;
     /** Whether an ssh:// connection that pins nothing learns the first host key shown, on probation. */
     sshTrustOnFirstUse?: 'None' | 'HostKey' | 'Ask';
@@ -305,7 +310,7 @@ export interface ConnectionToSave {
     certificateId:       string | null;
     /** The identities it names; where they are sent, they go before "certificateId". */
     identities?:         ConnectionIdentity[];
-    /** The host keys typed, separated by commas: "" for none. */
+    /** The host keys typed, separated by commas, and the CAs typed among them as "@cert-authority SHA256:...": "" for none. */
     sshHostKey?:         string;
     sshTrustOnFirstUse?: 'None' | 'HostKey' | 'Ask';
     sshOnPinMismatch?:   'Refuse' | 'Record' | 'Accept';
@@ -652,3 +657,38 @@ export const connectionsAPI = {
     }
 
 };
+
+/** What marks an SSH CA among the host keys of a connection, as OpenSSH marks one in known_hosts. */
+export const certAuthorityMarker = '@cert-authority';
+
+/** The entries of a set of host keys as it is written: separated by commas or line breaks. */
+function entriesOf(text: string | undefined): string[] {
+    return (text ?? '').split(/[,\r\n]+/).map(entry => entry.trim()).filter(entry => entry !== '');
+}
+
+/** Whether an entry of a set of host keys is an SSH CA. */
+function isCertAuthority(entry: string): boolean {
+    return entry.toLowerCase().startsWith(certAuthorityMarker) &&
+           (entry.length === certAuthorityMarker.length || /\s/.test(entry[certAuthorityMarker.length]!));
+}
+
+/** The host keys of a set as it is written, without its CAs. */
+export function sshHostKeysOf(text: string | undefined): string[] {
+    return entriesOf(text).filter(entry => !isCertAuthority(entry));
+}
+
+/** The SSH CAs of a set of host keys as it is written, without their marker. */
+export function sshHostCAsOf(text: string | undefined): string[] {
+    return entriesOf(text).filter(isCertAuthority).map(entry => entry.slice(certAuthorityMarker.length).trim());
+}
+
+/**
+ * The host keys of a connection as they are sent: the keys as they were
+ * typed, then each CA typed - with or without its marker - behind
+ * "@cert-authority"; "" for none.
+ */
+export function sshHostKeysWith(keys: string, cas: string): string {
+    const typedCAs = entriesOf(cas).map(ca => isCertAuthority(ca) ? ca.slice(certAuthorityMarker.length).trim() : ca).
+                                    filter(ca => ca !== '');
+    return [ keys.trim(), ...typedCAs.map(ca => `${certAuthorityMarker} ${ca}`) ].filter(part => part !== '').join(', ');
+}

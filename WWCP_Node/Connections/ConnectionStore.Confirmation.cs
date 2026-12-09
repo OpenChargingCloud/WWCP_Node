@@ -170,14 +170,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// <param name="Expected">The fingerprint or key pin that was shown to whoever confirms it; another one waiting now is not confirmed. Null for whichever waits.</param>
         /// <param name="Confirmed">The fingerprint or key pin confirmed.</param>
         /// <param name="Error">Why nothing was confirmed.</param>
+        /// <param name="Origin">Who confirmed it - see ChangeOrigin -, or null where nobody said: told with OnSshHostKeysChanged.</param>
         public Boolean TryConfirmKey(String?                           Id,
                                      String                            ConfirmedBy,
                                      String?                           Expected,
                                      out String?                       Confirmed,
-                                     [NotNullWhen(false)] out String?  Error)
+                                     [NotNullWhen(false)] out String?  Error,
+                                     String?                           Origin   = null)
         {
 
             Confirmed = null;
+
+            ConnectionEntry? keysChanged = null;
+            String?          keysBefore  = null;
 
             lock (updateLock)
             {
@@ -262,10 +267,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                        $"'{was.Description.FirstText()}': {ConfirmedBy} confirmed the {(was.IsSSH ? "host key" : "key pin")} {Confirmed}, which is pinned " +
                         "from now on; the connection is made again with it.");
 
+                if (entry.IsSSH && was.SshHostKey != entry.SshHostKey)
+                {
+                    keysChanged  = entry.Copy();
+                    keysBefore   = was.SshHostKey;
+                }
+
                 Error = null;
-                return true;
 
             }
+
+            if (keysChanged is not null)
+                TellSshHostKeys(keysChanged, keysBefore, Origin);
+
+            return true;
 
         }
 

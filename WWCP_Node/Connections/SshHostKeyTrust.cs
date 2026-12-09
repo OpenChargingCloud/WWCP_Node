@@ -129,6 +129,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         private          Boolean         mismatched;
         private          String?         awaiting;
         private          Boolean         isAwaiting;
+        private          String?         certificateRefused;
+        private          Boolean         certifiedLast;
+        private readonly TimeProvider    clock;
 
         #endregion
 
@@ -146,9 +149,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// </summary>
         public String?                Pinned
 
-            => Pins.Count > 0
-                   ? String.Join(", ", Pins)
+            => IsHeld
+                   ? String.Join(", ", Pins.Concat(CAs.Select(ca => $"the CA {ca}")))
                    : null;
+
+        /// <summary>
+        /// The SSH CAs whose host certificates for the host are believed, by
+        /// their SHA-256 fingerprints; none where none is.
+        /// </summary>
+        public IReadOnlyList<String>  CAs                  { get; private set; }
+
+        /// <summary>
+        /// Whether the server is held to a host key or a CA: nothing is learned
+        /// on first use then.
+        /// </summary>
+        public Boolean                IsHeld
+
+            => Pins.Count > 0 || CAs.Count > 0;
 
         /// <summary>
         /// Whether the host key of the first handshake is learned where
@@ -196,17 +213,44 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// </summary>
         public Boolean                OnProbation
 
-            => Pins.Count == 0 && Learned is not null;
+            => !IsHeld && Learned is not null;
 
         /// <summary>
-        /// The SHA-256 fingerprint of the host key shown last; null before any.
+        /// The SHA-256 fingerprint of the host key shown last - of the key a
+        /// host certificate certifies, where it showed one -; null before any.
         /// </summary>
         public String?                Shown
         {
             get
             {
                 lock (lockObject)
-                    return lastShown is null ? null : SshFingerprint.Sha256(lastShown);
+                    return lastShown is null ? null : SshFingerprint.Sha256(KeyOf(lastShown));
+            }
+        }
+
+        /// <summary>
+        /// Whether the host key shown last was believed by a host certificate
+        /// of one of the CAs, rather than by a pinned key.
+        /// </summary>
+        public Boolean                Certified
+        {
+            get
+            {
+                lock (lockObject)
+                    return certifiedLast;
+            }
+        }
+
+        /// <summary>
+        /// The host key shown last as it was shown - a certificate, where it
+        /// showed one -; null before any.
+        /// </summary>
+        public Byte[]?                ShownBlob
+        {
+            get
+            {
+                lock (lockObject)
+                    return lastShown;
             }
         }
 
@@ -305,6 +349,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// </summary>
         public event Action<String, String?, Boolean>?  OnAwaiting;
 
+        /// <summary>
+        /// The server was believed by a host certificate of one of its CAs: the
+        /// host key as it was shown, the certificate. At every handshake.
+        /// </summary>
+        public event Action<Byte[]>?  OnCertified;
+
         #endregion
 
         #region Constructor(s)
@@ -320,20 +370,29 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// <param name="Host">The server's host name.</param>
         /// <param name="Port">The server's port.</param>
         /// <param name="Awaiting">The fingerprint of a host key that waits for an admin to confirm it; null for none.</param>
-        public SshHostKeyTrust(IReadOnlyList<String>  Pins,
-                               String?                Learned,
-                               SshTrustOnFirstUse     TrustOnFirstUse,
-                               SshOnPinMismatch       OnPinMismatch,
-                               Boolean                PasswordMayBeSent,
-                               String                 Host,
-                               IPPort                 Port,
-                               String?                Awaiting = null)
+        /// <param name="CAs">The SHA-256 fingerprints of the SSH CAs whose host certificates for the host are believed; none for none.</param>
+        /// <param name="Clock">The clock a host certificate has to be valid by; the system's for none.</param>
+        public SshHostKeyTrust(IReadOnlyList<String>   Pins,
+                               String?                 Learned,
+                               SshTrustOnFirstUse      TrustOnFirstUse,
+                               SshOnPinMismatch        OnPinMismatch,
+                               Boolean                 PasswordMayBeSent,
+                               String                  Host,
+                               IPPort                  Port,
+                               String?                 Awaiting  = null,
+                               IReadOnlyList<String>?  CAs       = null,
+                               TimeProvider?           Clock     = null)
         {
 
-            this.awaiting         = Pins.Count == 0 ? Awaiting : null;
+            this.CAs              = CAs ?? [];
+            this.clock            = Clock ?? TimeProvider.System;
+
+            var held              = Pins.Count > 0 || this.CAs.Count > 0;
+
+            this.awaiting         = held ? null : Awaiting;
 
             this.Pins             = Pins;
-            this.learned          = Pins.Count == 0 ? Learned : null;
+            this.learned          = held ? null : Learned;
             this.TrustOnFirstUse  = TrustOnFirstUse;
             this.OnPinMismatch    = OnPinMismatch;
             this.PasswordMayBeSent  = PasswordMayBeSent;
@@ -364,17 +423,33 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             String?  awaitedBefore  = null;
             var      awaitingIsNew  = false;
 
+            var certified = false;
+
             lock (lockObject)
             {
 
-                lastShown   = HostKeyBlob;
-                mismatched  = false;
-                isAwaiting  = false;
+                lastShown           = HostKeyBlob;
+                mismatched          = false;
+                isAwaiting          = false;
+                certificateRefused  = null;
+                certifiedLast       = false;
 
-                if (policy is not null)
+                if (IsHeld)
                 {
 
-                    believed = policy.Verify(Host, Port, HostKeyBlob);
+                    // A pinned key believes a server that shows it certified.
+                    var key   = KeyOf(HostKeyBlob);
+
+                    believed  = policy is not null &&
+                                (policy.Verify(Host, Port, HostKeyBlob) ||
+                                 (key != HostKeyBlob && policy.Verify(Host, Port, key)));
+
+                    if (!believed && CAs.Count > 0)
+                    {
+                        believed       = IsCertified(HostKeyBlob, out certificateRefused);
+                        certified      = believed;
+                        certifiedLast  = believed;
+                    }
 
                     if (!believed && OnPinMismatch != SshOnPinMismatch.Refuse && !PasswordMayBeSent)
                     {
@@ -421,6 +496,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             }
 
+            if (certified)
+                OnCertified?.Invoke(HostKeyBlob);
+
             if (learnedNow is not null)
                 OnLearned?.Invoke(learnedNow);
 
@@ -441,22 +519,76 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
-        #region TakePins(Pins)
+        #region TakePins(Pins, CAs = null)
 
         /// <summary>
-        /// Believe the server by the given pins from now on - those of a signed pin set - and forget what
+        /// Believe the server by the given pins and CAs from now on - those of a signed pin set - and forget what
         /// was learned: the next handshake is held to them.
         /// </summary>
-        public void TakePins(IReadOnlyList<String> Pins)
+        public void TakePins(IReadOnlyList<String>   Pins,
+                             IReadOnlyList<String>?  CAs   = null)
         {
             lock (lockObject)
             {
                 this.Pins      = Pins;
+                this.CAs       = CAs ?? [];
                 this.policy    = Pins.Count > 0 ? HostKeyPolicy.Pin([.. Pins]) : null;
                 this.learned   = null;
                 this.awaiting  = null;
             }
         }
+
+        #endregion
+
+        #region (private) IsCertified(HostKeyBlob, out Why) / (private static) KeyOf(HostKeyBlob)
+
+        /// <summary>
+        /// Whether the host key shown is a host certificate for the host, valid
+        /// now, signed by one of the CAs - or why it is not one. Called under
+        /// the lock.
+        /// </summary>
+        private Boolean IsCertified(Byte[] HostKeyBlob, out String? Why)
+        {
+
+            Why = null;
+
+            if (!SshCertificate.TryParse(HostKeyBlob, out var certificate) || certificate is null)
+                return false;
+
+            var ca = certificate.CaFingerprint;
+
+            if (!CAs.Any(trusted => String.Equals(trusted, ca, StringComparison.Ordinal)))
+            {
+                Why = $"its host certificate was signed by {ca}, which is none of its CAs";
+                return false;
+            }
+
+            var validation = SshCertificateValidator.Validate(
+                                 certificate,
+                                 SshCertType.Host,
+                                 Host,
+                                 new SshCertificateAuthorityTrust().TrustCA(certificate.SignatureKey),
+                                 clock.GetUtcNow()
+                             );
+
+            if (!validation.IsValid)
+            {
+                Why = $"its host certificate of {ca} is not valid for {Host} now: {validation.Reason}";
+                return false;
+            }
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// The key a host certificate certifies, or the host key itself.
+        /// </summary>
+        private static Byte[] KeyOf(Byte[] HostKeyBlob)
+
+            => SshCertificate.TryParse(HostKeyBlob, out var certificate) && certificate is not null
+                   ? certificate.SubjectPublicKey
+                   : HostKeyBlob;
 
         #endregion
 
@@ -470,7 +602,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         {
             lock (lockObject)
             {
-                if (Pins.Count == 0)
+                if (!IsHeld)
                     learned = null;
             }
         }
@@ -491,10 +623,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
                 var shown = lastShown is null
                                 ? "no host key"
-                                : $"the host key {new SshPublicKey(lastShown).Algorithm} {SshFingerprint.Sha256(lastShown)}";
+                                : $"the host key {new SshPublicKey(lastShown).Algorithm} {SshFingerprint.Sha256(KeyOf(lastShown))}";
 
-                if (Pins.Count > 0)
-                    return $"its server showed {shown}, which is none of those pinned ({Pinned})" +
+                if (IsHeld)
+                    return $"its server showed {shown}, which is none of those it is held to ({Pinned})" +
+                           (certificateRefused is not null
+                                ? $": {certificateRefused}"
+                                : "") +
                            (OnPinMismatch != SshOnPinMismatch.Refuse && PasswordMayBeSent
                                 ? $"; OnPinMismatch says '{OnPinMismatch}', but a password is never sent to a server that is not believed"
                                 : "");

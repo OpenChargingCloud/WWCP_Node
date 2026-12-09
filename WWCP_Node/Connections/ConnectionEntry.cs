@@ -674,11 +674,56 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         public String?         SshHostKey           { get; internal set; }
 
         /// <summary>
-        /// The host keys pinned, one by one; none where nothing is.
+        /// The host keys pinned, one by one, without the CAs among them; none
+        /// where nothing is.
         /// </summary>
         public IReadOnlyList<String>  SshHostKeys
 
-            => SplitHostKeys(SshHostKey);
+            => KeysOf(SshHostKey);
+
+        /// <summary>
+        /// The SSH CAs whose host certificates for the connection's host its
+        /// server is believed by, as their SHA-256 fingerprints; none where it
+        /// is held to none.
+        /// </summary>
+        /// <remarks>
+        /// Written among the host keys as OpenSSH writes one in known_hosts:
+        /// "@cert-authority SHA256:..." - so that a signed pin set carries them
+        /// as it carries the host keys, under the same version (Achim,
+        /// 2026-12-09).
+        /// </remarks>
+        public IReadOnlyList<String>  SshHostCAs
+
+            => CAsOf(SshHostKey);
+
+        /// <summary>
+        /// What marks a CA among the host keys of a connection, as OpenSSH
+        /// marks one in known_hosts.
+        /// </summary>
+        public const String CertAuthorityMarker = "@cert-authority";
+
+        /// <summary>
+        /// Whether the entry of a set of host keys is a CA.
+        /// </summary>
+        public static Boolean IsCertAuthority(String Entry)
+
+            => Entry.StartsWith(CertAuthorityMarker, StringComparison.OrdinalIgnoreCase) &&
+               (Entry.Length == CertAuthorityMarker.Length || Char.IsWhiteSpace(Entry[CertAuthorityMarker.Length]));
+
+        /// <summary>
+        /// The host keys of a set as it is written, without its CAs.
+        /// </summary>
+        public static IReadOnlyList<String> KeysOf(String? Text)
+
+            => [.. SplitHostKeys(Text).Where(entry => !IsCertAuthority(entry))];
+
+        /// <summary>
+        /// The CAs of a set of host keys as it is written, without their
+        /// marker.
+        /// </summary>
+        public static IReadOnlyList<String> CAsOf(String? Text)
+
+            => [.. SplitHostKeys(Text).Where(IsCertAuthority).Select(entry => entry[CertAuthorityMarker.Length..].Trim())];
 
         /// <summary>
         /// Whether an ssh:// connection that pins no host key learns the one
@@ -1866,6 +1911,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 return false;
             }
 
+            var written = new List<String>();
+
             foreach (var key in keys)
             {
 
@@ -1874,6 +1921,33 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                     Error    = $"A host key may be written in at most {MaxHostKeyLength} characters.";
                     return false;
                 }
+
+                // A CA: its SHA-256 fingerprint, or its public-key line, which
+                // is kept as its fingerprint - what a host certificate names
+                // its CA by.
+                if (IsCertAuthority(key))
+                {
+
+                    var ca = key[CertAuthorityMarker.Length..].Trim();
+
+                    if (ca.StartsWith("SHA256:", StringComparison.Ordinal) && ca.Length > 7 && !ca.Contains(' '))
+                        written.Add($"{CertAuthorityMarker} {ca}");
+
+                    else if (SshPublicKey.TryParse(ca, out var caKey) && caKey is not null)
+                        written.Add($"{CertAuthorityMarker} {SshFingerprint.Sha256(caKey.Blob)}");
+
+                    else
+                    {
+                        Error    = $"'{key}' names no CA: write '{CertAuthorityMarker}' and the SHA-256 fingerprint of the CA's public key (SHA256:...) " +
+                                    "or its public-key line, as 'ssh-keygen -l -f' prints it for the CA's key.";
+                        return false;
+                    }
+
+                    continue;
+
+                }
+
+                written.Add(key);
 
                 if (!MD5Kept && key.StartsWith("MD5:", StringComparison.OrdinalIgnoreCase))
                 {
@@ -1888,13 +1962,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 }
                 catch (ArgumentException)
                 {
-                    Error    = $"'{key}' is neither a fingerprint (SHA256:...) nor a public-key line (ssh-ed25519 AAAA...).";
+                    Error    = $"'{key}' is neither a fingerprint (SHA256:...) nor a public-key line (ssh-ed25519 AAAA...), " +
+                               $"nor a CA ({CertAuthorityMarker} SHA256:...).";
                     return false;
                 }
 
             }
 
-            HostKey = String.Join(", ", keys.Distinct(StringComparer.Ordinal));
+            HostKey = String.Join(", ", written.Distinct(StringComparer.Ordinal));
 
             return true;
 
