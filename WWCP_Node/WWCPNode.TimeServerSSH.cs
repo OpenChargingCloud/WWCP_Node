@@ -50,12 +50,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// <param name="Accepted">Whether the connection went on: matched, or a mismatch to be recorded or accepted.</param>
     /// <param name="Why">What it was believed by, or why not.</param>
     /// <param name="Previously">The host key it was believed with before, where this one is another.</param>
-    public sealed record TimeServerHostKeyJudgement(DateTimeOffset  At,
-                                                    String          Shown,
-                                                    Boolean         Matched,
-                                                    Boolean         Accepted,
-                                                    String          Why,
-                                                    String?         Previously   = null)
+    /// <param name="Certificate">The SSH host certificate it was believed by, where one of its CAs signed it and it is another one than before, or the first.</param>
+    public sealed record TimeServerHostKeyJudgement(DateTimeOffset             At,
+                                                    String                     Shown,
+                                                    Boolean                    Matched,
+                                                    Boolean                    Accepted,
+                                                    String                     Why,
+                                                    String?                    Previously    = null,
+                                                    SSHHostCertificateChange?  Certificate   = null)
     {
 
         /// <summary>
@@ -71,6 +73,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                    new JProperty("why",               Why),
                    Previously is not null
                        ? new JProperty("previously",  Previously)
+                       : null,
+                   Certificate is not null
+                       ? new JProperty("hostCertificate",  Certificate.ToJSON())
                        : null
                );
 
@@ -103,6 +108,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// TimeServerHostKeyChanged.
         /// </summary>
         HostKeyChanged,
+
+        /// <summary>
+        /// It was believed by another SSH host certificate of one of its CAs
+        /// than before - a renewal, or another of its CAs:
+        /// TimeServerHostCertificateChanged.
+        /// </summary>
+        HostCertificateChanged,
 
         /// <summary>
         /// It did not take the node's key: TimeServerAuthenticationFailed.
@@ -397,7 +409,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// key came to.
         /// </summary>
         /// <param name="Was">The servers over SSH before, by <see cref="TimeServersOverSSH"/>.</param>
-        private IEnumerable<String> SSHChanges(Dictionary<DomainName, NTSServerConfiguration> Was)
+        /// <param name="Origin">Who or what changed it - see <see cref="ChangeOrigin"/> - or null: at the start, where nothing was before.</param>
+        /// <remarks>
+        /// A change of the host keys and CAs a server is held to goes into the
+        /// metrological log, whoever made it (Achim, 2026-12-09): not at the
+        /// start, where nothing was before it.
+        /// </remarks>
+        private IEnumerable<String> SSHChanges(Dictionary<DomainName, NTSServerConfiguration>  Was,
+                                               String?                                          Origin)
         {
 
             var now      = TimeServersOverSSH();
@@ -414,6 +433,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 if (before == after)
                     continue;
+
+                if (nowEntry is not null &&
+                    (wasEntry is not null || Origin is not null) &&
+                    SSHPinsChange(wasEntry?.SSH, nowEntry.SSH) is String pinsChanged)
+                {
+                    Log.Metrological(LogLevel.Notice,
+                                     $"The time server {server.Trimmed} is {pinsChanged} over SSH{ChangeOrigin.By(Origin)}.",
+                                     Kind.Tag, "nts", "ssh", "config", "security");
+                }
 
                 // Also where only its mode changed: a key exchange, a channel or
                 // a negotiation of NTPv5 belongs to the way it was made.
@@ -584,8 +612,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
         {
 
             var now       = TimeProvider.GetUtcNow();
-            var matched   = SSH.Believes(HostKeyBlob, Hostname.Trimmed, now, out var shown, out var why);
+            var matched   = SSH.Believes(HostKeyBlob, Hostname.Trimmed, now, out var shown, out var why, out var verdict);
             var accepted  = matched || SSH.OnMismatch != PinMismatch.Refuse;
+
+            // Believed by one of its CAs: the certificate, remembered and in
+            // the metrological log where it is another one than before.
+            var certificate = matched && verdict == SSHHostKeyVerdict.Certified
+                                  ? ObserveSSHHostCertificate(CertificateUsages.NTS,
+                                                              SSHNameOf(Hostname, SSH),
+                                                              $"The time server {Hostname.Trimmed}",
+                                                              HostKeyBlob,
+                                                              now,
+                                                              Kind.Tag, "nts", "ssh", "security")
+                                  : null;
 
             String? previously = null;
 
@@ -599,7 +638,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             }
 
-            var judgement = new TimeServerHostKeyJudgement(now, shown, matched, accepted, why, previously);
+            var judgement = new TimeServerHostKeyJudgement(now, shown, matched, accepted, why, previously, certificate);
 
             var before    = HostKeyJudgementOf(Hostname);
 
@@ -617,6 +656,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 TellTimeServerSSHNews(Hostname, judgement, TimeServerSSHNews.HostKeyChanged);
 
             }
+
+            if (certificate is { IsFirst: false })
+                TellTimeServerSSHNews(Hostname, judgement, TimeServerSSHNews.HostCertificateChanged);
 
             if (!matched && (before is null || before.Matched || before.Shown != shown))
             {

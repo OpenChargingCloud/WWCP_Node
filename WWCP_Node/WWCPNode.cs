@@ -2247,7 +2247,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // it, as what a server is held to does - and before the client is
             // given its servers, which it asks by it.
             if (servers is not null)
-                changed.AddRange(ApplyNameServersOverSSH(Configuration.RemovesServers ? null : Configuration.SSH));
+                changed.AddRange(ApplyNameServersOverSSH(Configuration.RemovesServers ? null : Configuration.SSH, Origin));
 
             // And those over a connection of this node, by the connection they
             // name - as their list says it, and only with it.
@@ -3222,7 +3222,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // And whether its key exchange goes over SSH, and how - see
             // WWCPNode.TimeServerSSH.cs.
-            changed.AddRange(SSHChanges(wasOverSSH));
+            changed.AddRange(SSHChanges(wasOverSSH, Origin));
 
             // And whether its responses are to be signed - see
             // WWCPNode.TimeServerSignedResponses.cs.

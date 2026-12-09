@@ -353,13 +353,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// </summary>
         private async Task<WWCPNode> Node(String   SSH,
                                           Boolean  WithItsKey  = true,
-                                          String?  Peers       = null)
+                                          String?  Peers       = null,
+                                          IPPort?  NTPPort     = null)
         {
 
             var configuration = Path.Combine(directory, WWCPConfigFile.DefaultFileName);
 
             File.WriteAllText(configuration,
-                              $$"""{ "nts": { "groups": { "legal": { "servers": [ { "hostname": "{{timeServer.Trimmed}}", "ntpPort": {{ntpPort}}, "ssh": {{SSH}} } ], "minServers": 1 } } }{{(Peers is null ? "" : $", \"ssh\": {{ \"peers\": {Peers} }}")}} }""");
+                              $$"""{ "nts": { "groups": { "legal": { "servers": [ { "hostname": "{{timeServer.Trimmed}}", "ntpPort": {{NTPPort ?? ntpPort}}, "ssh": {{SSH}} } ], "minServers": 1 } } }{{(Peers is null ? "" : $", \"ssh\": {{ \"peers\": {Peers} }}")}} }""");
 
             // The key the node signs in with at the SSH peers of its configuration.
             if (Peers is not null)
@@ -570,6 +571,190 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(told.Single().Judgement.Shown,              Is.EqualTo(hostKey));
                 Assert.That(TheServer(again)["hostKeyJudgement"]?["previously"]?.Value<String>(),  Is.EqualTo(pinB));
                 Assert.That(again.KnownServers.Get(CertificateUsages.NTS, name)?.Certificate,      Is.EqualTo(hostKey));
+            });
+
+        }
+
+        #endregion
+
+        #region AHostCertificateOfItsCAIsWrittenDown_AndAnotherOneIsTold()
+
+        /// <summary>
+        /// A time server believed by a host certificate of one of its CAs says
+        /// so in the metrological log the first time, and is not news to the
+        /// CSMS; a certificate another than before - a renewal of the same CA,
+        /// for the same key, and one of another of its CAs - is written down
+        /// again and is news, with both certificates and both CAs (Achim,
+        /// 2026-12-09).
+        /// </summary>
+        [Test]
+        public async Task AHostCertificateOfItsCAIsWrittenDown_AndAnotherOneIsTold()
+        {
+
+            var caA         = SshHostKey.GenerateEd25519();
+            var caB         = SshHostKey.GenerateEd25519();
+            var subject     = SshHostKey.GenerateEd25519();
+            var renewed     = Certificate(subject, caA, 8);
+
+            using var tls   = TestSockets.ListeningTCP();
+            using var ssh   = TestSockets.ListeningTCP();
+            using var ntp   = TestSockets.BoundUDP();
+
+            await using var certified = new NTSServer(
+                                            MasterKeysFilePath:     null,
+                                            SSHAuthenticator:       SshUserAuthenticator.ForAuthorizedKeys(nodeKey.PublicKeyBlob),
+                                            SSHHostKeys:            [ new CertifiedKey(subject, renewed) ],
+                                            InheritedNTPSockets:    [ ntp ],
+                                            InheritedNTSKESockets:  [ tls ],
+                                            InheritedSSHSocket:     ssh
+                                        );
+
+            await certified.Start();
+
+            var port        = TestSockets.PortOf(ssh);
+            var known       = WWCPNode.CertificateNameOf($"ssh://{timeServer.Trimmed}:{port}");
+            var fpA         = SshFingerprint.Sha256(caA.PublicKeyBlob);
+            var fpB         = SshFingerprint.Sha256(caB.PublicKeyBlob);
+            var told        = new List<(TimeServerHostKeyJudgement Judgement, TimeServerSSHNews News)>();
+            var config      = $$"""{ "port": {{port}}, "hostCAs": [ "{{fpA}}", "{{fpB}}" ] }""";
+
+            // The first certificate it is believed by.
+            await using (var first = await Node(config, NTPPort: TestSockets.PortOf(ntp)))
+            {
+
+                first.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((judgement, news)); };
+
+                var before  = first.Log.LastId;
+                var synced  = await first.SyncTimeAsync();
+                var said    = first.Log.Recent(100, before, "security").Where(entry => entry.Message.Contains("SSH host certificate")).ToArray();
+
+                Assert.Multiple(() => {
+                    Assert.That(synced.Value<Boolean>("ok"),                                                  Is.True, synced.ToString());
+                    Assert.That(told,                                                                         Is.Empty, "the first certificate is no news to the CSMS");
+                    Assert.That(said,                                                                         Has.Length.EqualTo(1));
+                    Assert.That(said[0].Metrological,                                                         Is.True, "it is evidence of whom the time came from");
+                    Assert.That(said[0].Message,                                                              Does.Contain("the first one it is known by").And.Contain(fpA));
+                    Assert.That(first.KnownServers.Get(CertificateUsages.NTS, known)?.Certificate,            Is.EqualTo(SshFingerprint.Sha256(renewed.Blob)));
+                    Assert.That(first.KnownServers.Get(CertificateUsages.NTS, known)?.Root,                   Is.EqualTo(fpA));
+                    Assert.That(TheServer(first)["hostKeyJudgement"]?["hostCertificate"]?["certificate"]?["serial"]?.Value<String>(), Is.EqualTo("8"));
+                });
+
+                // As though it was believed by an earlier certificate of the same CA.
+                first.KnownServers.Observe(CertificateUsages.NTS, known, pinA, fpA, DateTimeOffset.UtcNow.AddDays(-30));
+
+            }
+
+            // A renewal: the same CA, the same key, another certificate.
+            await using (var again = await Node(config, NTPPort: TestSockets.PortOf(ntp)))
+            {
+
+                again.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((judgement, news)); };
+
+                var before  = again.Log.LastId;
+
+                await again.SyncTimeAsync();
+
+                var said    = again.Log.Recent(100, before, "security").Where(entry => entry.Message.Contains("SSH host certificate")).ToArray();
+
+                Assert.Multiple(() => {
+                    Assert.That(told.Select(one => one.News),                         Is.EqualTo(new[] { TimeServerSSHNews.HostCertificateChanged }));
+                    Assert.That(told.Single().Judgement.Certificate?.Previously,      Is.EqualTo(pinA));
+                    Assert.That(told.Single().Judgement.Certificate?.ByAnotherCA,     Is.False);
+                    Assert.That(told.Single().Judgement.Previously,                   Is.Null, "the key is the same");
+                    Assert.That(said.Single().Metrological,                           Is.True);
+                    Assert.That(said.Single().Message,                                Does.Contain("of the same CA before"));
+                });
+
+                // As though it was believed by a certificate of the other CA.
+                again.KnownServers.Observe(CertificateUsages.NTS, known, pinB, fpB, DateTimeOffset.UtcNow.AddDays(-1));
+
+            }
+
+            told.Clear();
+
+            // Another of its CAs.
+            await using var third = await Node(config, NTPPort: TestSockets.PortOf(ntp));
+
+            third.OnTimeServerSSHNews += (server, judgement, news) => { lock (told) told.Add((judgement, news)); };
+
+            var last = third.Log.LastId;
+
+            await third.SyncTimeAsync();
+
+            var other = third.Log.Recent(100, last, "security").Where(entry => entry.Message.Contains("SSH host certificate")).ToArray();
+
+            Assert.Multiple(() => {
+                Assert.That(told.Select(one => one.News),                         Is.EqualTo(new[] { TimeServerSSHNews.HostCertificateChanged }));
+                Assert.That(told.Single().Judgement.Certificate?.PreviousCA,      Is.EqualTo(fpB));
+                Assert.That(told.Single().Judgement.Certificate?.ByAnotherCA,     Is.True);
+                Assert.That(told.Single().Judgement.Certificate?.TechInfo,        Does.StartWith($"host certificate ").And.Contain($"of the CA {fpA}, another CA than {fpB}"));
+                Assert.That(other.Single().Level,                                 Is.EqualTo(Logging.LogLevel.Warning));
+                Assert.That(other.Single().Message,                               Does.Contain("another of its CAs signed it"));
+            });
+
+
+        }
+
+        /// <summary>
+        /// A host certificate of the given CA for the time server.
+        /// </summary>
+        private static SshCertificate Certificate(ISshHostKey  Subject,
+                                                  ISshHostKey  CA,
+                                                  UInt64       Serial)
+
+            => new OpenSshCertificateBuilder {
+                   Serial       = Serial,
+                   Type         = SshCertType.Host,
+                   KeyId        = "time-ssh",
+                   Principals   = [ timeServer.Trimmed ],
+                   ValidAfter   = DateTimeOffset.UtcNow.AddHours(-1),
+                   ValidBefore  = DateTimeOffset.UtcNow.AddDays(30)
+               }.Sign(Subject.PublicKeyBlob, CA);
+
+        #endregion
+
+        #region AChangeOfThePinsIsWrittenDown()
+
+        /// <summary>
+        /// A change of the host keys and CAs a time server is held to goes
+        /// into the metrological log, by whoever made it; a change of anything
+        /// else about it, and the start, do not.
+        /// </summary>
+        [Test]
+        public async Task AChangeOfThePinsIsWrittenDown()
+        {
+
+            await using var node = await Node($$"""{ "port": {{sshPort}}, "hostKeyPins": [ "{{hostKey}}" ] }""");
+
+            var atStart = node.Log.Recent(500, 0, "security").Where(entry => entry.Message.Contains("is held to")).ToArray();
+            var before  = node.Log.LastId;
+
+            Assert.That(node.TryUpdateNTSConfiguration(node.LegalTime,
+                                                       JObject.Parse($$"""{ "servers": [ { "hostname": "{{timeServer.Trimmed}}", "ntpPort": {{ntpPort}}, "ssh": { "port": {{sshPort}}, "hostKeyPins": [ "{{hostKey}}" ], "hostCAs": [ "{{pinB}}" ] } } ] }"""),
+                                                       out var error,
+                                                       out _,
+                                                       ChangeOrigin.Web("alice")),
+                        Is.True, error);
+
+            var said    = node.Log.Recent(100, before, "security").Where(entry => entry.Message.Contains("is held to")).ToArray();
+            var after   = node.Log.LastId;
+
+            Assert.That(node.TryUpdateNTSConfiguration(node.LegalTime,
+                                                       JObject.Parse($$"""{ "servers": [ { "hostname": "{{timeServer.Trimmed}}", "ntpPort": {{ntpPort}}, "ssh": { "port": {{sshPort}}, "user": "station", "hostKeyPins": [ "{{hostKey}}" ], "hostCAs": [ "{{pinB}}" ] } } ] }"""),
+                                                       out error,
+                                                       out _,
+                                                       ChangeOrigin.Web("alice")),
+                        Is.True, error);
+
+            var notPins = node.Log.Recent(100, after, "security").Where(entry => entry.Message.Contains("is held to")).ToArray();
+
+            Assert.Multiple(() => {
+                Assert.That(atStart,                Is.Empty, "the start is no change");
+                Assert.That(said,                   Has.Length.EqualTo(1));
+                Assert.That(said[0].Metrological,   Is.True);
+                Assert.That(said[0].Message,        Does.Contain($"is held to {hostKey} and the CA {pinB} from now on, and was to {hostKey} before").
+                                                         And.Contain("(by web:alice)"));
+                Assert.That(notPins,                Is.Empty, "another user is no change of the pins");
             });
 
         }

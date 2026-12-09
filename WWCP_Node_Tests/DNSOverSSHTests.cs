@@ -860,6 +860,121 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region AHostCertificateOfItsCAIsWrittenDown_AndAnotherOneIsTold()
+
+        /// <summary>
+        /// A name server believed by a host certificate of its CA says so in
+        /// the metrological log the first time, and is no news to the CSMS;
+        /// believed by another certificate than before - here a renewal of the
+        /// same CA - it is written down again and is news, with both
+        /// certificates (Achim, 2026-12-09).
+        /// </summary>
+        [Test]
+        public async Task AHostCertificateOfItsCAIsWrittenDown_AndAnotherOneIsTold()
+        {
+
+            var ca       = SshHostKey.GenerateEd25519();
+            var now      = DateTimeOffset.UtcNow;
+            var fp       = SshFingerprint.Sha256(ca.PublicKeyBlob);
+            var earlier  = "SHA256:" + new String('E', 43);
+
+            var server   = await NameServer(new CertifiedKey(hostKey1,
+                                                             new OpenSshCertificateBuilder {
+                                                                 Serial       = 3,
+                                                                 Type         = SshCertType.Host,
+                                                                 KeyId        = "resolver",
+                                                                 Principals   = [ "127.0.0.1" ],
+                                                                 ValidAfter   = now.AddDays(-1),
+                                                                 ValidBefore  = now.AddDays(1)
+                                                             }.Sign(hostKey1.PublicKeyBlob, ca)));
+
+            var entry    = $$"""{ "id": "certified", "address": "127.0.0.1", "port": {{server.Port}}, "transport": "SSH", "ssh": { "hostCAs": [ "{{fp}}" ] } }""";
+
+            String known;
+
+            await using (var first = await Node(entry))
+            {
+
+                var news    = NewsOf(first);
+                var before  = first.Log.LastId;
+                var used    = await Ask(first, 0);
+                var said    = first.Log.Recent(100, before, "security").Where(line => line.Message.Contains("SSH host certificate")).ToArray();
+
+                known = first.KnownServers.All.Single(server => server.Server.EndsWith("#certificate")).Server;
+
+                Assert.Multiple(() => {
+                    Assert.That(used,                    Is.EqualTo(new[] { AddressOf(0) }));
+                    Assert.That(news,                    Is.Empty, "the first certificate is no news to the CSMS");
+                    Assert.That(said,                    Has.Length.EqualTo(1));
+                    Assert.That(said[0].Metrological,    Is.True);
+                    Assert.That(said[0].Message,         Does.Contain("the first one it is known by").And.Contain(fp).And.Contain("serial 3"));
+                });
+
+                // As though it was believed by an earlier certificate of the same CA.
+                first.KnownServers.Observe(Certificates.CertificateUsages.DNS, known, earlier, fp, now.AddDays(-30));
+
+            }
+
+            await using var again = await Node(entry);
+
+            var told  = NewsOf(again);
+            var last  = again.Log.LastId;
+
+            await Ask(again, 0);
+
+            var renewal = again.Log.Recent(100, last, "security").Where(line => line.Message.Contains("SSH host certificate")).ToArray();
+
+            Assert.Multiple(() => {
+                Assert.That(told.Select(said => said.News),                       Is.EqualTo(new[] { NameServerSSHNews.HostCertificateChanged }));
+                Assert.That(told.Single().State.Certificate?.Previously,          Is.EqualTo(earlier));
+                Assert.That(told.Single().State.Certificate?.ByAnotherCA,         Is.False);
+                Assert.That(told.Single().State.ToJSON()["hostCertificate"]?["certificate"]?["keyId"]?.Value<String>(), Is.EqualTo("resolver"));
+                Assert.That(renewal.Single().Metrological,                        Is.True);
+                Assert.That(renewal.Single().Message,                             Does.Contain("of the same CA before"));
+            });
+
+        }
+
+        #endregion
+
+        #region AChangeOfThePinsIsWrittenDown()
+
+        /// <summary>
+        /// A change of the host keys and CAs a name server over SSH is held to
+        /// goes into the metrological log, by whoever made it; the start does
+        /// not.
+        /// </summary>
+        [Test]
+        public async Task AChangeOfThePinsIsWrittenDown()
+        {
+
+            var ca   = "SHA256:" + new String('C', 43);
+
+            await using var node = await Node($$"""{ "id": "pinned", "address": "127.0.0.1", "port": 22, "transport": "SSH", "ssh": { "hostKeyPins": [ "{{print1}}" ] } }""");
+
+            var atStart = node.Log.Recent(500, 0, "security").Where(line => line.Message.Contains("is held to")).ToArray();
+            var before  = node.Log.LastId;
+
+            Assert.That(node.TryUpdateDNSConfiguration(JObject.Parse($$"""{ "servers": [ { "id": "pinned", "address": "127.0.0.1", "port": 22, "transport": "SSH", "ssh": { "hostKeyPins": [ "{{print1}}" ], "hostCAs": [ "{{ca}}" ] } } ] }"""),
+                                                       out var error,
+                                                       out _,
+                                                       ChangeOrigin.Web("bob")),
+                        Is.True, error);
+
+            var said    = node.Log.Recent(100, before, "security").Where(line => line.Message.Contains("is held to")).ToArray();
+
+            Assert.Multiple(() => {
+                Assert.That(atStart,                Is.Empty, "the start is no change");
+                Assert.That(said,                   Has.Length.EqualTo(1));
+                Assert.That(said[0].Metrological,   Is.True);
+                Assert.That(said[0].Message,        Does.Contain($"is held to {print1} and the CA {ca} from now on, and was to {print1} before").
+                                                         And.Contain("(by web:bob)"));
+            });
+
+        }
+
+        #endregion
+
         #region T8_AServerWithoutStrictKexIsNotUsed()
 
         /// <summary>

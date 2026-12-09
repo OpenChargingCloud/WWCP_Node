@@ -115,6 +115,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         HostKeyChanged,
 
         /// <summary>
+        /// It was believed by another SSH host certificate of one of its CAs
+        /// than before - a renewal, or another of its CAs:
+        /// NameServerHostCertificateChanged.
+        /// </summary>
+        HostCertificateChanged,
+
+        /// <summary>
         /// It did not take the node's key: NameServerAuthenticationFailed.
         /// </summary>
         AuthenticationFailed,
@@ -136,12 +143,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// <param name="Matched">Whether that key is one it is held to - or, on a shared connection, one the SSH peer is held to.</param>
     /// <param name="Why">What it was believed by, or why it was not used.</param>
     /// <param name="Previously">The host key it was believed with before, where this one is another.</param>
-    public sealed record NameServerSSHState(DateTimeOffset       At,
-                                            NameServerSSHStatus  Status,
-                                            String?              HostKey,
-                                            Boolean              Matched,
-                                            String               Why,
-                                            String?              Previously   = null)
+    /// <param name="Certificate">The SSH host certificate it was believed by, where one of its CAs signed it and it is another one than before, or the first.</param>
+    public sealed record NameServerSSHState(DateTimeOffset             At,
+                                            NameServerSSHStatus        Status,
+                                            String?                    HostKey,
+                                            Boolean                    Matched,
+                                            String                     Why,
+                                            String?                    Previously    = null,
+                                            SSHHostCertificateChange?  Certificate   = null)
     {
 
         /// <summary>
@@ -160,13 +169,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         public JObject ToJSON()
 
-            => new (
+            => JSONObject.Create(
                    new JProperty("at",        At.ToString("o")),
                    new JProperty("status",    Status.ToString()),
                    new JProperty("hostKey",   HostKey),
                    new JProperty("matched",   Matched),
                    new JProperty("accepted",  Status == NameServerSSHStatus.Accepted),
-                   new JProperty("why",       Why)
+                   new JProperty("why",       Why),
+                   Certificate is not null
+                       ? new JProperty("hostCertificate",  Certificate.ToJSON())
+                       : null
                );
 
     }
@@ -515,7 +527,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) ApplyNameServersOverSSH(Now)
+        #region (private) ApplyNameServersOverSSH(Now, Origin = null)
 
         /// <summary>
         /// Put into effect how the name servers over SSH are reached and what
@@ -526,8 +538,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// that was believed by the old one (T21 of the white paper).
         /// </summary>
         /// <param name="Now">What the list of servers says now; null for nothing.</param>
+        /// <param name="Origin">Who or what changed it - see <see cref="ChangeOrigin"/> - or null: at the start, where nothing was before.</param>
         /// <returns>What changed, as the log line says it.</returns>
-        private IReadOnlyList<String> ApplyNameServersOverSSH(IReadOnlyDictionary<DNSServerConfig, NTSServerSSH>? Now)
+        /// <remarks>
+        /// A change of the host keys and CAs a server is held to goes into the
+        /// metrological log, whoever made it (Achim, 2026-12-09): not at the
+        /// start, where nothing was before it.
+        /// </remarks>
+        private IReadOnlyList<String> ApplyNameServersOverSSH(IReadOnlyDictionary<DNSServerConfig, NTSServerSSH>?  Now,
+                                                              String?                                               Origin   = null)
         {
 
             var was      = dnsSSH;
@@ -555,6 +574,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                     if (saidSSH is not null)
                         now[server] = saidSSH;
+
+                    if (saidSSH is not null &&
+                        (wasSSH is not null || Origin is not null) &&
+                        SSHPinsChange(wasSSH, saidSSH) is String pinsChanged)
+                    {
+                        Log.Metrological(LogLevel.Notice,
+                                         $"DNS: the name server {NameOf(server)} is {pinsChanged} over SSH{ChangeOrigin.By(Origin)}.",
+                                         Kind.Tag, "dns", "ssh", "config", "security");
+                    }
 
                 }
 
@@ -815,6 +843,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
             var accepted  = matched || SSH.OnMismatch != PinMismatch.Refuse;
 
             dnsSSHShown[Server] = (shown, matched, why);
+
+            // Believed by one of its CAs: the certificate, remembered and in
+            // the metrological log where it is another one than before, and
+            // the CSMS told where it was believed by another one before.
+            if (matched && verdict == SSHHostKeyVerdict.Certified && !SSH.IsShared &&
+                ObserveSSHHostCertificate(CertificateUsages.DNS,
+                                          NameOf(Server),
+                                          $"DNS: the name server {NameOf(Server)}",
+                                          HostKeyBlob,
+                                          now,
+                                          Kind.Tag, "dns", "ssh", "security") is { IsFirst: false } certificateChange)
+            {
+                TellNameServerSSHNews(Server,
+                                      new NameServerSSHState(now, NameServerSSHStatus.Accepted, shown, true, why, null, certificateChange),
+                                      NameServerSSHNews.HostCertificateChanged);
+            }
 
             if (!accepted && certified)
                 dnsSSHCertificatesRefused[Server] = shown;
