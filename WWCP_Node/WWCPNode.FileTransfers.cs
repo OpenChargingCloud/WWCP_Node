@@ -527,8 +527,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                      ? SshFingerprint.Sha256(parsed.Blob)
                                      : null;
 
+                // The next key of a rotation (section 9.3): it becomes the key.
+                if (said is not null && said != fingerprint &&
+                    LoadKey(PendingFileTransferKeyPath(server.Id, Login)) is ISshHostKey next &&
+                    said == SshFingerprint.Sha256(next.PublicKeyBlob))
+                {
+                    return PromoteFileTransferKey(server, Login, next);
+                }
+
                 if (said != fingerprint)
-                    return $"the key that was enrolled is not the key for '{Login}' at the file server '{server.Id}', which is {fingerprint}";
+                    return $"the key that was enrolled is not the key for '{Login}' at the file server '{server.Id}', which is {fingerprint}" +
+                           (File.Exists(PendingFileTransferKeyPath(server.Id, Login)) ? ", nor its next key" : "");
 
             }
 
@@ -625,6 +634,240 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
                 Log.Warning($"The keys of the file server '{ServerId}' could not be deleted: {problem.Message}",
                             Kind.Tag, "ssh", "sftp", "filetransfer", "security");
+            }
+        }
+
+        #endregion
+
+
+        #region Rotation: RotateFileTransferKey / FileTransferPendingPublicKey / FileTransferKeyState
+
+        // White paper "SFTP for Logfile Uploads and Firmware Downloads", section 9.3:
+        // the next key of a login waits beside its key until somebody confirms that the
+        // file server holds it; then it is the key, and the one before is kept and offered
+        // second until a transfer has worked with the new one.
+
+        private String PendingFileTransferKeyPath(String ServerId, User_Id Login)
+            => FileTransferKeyPath(ServerId, Login) + ".next";
+
+        private String PreviousFileTransferKeyPath(String ServerId, User_Id Login)
+            => FileTransferKeyPath(ServerId, Login) + ".previous";
+
+        /// <summary>
+        /// The state of the key of the given login at the given file server, as
+        /// FileTransferKeyStates of SSHPeerController says it: "Rotating" while
+        /// a next key waits to be confirmed, "Confirmed" where the key is used,
+        /// "Unconfirmed" before. Null where that is no login of that file server.
+        /// </summary>
+        public String? FileTransferKeyState(String ServerId, User_Id Login)
+        {
+
+            if (FileServerOf(ServerId) is not SSHFileServer server || !LoginsOf(server).Contains(Login))
+                return null;
+
+            return File.Exists(PendingFileTransferKeyPath(server.Id, Login))
+                       ? "Rotating"
+                       : IsFileTransferKeyConfirmed(server.Id, Login)
+                             ? "Confirmed"
+                             : "Unconfirmed";
+
+        }
+
+        /// <summary>
+        /// The next key of the given login at the given file server, as a line
+        /// of an authorized_keys file, while one waits to be confirmed; null
+        /// otherwise. FileTransferPendingPublicKeys of SSHPeerController.
+        /// </summary>
+        public String? FileTransferPendingPublicKey(String ServerId, User_Id Login)
+        {
+
+            if (FileServerOf(ServerId) is not SSHFileServer server || !LoginsOf(server).Contains(Login))
+                return null;
+
+            return LoadKey(PendingFileTransferKeyPath(server.Id, Login)) is ISshHostKey next
+                       ? SshPublicKey.FromHostKey(next, $"{Login}@{server.Id}").ToAuthorizedKeyLine()
+                       : null;
+
+        }
+
+        /// <summary>
+        /// A new key for the given login at the given file server, to be shown
+        /// to whoever enters it there - an EnrollCertificate of LogUploadSSHKey
+        /// or FirmwareDownloadSSHKey ("Certificate Enrollment over OCPP",
+        /// section 5.2). A key that is confirmed stays in use and the new one
+        /// waits beside it until it is confirmed in turn; a key nobody confirmed
+        /// yet is used by nothing, and is replaced. Where a next key waits
+        /// already, that one is shown again.
+        /// </summary>
+        /// <returns>The key to be entered at the file server, as a line of authorized_keys; null where there is none, and Error says why.</returns>
+        public String? RotateFileTransferKey(String ServerId, User_Id Login, out String? Error)
+        {
+
+            Error = null;
+
+            if (FileServerOf(ServerId) is not SSHFileServer server)
+            {
+                Error = $"'{ServerId}' is no file server of this {Kind.Name}";
+                return null;
+            }
+
+            if (!LoginsOf(server).Contains(Login))
+            {
+                Error = $"'{Login}' is no login of the file server '{server.Id}'";
+                return null;
+            }
+
+            lock (fileServersLock)
+            {
+                try
+                {
+
+                    var path = FileTransferKeyPath(server.Id, Login);
+
+                    if (!IsFileTransferKeyConfirmed(server.Id, Login))
+                    {
+
+                        // Used by nothing yet: a new key in its place.
+                        foreach (var file in new[] { path, path + ".pub", path + ".confirmed" })
+                            if (File.Exists(file))
+                                File.Delete(file);
+
+                        return FileTransferPublicKey(server.Id, Login)
+                                   ?? throw new IOException("no key could be made");
+
+                    }
+
+                    var pending = PendingFileTransferKeyPath(server.Id, Login);
+
+                    if (!File.Exists(pending))
+                    {
+
+                        var key = SshHostKey.GenerateEd25519();
+                        SshKeyGenerator.WriteKeyPairAsync(key, pending, Comment: $"{Login}@{server.Id}").GetAwaiter().GetResult();
+
+                        Log.Notice($"The next key for this {Kind.Name} to sign in with as '{Login}' at the file server '{server.Id}' was made: " +
+                                   $"{key.AlgorithmNames[0]} {SshFingerprint.Sha256(key.PublicKeyBlob)}. The key before stays in use until the next one is confirmed as enrolled there.",
+                                   Kind.Tag, "ssh", "sftp", "filetransfer", "security");
+
+                    }
+
+                    return FileTransferPendingPublicKey(server.Id, Login)
+                               ?? throw new IOException("the next key could not be read back");
+
+                }
+                catch (Exception problem)
+                {
+                    Error = $"no new key could be made for '{Login}' at the file server '{server.Id}': {problem.Message}";
+                    Log.Error(Error, Kind.Tag, "ssh", "sftp", "filetransfer", "security");
+                    return null;
+                }
+            }
+
+        }
+
+        /// <summary>
+        /// The next key is confirmed: it becomes the key, and the one before is
+        /// kept - offered second - until a transfer has worked with the new one.
+        /// </summary>
+        private String? PromoteFileTransferKey(SSHFileServer Server, User_Id Login, ISshHostKey Next)
+        {
+
+            lock (fileServersLock)
+            {
+                try
+                {
+
+                    var path      = FileTransferKeyPath        (Server.Id, Login);
+                    var pending   = PendingFileTransferKeyPath (Server.Id, Login);
+                    var previous  = PreviousFileTransferKeyPath(Server.Id, Login);
+
+                    MoveKey(path,    previous);
+                    MoveKey(pending, path);
+
+                    var fingerprint = SshFingerprint.Sha256(Next.PublicKeyBlob);
+
+                    File.WriteAllText(path + ".confirmed", fingerprint + Environment.NewLine);
+
+                    Log.Notice($"The key {fingerprint} this {Kind.Name} signs in with as '{Login}' at the file server '{Server.Id}' is confirmed as enrolled there, and used from now on: " +
+                               "the key before is offered second until a transfer has worked with the new one.",
+                               Kind.Tag, "ssh", "sftp", "filetransfer", "security");
+
+                    return null;
+
+                }
+                catch (Exception problem)
+                {
+                    return $"the next key could not be put in place: {problem.Message}";
+                }
+            }
+
+        }
+
+        /// <summary>
+        /// A transfer worked with the new key: the one before goes.
+        /// </summary>
+        private void ForgetPreviousFileTransferKey(SSHFileServer Server, User_Id Login)
+        {
+
+            lock (fileServersLock)
+            {
+                try
+                {
+
+                    var previous = PreviousFileTransferKeyPath(Server.Id, Login);
+
+                    if (!File.Exists(previous))
+                        return;
+
+                    File.Delete(previous);
+
+                    if (File.Exists(previous + ".pub"))
+                        File.Delete(previous + ".pub");
+
+                    Log.Notice($"A file transfer worked with the new key of '{Login}' at the file server '{Server.Id}': the key before is deleted.",
+                               Kind.Tag, "ssh", "sftp", "filetransfer", "security");
+
+                }
+                catch (Exception problem)
+                {
+                    Log.Warning($"The key before of '{Login}' at the file server '{Server.Id}' could not be deleted: {problem.Message}",
+                                Kind.Tag, "ssh", "sftp", "filetransfer", "security");
+                }
+            }
+
+        }
+
+        private static void MoveKey(String From, String To)
+        {
+
+            foreach (var (from, to) in new[] { (From, To), (From + ".pub", To + ".pub") })
+            {
+
+                if (File.Exists(to))
+                    File.Delete(to);
+
+                if (File.Exists(from))
+                    File.Move(from, to);
+
+            }
+
+        }
+
+        private ISshHostKey? LoadKey(String Path)
+        {
+            lock (fileServersLock)
+            {
+                try
+                {
+                    return File.Exists(Path)
+                               ? SshKeyGenerator.LoadPrivateKey(File.ReadAllText(Path)).Key
+                               : null;
+                }
+                catch (Exception problem)
+                {
+                    Log.Error($"The key in '{Path}' could not be read: {problem.Message}", Kind.Tag, "ssh", "sftp", "filetransfer", "security");
+                    return null;
+                }
             }
         }
 
@@ -975,6 +1218,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
             SSHClient?   own   = null;
             SFTPClient?  sftp  = null;
 
+            // During a rotation, the key before is offered second (section 9.3).
+            ISshHostKey? before   = null;
+            var          withNew  = false;
+
             try
             {
 
@@ -992,21 +1239,40 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     var key = FileTransferKey(server, login, Make: false)
                                   ?? throw new InvalidOperationException($"There is no key for '{login}' at the file server '{server.Id}'.");
 
-                    own = client = await SSHClient.Connect(
-                                             server.Host!,
-                                             server.Port,
-                                             new SSHClientOptions {
-                                                 Username          = login,
-                                                 DNSClient         = NameResolver,
-                                                 // This key and nothing else: no password, no other key of the node.
-                                                 Credentials       = [ key ],
-                                                 // A pin or a CA, or nothing: what a mismatch comes to elsewhere is not read here.
-                                                 VerifyHostKey     = blob => server.Trust.Believes(blob, server.Host!, TimeProvider.GetUtcNow(), out shown, out _),
-                                                 RequireStrictKex  = true,
-                                                 ConnectTimeout    = FileTransferConnectTimeout
-                                             },
-                                             CancellationToken
-                                         ).ConfigureAwait(false);
+                    ValueTask<SSHClient> SignedInWith(ISshHostKey Key)
+
+                        => SSHClient.Connect(
+                               server.Host!,
+                               server.Port,
+                               new SSHClientOptions {
+                                   Username          = login,
+                                   DNSClient         = NameResolver,
+                                   // This key and nothing else: no password, no other key of the node.
+                                   Credentials       = [ Key ],
+                                   // A pin or a CA, or nothing: what a mismatch comes to elsewhere is not read here.
+                                   VerifyHostKey     = blob => server.Trust.Believes(blob, server.Host!, TimeProvider.GetUtcNow(), out shown, out _),
+                                   RequireStrictKex  = true,
+                                   ConnectTimeout    = FileTransferConnectTimeout
+                               },
+                               CancellationToken
+                           );
+
+                    before = LoadKey(PreviousFileTransferKeyPath(server.Id, login));
+
+                    try
+                    {
+                        own     = client = await SignedInWith(key).ConfigureAwait(false);
+                        withNew = true;
+                    }
+                    catch (SshAuthenticationException problem) when (before is not null)
+                    {
+
+                        Log.Warning($"The file server '{server.Id}' did not take the new key for '{login}' ({problem.Message}): the key before is offered.",
+                                    Kind.Tag, "ssh", "sftp", "filetransfer", "security");
+
+                        own = client = await SignedInWith(before).ConfigureAwait(false);
+
+                    }
 
                 }
 
@@ -1014,6 +1280,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 StillAlive();
                 var bytes = await Move(sftp, StillAlive, idle.Token).ConfigureAwait(false);
+
+                if (withNew && before is not null)
+                    ForgetPreviousFileTransferKey(server, login);
 
                 return Ended(FileTransferOutcome.Done, "", bytes);
 

@@ -792,6 +792,86 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region AKeyIsRotated_AndTheOneBeforeIsOfferedUntilTheNewOneWorked
+
+        /// <summary>
+        /// Section 9.3: the next key of a login waits beside its key, which stays
+        /// in use, until it is confirmed; then it is the key, and the one before
+        /// is offered second - until a transfer has worked with the new one,
+        /// after which it is gone. A key nobody confirmed yet is replaced.
+        /// </summary>
+        [Test]
+        public async Task AKeyIsRotated_AndTheOneBeforeIsOfferedUntilTheNewOneWorked()
+        {
+
+            await Enrolled();
+
+            var old       = node!.FileTransferPublicKey("files", Login)!;
+            var previous  = node.FileTransferKeyPath("files", Login) + ".previous";
+
+            Assert.That(node.FileTransferKeyState("files", Login),  Is.EqualTo("Confirmed"));
+
+            var next      = node.RotateFileTransferKey("files", Login, out var error);
+
+            Assert.Multiple(() => {
+                Assert.That(next,                                                    Does.StartWith("ssh-ed25519 ").And.Not.EqualTo(old), error);
+                Assert.That(node.FileTransferKeyState("files", Login),               Is.EqualTo("Rotating"));
+                Assert.That(node.FileTransferPendingPublicKey("files", Login),       Is.EqualTo(next));
+                Assert.That(node.FileTransferPublicKey("files", Login),              Is.EqualTo(old), "the key changed before the next one was confirmed");
+                Assert.That(node.RotateFileTransferKey("files", Login, out _),       Is.EqualTo(next), "a second rotation made another next key");
+            });
+
+            var meanwhile = await node.UploadFileAsync(URL("/upload/"), new MemoryStream([ 1 ]), "meanwhile.log");
+            Assert.That(meanwhile.Outcome, Is.EqualTo(FileTransferOutcome.Done), meanwhile.Why);
+
+            Assert.That(node.ConfirmFileTransferKey("files", Login, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl x"),
+                        Does.Contain("nor its next key"));
+
+            Assert.That(node.ConfirmFileTransferKey("files", Login, next), Is.Null);
+
+            Assert.Multiple(() => {
+                Assert.That(node.FileTransferKeyState("files", Login),               Is.EqualTo("Confirmed"));
+                Assert.That(node.FileTransferPublicKey("files", Login),              Is.EqualTo(next));
+                Assert.That(node.FileTransferPendingPublicKey("files", Login),       Is.Null);
+                Assert.That(File.Exists(previous),                                   Is.True, "the key before is not kept");
+            });
+
+            // Confirmed, but not yet entered at the server: the key before gets through.
+            var stillOld  = await node.UploadFileAsync(URL("/upload/"), new MemoryStream([ 2 ]), "still-old.log");
+
+            Assert.That(stillOld.Outcome,     Is.EqualTo(FileTransferOutcome.Done), stillOld.Why);
+            Assert.That(File.Exists(previous), Is.True, "the key before went although the new one did not work");
+
+            var added     = await server!.AuthorizeSSHKey(Login, next!);
+            Assert.That(added.IsAdded, Is.True, added.Reason);
+
+            var withNew   = await node.UploadFileAsync(URL("/upload/"), new MemoryStream([ 3 ]), "new.log");
+
+            Assert.That(withNew.Outcome,      Is.EqualTo(FileTransferOutcome.Done), withNew.Why);
+            Assert.That(File.Exists(previous), Is.False, "the key before stays after a transfer worked with the new one");
+
+            // A key nobody confirmed is used by nothing: it is replaced.
+            var other     = User_Id.Parse("cs001-fw");
+            Assert.That(await Hold(FileServer(Users: [ Login, other ])), Is.Null);
+
+            var first     = node.FileTransferPublicKey("files", other);
+            var replaced  = node.RotateFileTransferKey("files", other, out error);
+
+            Assert.Multiple(() => {
+                Assert.That(first,                                                   Is.Not.Null);
+                Assert.That(replaced,                                                Is.Not.Null.And.Not.EqualTo(first), error);
+                Assert.That(node.FileTransferPublicKey("files", other),              Is.EqualTo(replaced));
+                Assert.That(node.FileTransferKeyState("files", other),               Is.EqualTo("Unconfirmed"));
+                Assert.That(node.FileTransferPendingPublicKey("files", other),       Is.Null);
+                Assert.That(node.RotateFileTransferKey("nowhere", Login, out error), Is.Null);
+                Assert.That(error,                                                   Does.Contain("no file server"));
+            });
+
+        }
+
+        #endregion
+
+
         #region ATransferIsAChannelOfTheConnectionToThePeerWhereThePeerSaysSo
 
         [Test]

@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Net.Http.Headers;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
@@ -29,6 +30,7 @@ using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
 using cloud.charging.open.protocols.WWCP.Node.Logging;
 using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
@@ -594,6 +596,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             var directory = judgement.HTTPLocation!;
             var target    = new Uri(directory.GetComponents(UriComponents.SchemeAndServer | UriComponents.Path, UriFormat.UriEscaped).TrimEnd('/') + "/" + Uri.EscapeDataString(FileName));
             var sent      = 0L;
+            var from      = Content.CanSeek ? Content.Position : -1;
 
             return await TransferOverHTTP(
                              judgement,
@@ -627,6 +630,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                   ? (FileTransferOutcome.FileExists, $"{Said(response)}: '{target.AbsolutePath}' is there already, and nothing is written over.")
                                                   : Failed(response, judgement);
 
+                             },
+                             () => {
+                                 if (from < 0)
+                                     return false;
+                                 Content.Position = from;
+                                 sent = 0;
+                                 return true;
                              },
                              CancellationToken
                          ).ConfigureAwait(false);
@@ -866,6 +876,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  }
 
                              },
+                             // Begun anew only where nothing was written yet.
+                             () => written == 0,
                              CancellationToken
                          ).ConfigureAwait(false);
 
@@ -1042,18 +1054,72 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) TransferOverHTTP(Judgement, Direction, Target, Bytes, Move, CancellationToken)
+        #region (private) TransferOverHTTP(Judgement, Direction, Target, Bytes, Move, Rewind, CancellationToken)
 
         /// <summary>
         /// Make the HTTP client the judgement says, let the transfer ask its
         /// server, and say how it ended.
         /// </summary>
+        /// <remarks>
+        /// An https server that asks for a client certificate is shown the one
+        /// of the direction (<see cref="FileTransferClientCertificateOf"/>). Where
+        /// it does not take a new one - the handshake fails, or it answers 401 or
+        /// 403 - and the one before is still kept, the transfer is tried once more
+        /// with that one, if what it sends or writes can be begun anew; the one
+        /// before goes once a transfer has worked with the new one ("Certificate
+        /// Enrollment over OCPP", section 6.3).
+        /// </remarks>
         private async Task<FileTransferResult> TransferOverHTTP(FileTransferJudgement                                                                                          Judgement,
                                                                 FileTransferDirections                                                                                         Direction,
                                                                 Uri                                                                                                            Target,
                                                                 Func<Int64>                                                                                                    Bytes,
                                                                 Func<HttpClient, Action, Action<FileTransferJudgement>, CancellationToken, Task<(FileTransferOutcome, String)>>  Move,
+                                                                Func<Boolean>?                                                                                                 Rewind,
                                                                 CancellationToken                                                                                              CancellationToken)
+        {
+
+            var shownAs = Target.Scheme == Uri.UriSchemeHttps
+                              ? FileTransferClientCertificateOf(Direction)
+                              : null;
+
+            var (result, perhapsTheCertificate) = await AttemptOverHTTP(Judgement, Direction, Target, Bytes, Move, shownAs?.Identity, shownAs?.Hosts ?? [], CancellationToken).ConfigureAwait(false);
+
+            if (shownAs?.Previous is not String previous)
+                return result;
+
+            if (result.Outcome == FileTransferOutcome.Done)
+            {
+                ForgetPreviousFileTransferClientCertificate(Direction, shownAs.Identity);
+                return result;
+            }
+
+            if (!perhapsTheCertificate || CancellationToken.IsCancellationRequested || Rewind?.Invoke() != true)
+                return result;
+
+            Log.Warning($"The {(Direction == FileTransferDirections.Download ? "download" : "upload")} with the new client certificate '{shownAs.Identity}' did not get through ({result.Outcome}): " +
+                        $"it is tried once more with the one before, '{previous}'.",
+                        Kind.Tag, "http", "filetransfer", "security");
+
+            (result, _) = await AttemptOverHTTP(Judgement, Direction, Target, Bytes, Move, previous, shownAs.Hosts, CancellationToken).ConfigureAwait(false);
+
+            return result;
+
+        }
+
+        /// <summary>
+        /// One attempt of a transfer over HTTP, showing the given identity to a
+        /// server that asks for a client certificate - to every one, or to the
+        /// given hosts only. Says too whether it may have failed for that
+        /// certificate.
+        /// </summary>
+        private async Task<(FileTransferResult Result, Boolean PerhapsTheCertificate)> AttemptOverHTTP(FileTransferJudgement                                                                                          Judgement,
+                                                                                                         FileTransferDirections                                                                                         Direction,
+                                                                                                         Uri                                                                                                            Target,
+                                                                                                         Func<Int64>                                                                                                    Bytes,
+                                                                                                         Func<HttpClient, Action, Action<FileTransferJudgement>, CancellationToken, Task<(FileTransferOutcome, String)>>  Move,
+                                                                                                         String?                                                                                                        IdentityId,
+                                                                                                         IReadOnlyList<String>                                                                                          Hosts,
+                                                                                                         CancellationToken                                                                                              CancellationToken)
         {
 
             // The server asked now: the one the request named, or the one a
@@ -1111,29 +1177,65 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             };
 
-            using var client = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+            // The client certificate of the direction, for a server that asks for one.
+            X509Certificate2?                 clientCertificate  = null;
+            IReadOnlyList<X509Certificate2>   above              = [];
 
-            client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("WWCP-Node", "1.0"));
+            if (IdentityId is not null)
+            {
+
+                if (Certificates.Get(IdentityId, CertificateKind.TLSIdentity) is not CertificateEntry identity)
+                    Log.Warning($"The client certificate '{IdentityId}' of {(Direction == FileTransferDirections.Download ? "downloads" : "uploads")} is no TLS identity of this {Kind.Name} any more: none is shown.",
+                                Kind.Tag, "http", "filetransfer", "security");
+
+                else if (!Certificates.TryLoadForHandshake(identity, out clientCertificate, out above, out var unreadable))
+                    Log.Warning($"The client certificate '{IdentityId}' of {(Direction == FileTransferDirections.Download ? "downloads" : "uploads")} cannot be shown: {unreadable}",
+                                Kind.Tag, "http", "filetransfer", "security");
+
+                else if (Hosts.Count == 0)
+                {
+                    // Every server that asks: with the certificates above it sent along.
+                    handler.SslOptions.ClientCertificateContext = SslStreamCertificateContext.Create(clientCertificate, new X509Certificate2Collection(above.ToArray()), offline: true);
+                }
+
+                else
+                {
+                    // The hosts named only, the server a redirect leads to as well: chosen by
+                    // the name the handshake is for. What is sent along is what the machine
+                    // knows of the CAs above it.
+                    var shown = clientCertificate;
+                    handler.SslOptions.LocalCertificateSelectionCallback = (sender, targetHost, local, remote, issuers)
+                        => Hosts.Any(host => String.Equals(SFTPLocation.NormalizeHost(host), SFTPLocation.NormalizeHost(targetHost), StringComparison.OrdinalIgnoreCase))
+                               ? shown
+                               : null!;
+                }
+
+            }
 
             try
             {
+
+                using var client = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+
+                client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("WWCP-Node", "1.0"));
 
                 StillAlive();
 
                 var (outcome, why) = await Move(client, StillAlive, next => hop = next, idle.Token).ConfigureAwait(false);
 
-                return Ended(outcome, why);
+                return (Ended(outcome, why),
+                        clientCertificate is not null && outcome is FileTransferOutcome.LoginRefused or FileTransferOutcome.PermissionDenied);
 
             }
             catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
             {
-                return Ended(FileTransferOutcome.Cancelled, "it was cancelled.");
+                return (Ended(FileTransferOutcome.Cancelled, "it was cancelled."), false);
             }
             catch (OperationCanceledException)
             {
-                return Ended(FileTransferOutcome.Unreachable, $"no byte moved for {FileTransferIdleTimeout.TotalSeconds:0} seconds.");
+                return (Ended(FileTransferOutcome.Unreachable, $"no byte moved for {FileTransferIdleTimeout.TotalSeconds:0} seconds."), false);
             }
-            catch (HttpRequestException problem) when (certificateRefused is not null || problem.InnerException is AuthenticationException)
+            catch (HttpRequestException problem) when (certificateRefused is not null || (problem.InnerException is AuthenticationException && clientCertificate is null))
             {
 
                 var why    = certificateRefused ?? problem.InnerException?.Message ?? problem.Message;
@@ -1146,17 +1248,30 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 try { OnHTTPFileServerCertificateRefused?.Invoke(server, why); } catch (Exception) { }
 
-                return Ended(FileTransferOutcome.CertificateRefused, why);
+                return (Ended(FileTransferOutcome.CertificateRefused, why), false);
 
             }
             catch (Exception problem) when (problem is HttpRequestException or SocketException or IOException or TimeoutException)
             {
-                return Ended(FileTransferOutcome.Unreachable, $"{problem.GetType().Name}: {problem.Message}");
+                // A server that does not take the client certificate ends the handshake,
+                // or the connection right after it: not told apart from a lost one.
+                return (Ended(FileTransferOutcome.Unreachable, $"{problem.GetType().Name}: {problem.Message}"),
+                        clientCertificate is not null && problem is HttpRequestException or IOException);
+            }
+            finally
+            {
+
+                clientCertificate?.Dispose();
+
+                foreach (var certificate in above)
+                    certificate.Dispose();
+
             }
 
         }
 
         #endregion
+
 
         #region (private) CountingStream
 
