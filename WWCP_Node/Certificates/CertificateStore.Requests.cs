@@ -241,6 +241,30 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                         [NotNullWhen(true)]  out SigningRequest?  Request,
                                         [NotNullWhen(false)] out String?              Error,
                                         out Boolean                                   NotSaved)
+
+            => CreateRequest(Kind, Subject, Algorithm, Asks, Usages, Label, null, Keep: true, out Request, out Error, out NotSaved);
+
+        #endregion
+
+        #region (private) CreateRequest(Kind, Subject, Algorithm, Asks, Usages, Label, KeyPair, Keep, out Request, out Error, out NotSaved)
+
+        /// <summary>
+        /// A signing request for a new key, kept to wait for its certificate -
+        /// or, for a key this store holds already, built and handed out only:
+        /// its certificate comes back as a renewal that keeps its key, see
+        /// <see cref="TryAnswerRequest"/>.
+        /// </summary>
+        private Boolean CreateRequest(CertificateKind                           Kind,
+                                      String                                    Subject,
+                                      String?                                   Algorithm,
+                                      CertificateRequestAsks?                   Asks,
+                                      IEnumerable<String>?                      Usages,
+                                      String?                                   Label,
+                                      AsymmetricCipherKeyPair?                  KeyPair,
+                                      Boolean                                   Keep,
+                                      [NotNullWhen(true)]  out SigningRequest?  Request,
+                                      [NotNullWhen(false)] out String?          Error,
+                                      out Boolean                               NotSaved)
         {
 
             Request   = null;
@@ -487,7 +511,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
             try
             {
-                pair = algorithm.Generate();
+                pair = KeyPair ?? algorithm.Generate();
             }
             catch (Exception e)
             {
@@ -530,6 +554,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                               ExtendedKeyUsages  = purposeNames,
                               ReachableAs        = names
                           };
+
+            if (!Keep)
+            {
+                Request = request;
+                return true;
+            }
 
             storeLock.Wait();
 
@@ -1387,24 +1417,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             try
             {
 
-                AsymmetricKeyParameter? key = new PemReader(new StringReader(KeyPEM)).ReadObject() switch {
-
-                    // SEC 1 ("EC PRIVATE KEY") and PKCS#1 ("RSA PRIVATE KEY")
-                    // come as a pair already.
-                    AsymmetricCipherKeyPair     pair       => pair.Public,
-
-                    ECPrivateKeyParameters      ec         => new ECPublicKeyParameters(ec.AlgorithmName,
-                                                                                        ec.Parameters.G.Multiply(ec.D).Normalize(),
-                                                                                        ec.PublicKeyParamSet ?? throw new ArgumentException("an EC key without a named curve")),
-                    RsaPrivateCrtKeyParameters  rsa        => new RsaKeyParameters(false, rsa.Modulus, rsa.PublicExponent),
-                    Ed25519PrivateKeyParameters ed25519    => ed25519.GeneratePublicKey(),
-                    Ed448PrivateKeyParameters   ed448      => ed448.GeneratePublicKey(),
-                    MLDsaPrivateKeyParameters   mldsa      => mldsa.GetPublicKey(),
-                    SlhDsaPrivateKeyParameters  slhdsa     => slhdsa.GetPublicKey(),
-
-                    _                                      => null
-
-                };
+                AsymmetricKeyParameter? key = PublicKeyOf(new PemReader(new StringReader(KeyPEM)).ReadObject());
 
                 if (key is null)
                 {
@@ -1424,6 +1437,48 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             }
 
         }
+
+        /// <summary>
+        /// The key pair of an unencrypted private key in PEM, or null where it
+        /// is none of a kind this store makes.
+        /// </summary>
+        private static AsymmetricCipherKeyPair? KeyPairOf(String KeyPEM)
+        {
+
+            var read = new PemReader(new StringReader(KeyPEM)).ReadObject();
+
+            if (read is AsymmetricCipherKeyPair pair)
+                return pair;
+
+            return read is AsymmetricKeyParameter { IsPrivate: true } privateKey && PublicKeyOf(privateKey) is AsymmetricKeyParameter publicKey
+                       ? new AsymmetricCipherKeyPair(publicKey, privateKey)
+                       : null;
+
+        }
+
+        /// <summary>
+        /// The public half of what a PEM reader read of a private key, or null.
+        /// </summary>
+        private static AsymmetricKeyParameter? PublicKeyOf(Object? Read)
+
+            => Read switch {
+
+                    // SEC 1 ("EC PRIVATE KEY") and PKCS#1 ("RSA PRIVATE KEY")
+                    // come as a pair already.
+                    AsymmetricCipherKeyPair     pair       => pair.Public,
+
+                    ECPrivateKeyParameters      ec         => new ECPublicKeyParameters(ec.AlgorithmName,
+                                                                                        ec.Parameters.G.Multiply(ec.D).Normalize(),
+                                                                                        ec.PublicKeyParamSet ?? throw new ArgumentException("an EC key without a named curve")),
+                    RsaPrivateCrtKeyParameters  rsa        => new RsaKeyParameters(false, rsa.Modulus, rsa.PublicExponent),
+                    Ed25519PrivateKeyParameters ed25519    => ed25519.GeneratePublicKey(),
+                    Ed448PrivateKeyParameters   ed448      => ed448.GeneratePublicKey(),
+                    MLDsaPrivateKeyParameters   mldsa      => mldsa.GetPublicKey(),
+                    SlhDsaPrivateKeyParameters  slhdsa     => slhdsa.GetPublicKey(),
+
+                    _                                      => null
+
+                };
 
         /// <summary>
         /// Whether the two SubjectPublicKeyInfos are the same key: byte for

@@ -667,6 +667,82 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ASigningRequestForAServerKey_IsSignedWithIt_AndItsCertificateIsThatKeys()
+
+        /// <summary>
+        /// A signing request for a server key (EnrollCertificate's
+        /// ServerCertificate) is signed with the key itself and names what the
+        /// server is reachable as; it is handed out, not kept, and the
+        /// certificate issued for it comes back as the key's - while the key,
+        /// made without a start yet, is not presented before somebody gives it
+        /// one.
+        /// </summary>
+        [Test]
+        public void ASigningRequestForAServerKey_IsSignedWithIt_AndItsCertificateIsThatKeys()
+        {
+
+            var first  = AServerKey();
+
+            // Made later: a key whose start is when it was made is the newer one
+            // only where it was made after the other.
+            clock.Advance(TimeSpan.FromMinutes(1));
+
+            var key    = AServerKey(AsNext: true);
+
+            Assert.That(store.TryCreateServerKeyRequest(key.KeyPin, "csms.example.org",
+                                                        new CertificateRequestAsks(ReachableAs: [ "csms.example.org", "192.0.2.7" ]),
+                                                        out var request, out var error),
+                        Is.True, error);
+
+            var csr = CertificateRequest.LoadSigningRequestPem(request!.CSR, HashAlgorithmName.SHA256, CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions);
+
+            using var caKey  = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var caRequest    = new CertificateRequest("CN=Test CSMS CA", caKey, HashAlgorithmName.SHA256);
+            caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            using var ca     = caRequest.CreateSelfSigned(clock.Now.AddDays(-2), clock.Now.AddYears(10));
+
+            foreach (var extension in csr.CertificateExtensions.ToArray())
+                if (extension.Oid?.Value is not ("2.5.29.17" or "2.5.29.37" or "2.5.29.15"))
+                    csr.CertificateExtensions.Remove(extension);
+
+            using var issued = csr.Create(ca.SubjectName, X509SignatureGenerator.CreateForECDsa(caKey),
+                                          clock.Now.AddDays(-1), clock.Now.AddDays(365), Guid.NewGuid().ToByteArray());
+
+            var names = issued.Extensions.OfType<X509SubjectAlternativeNameExtension>().SingleOrDefault();
+            var eku   = issued.Extensions.OfType<X509EnhancedKeyUsageExtension>().SingleOrDefault();
+
+            Assert.That(store.TryAnswerRequest(issued.ExportCertificatePem() + "\n" + ca.ExportCertificatePem() + "\n",
+                                               out var entry, out var answered, out _, out error, out _),
+                        Is.True, error);
+
+            Assert.Multiple(() => {
+
+                Assert.That(request.Id,                                                    Is.EqualTo(key.Id), "the request is called as the key is");
+                Assert.That(KeyPin.FromSubjectPublicKeyInfo(csr.PublicKey.ExportSubjectPublicKeyInfo()),
+                                                                                           Is.EqualTo(key.KeyPin));
+                Assert.That(store.Request(key.Id),                                         Is.Null, "a second copy of the key waits among the signing requests");
+                Assert.That(names?.EnumerateDnsNames(),                                    Is.EqualTo(new[] { "csms.example.org" }));
+                Assert.That(names?.EnumerateIPAddresses().Select(address => address.ToString()),
+                                                                                           Is.EqualTo(new[] { "192.0.2.7" }));
+                Assert.That(eku?.EnhancedKeyUsages.Cast<Oid>().Select(oid => oid.Value),  Does.Contain("1.3.6.1.5.5.7.3.1"));
+
+                Assert.That(answered,                                                      Is.Null, "it renews the key's carrier");
+                Assert.That(entry!.KeyPin,                                                 Is.EqualTo(key.KeyPin));
+                Assert.That(store.IssuedFor(key).Select(one => one.Id),                    Is.EqualTo(new[] { entry.Id }));
+                Assert.That(store.PresentedServerKey(Listener)?.KeyPin,                    Is.EqualTo(first.KeyPin), "a key without a start yet was presented");
+
+            });
+
+            Assert.That(store.TrySetServerKeyWindow(key.KeyPin, true, null, false, null, out _, out _, out error), Is.True, error);
+            Assert.That(store.PresentedServerKey(Listener)?.KeyPin, Is.EqualTo(key.KeyPin));
+
+            Assert.That(store.TryCreateServerKeyRequest(KeyPin.Parse(new String('a', 64)), "x", null, out _, out error), Is.False);
+            Assert.That(error, Does.Contain("no server key"));
+
+        }
+
+        #endregion
+
         #region ServerKeys_SurviveARestart()
 
         /// <summary>

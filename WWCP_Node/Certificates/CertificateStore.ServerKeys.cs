@@ -426,6 +426,101 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         #endregion
 
+        #region TryCreateServerKeyRequest(KeyPin, Subject, Asks, out Request, out Error)
+
+        /// <summary>
+        /// A signing request for a server key this store holds, signed with the
+        /// key itself: for a certificate authority to issue a certificate for
+        /// the key the clients pinned, with the names it is reachable as.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Built and handed out, and not kept: the key is here already, in its
+        /// carrier, and its certificate comes back as a renewal that keeps its
+        /// key - see <see cref="TryAnswerRequest"/> - told the key's listener
+        /// and found by <see cref="IssuedFor"/>. A second copy of the key among
+        /// the signing requests would be one more file to lose it from.
+        /// </para>
+        /// <para>
+        /// Made to the template of a TLS server, so that it names what the
+        /// server is reachable as - a request without would be issued a
+        /// certificate nobody connecting believes.
+        /// </para>
+        /// </remarks>
+        /// <param name="KeyPin">The key pin of the server key.</param>
+        /// <param name="Subject">Who the server says it is - plain text is read as a common name.</param>
+        /// <param name="Asks">The names it is reachable as, and the usages asked for beside the usual ones.</param>
+        /// <param name="Request">The signing request, with the key's id as the id of a request made here.</param>
+        /// <param name="Error">Why there is none.</param>
+        public Boolean TryCreateServerKeyRequest(KeyPin                                    KeyPin,
+                                                 String                                    Subject,
+                                                 CertificateRequestAsks?                   Asks,
+                                                 [NotNullWhen(true)]  out SigningRequest?  Request,
+                                                 [NotNullWhen(false)] out String?          Error)
+        {
+
+            Request  = null;
+            Error    = null;
+
+            if (ServerKeyOf(KeyPin) is not ServerKey key)
+            {
+                Error = $"There is no server key with the key pin {KeyPin.ToHex()}.";
+                return false;
+            }
+
+            if (CarrierOf(key) is not CertificateEntry carrier)
+            {
+                Error = $"The key of the server key '{key.Id}' could not be read: its carrier is not in the store.";
+                return false;
+            }
+
+            if (!TryLoad(carrier, out var held, out var notRead))
+            {
+                Error = $"The key of the server key '{key.Id}' could not be read: {notRead}";
+                return false;
+            }
+
+            AsymmetricCipherKeyPair? pair;
+
+            using (held)
+            {
+
+                try
+                {
+                    pair = PrivateKeyPemOf(held) is String pem ? KeyPairOf(pem) : null;
+                }
+                catch (Exception e)
+                {
+                    Error = $"The key of the server key '{key.Id}' could not be read: {e.Message}";
+                    return false;
+                }
+
+            }
+
+            if (pair is null)
+            {
+                Error = $"The key of the server key '{key.Id}' cannot be written out to sign a request with.";
+                return false;
+            }
+
+            var asks = Asks ?? new CertificateRequestAsks(null, null, null, null, null);
+
+            return CreateRequest(CertificateKind.TLSServerIdentity,
+                                 Subject,
+                                 key.Algorithm,
+                                 asks with { Template = asks.Template ?? CSRTemplate.DefaultFor(CertificateKind.TLSServerIdentity)?.Id },
+                                 [ key.Listener.ToString() ],
+                                 null,
+                                 pair,
+                                 Keep: false,
+                                 out Request,
+                                 out Error,
+                                 out _);
+
+        }
+
+        #endregion
+
         #region Serving(Listener, Id) / ServedOn(Listener)
 
         /// <summary>
