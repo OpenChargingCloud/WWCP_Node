@@ -323,6 +323,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (!SSHConfiguration.TryParse(JSON, out var sent, out var error))
                     return new SSHConfigurationChange(false, error);
 
+                // A peer sent without "sshfpHostKeyPins" keeps those adopted
+                // from SSHFP: a page or a tool that knows nothing of them does
+                // not take them away.
+                if (sent.Peers is not null && JSON["peers"] is JArray sentPeers)
+                    sent = sent with {
+                               Peers = [ .. sent.Peers.Select((peer, index) => peer with {
+                                             Trust = KeepingAdoptedPins(sshFile?.Peers?.FirstOrDefault(was => String.Equals(was.Id, peer.Id, StringComparison.OrdinalIgnoreCase))?.Trust,
+                                                                        peer.Trust,
+                                                                        sentPeers.ElementAtOrDefault(index) as JObject)
+                                         }) ]
+                           };
+
                 var file   = new SSHConfiguration(sent.Enabled         ?? sshFile?.Enabled,
                                                   sent.Port            ?? sshFile?.Port,
                                                   sent.Passwords       ?? sshFile?.Passwords,

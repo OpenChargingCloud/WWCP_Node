@@ -365,6 +365,28 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
     public static class SSHFPRules
     {
 
+        #region HasRecords(Host)
+
+        /// <summary>
+        /// Whether a server dialled by the given name or address can have SSHFP
+        /// records: a name has; an address has not, nor a name of Multicast
+        /// DNS, which cannot be signed.
+        /// </summary>
+        /// <param name="Host">The name or address the server is dialled by.</param>
+        public static Boolean HasRecords(String Host)
+        {
+
+            var host = Host.Trim().TrimEnd('.');
+
+            return host.Length > 0                                                    &&
+                   !System.Net.IPAddress.TryParse(host.Trim('[', ']'), out _)         &&
+                   !host.Equals  ("local",  StringComparison.OrdinalIgnoreCase)       &&
+                   !host.EndsWith(".local", StringComparison.OrdinalIgnoreCase);
+
+        }
+
+        #endregion
+
         #region NeedsLookup(Level, Updates, ConfiguredPins, AdoptedPins)
 
         /// <summary>

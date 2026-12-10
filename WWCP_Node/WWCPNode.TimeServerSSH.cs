@@ -387,7 +387,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 source.ConnectOverSSH         = ssh is not null
                                                     ? ssh.IsShared
                                                           ? cancellationToken => SharedSSHConnectionTo(hostname, subsystem, cancellationToken)
-                                                          : cancellationToken => ConnectToTimeServerOverSSH(hostname, ssh, entry!.UsualSSHUser, cancellationToken)
+                                                          : cancellationToken => ConnectToTimeServerOverSSH(hostname,
+                                                                                                            // As the entry is now: pins adopted from SSHFP
+                                                                                                            // are written without a new PutSSH.
+                                                                                                            SSHOf(hostname) is { IsShared: false } now ? now : ssh,
+                                                                                                            entry!.UsualSSHUser,
+                                                                                                            cancellationToken)
                                                     : null;
 
                 // The shared connection goes on after the key exchange and beside
@@ -431,6 +436,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 var before    = WayOf(wasEntry);
                 var after     = WayOf(nowEntry);
 
+                if (nowEntry is not null &&
+                    (wasEntry is not null || Origin is not null) &&
+                    SSHFPPinsChangeOf(wasEntry?.SSH, nowEntry.SSH) is String sshfpChanged)
+                {
+                    Log.Metrological(LogLevel.Notice,
+                                     $"The time server {server.Trimmed} is {sshfpChanged}{ChangeOrigin.By(Origin)}.",
+                                     Kind.Tag, "nts", "ssh", "sshfp", "config", "security");
+                }
+
                 if (before == after)
                     continue;
 
@@ -466,7 +480,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             => Entry is null || (Entry.Protection == NTPProtection.NTS && Entry.SSH is null)
                    ? null
-                   : $"{Entry.Mode} {Entry.SSH?.ToJSON().ToString(Newtonsoft.Json.Formatting.None)}";
+                   : $"{Entry.Mode} {WithoutAdoptedPins(Entry.SSH)?.ToJSON().ToString(Newtonsoft.Json.Formatting.None)}";
 
         /// <summary>
         /// How a server is asked, as the log line says it.
@@ -513,6 +527,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             var user = SSH.User ?? User_Id.Parse(UsualUser);
 
+            // Its SSHFP records, before the key exchange that cannot wait for them.
+            var sshfp = await SSHFPAnswerBeforeConnecting(Hostname.Trimmed, SSH, null, CancellationToken).ConfigureAwait(false);
+
+            SSHFPJudgement? judged = null;
+
             SSHClient client;
 
             try
@@ -525,7 +544,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                        Username          = user,
                                        DNSClient         = NameResolver,
                                        Credentials       = [ key ],
-                                       VerifyHostKey     = blob => JudgeTimeServerHostKey(Hostname, SSH, blob),
+                                       VerifyHostKey     = blob => JudgeTimeServerHostKey(Hostname, SSH, blob, sshfp, judgement => judged = judgement),
                                        RequireStrictKex  = true,
                                        ConnectTimeout    = TimeServerSSHConnectTimeout
                                    },
@@ -548,6 +567,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (timeServerSSHFailures.TryRemove(Hostname, out _))
                 Log.Notice($"The time server {Hostname.Trimmed} is asked over SSH again.", Kind.Tag, "nts", "ssh", "security");
+
+            // Adopted or followed from SSHFP: written down once the server let
+            // the node in.
+            if (judged is { Changed: true })
+                AdoptTimeServerSSHFPPins(Hostname, SSH, judged);
 
             return client;
 
@@ -588,7 +612,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) JudgeTimeServerHostKey(Hostname, SSH, HostKeyBlob)
+        #region (private) JudgeTimeServerHostKey(Hostname, SSH, HostKeyBlob, SSHFP = null, Judged = null)
 
         /// <summary>
         /// Whether the connection to a time server goes on with the host key it
@@ -606,14 +630,23 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// the name its certificate is remembered by.
         /// </para>
         /// </remarks>
-        private Boolean JudgeTimeServerHostKey(DomainName    Hostname,
-                                               NTSServerSSH  SSH,
-                                               Byte[]        HostKeyBlob)
+        /// <param name="Hostname">The time server.</param>
+        /// <param name="SSH">Its entry.</param>
+        /// <param name="HostKeyBlob">The host key it showed.</param>
+        /// <param name="SSHFP">Its SSHFP records as looked up before the connection, or null where they were not.</param>
+        /// <param name="Judged">Told what the SSHFP rules made of the key, where they had a say.</param>
+        private Boolean JudgeTimeServerHostKey(DomainName                Hostname,
+                                               NTSServerSSH              SSH,
+                                               Byte[]                    HostKeyBlob,
+                                               SSHFPAnswer?              SSHFP   = null,
+                                               Action<SSHFPJudgement?>?  Judged  = null)
         {
 
             var now       = TimeProvider.GetUtcNow();
-            var matched   = SSH.Believes(HostKeyBlob, Hostname.Trimmed, now, out var shown, out var why, out var verdict);
+            var matched   = BelievesWithSSHFP(SSH, HostKeyBlob, Hostname.Trimmed, now, SSHFP, out var shown, out var why, out var verdict, out var sshfp);
             var accepted  = matched || SSH.OnMismatch != PinMismatch.Refuse;
+
+            Judged?.Invoke(sshfp);
 
             // Believed by one of its CAs: the certificate, remembered and in
             // the metrological log where it is another one than before.
@@ -647,7 +680,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!accepted)
                 timeServerSSHFailures.TryRemove(Hostname, out _);
 
-            if (previously is not null)
+            if (previously is not null && sshfp?.Outcome != SSHFPOutcome.Followed)
             {
 
                 Log.Notice($"The time server {Hostname.Trimmed} is believed with the SSH host key {shown} now, and was with {previously} before.",
@@ -686,6 +719,93 @@ namespace cloud.charging.open.protocols.WWCP.Node
             return accepted;
 
         }
+
+        #region (private) AdoptTimeServerSSHFPPins(Hostname, Used, Judgement)
+
+        /// <summary>
+        /// Hold a time server to the host key its SSHFP records named, from now
+        /// on: written into its entry of the configuration file, as the pins
+        /// adopted from SSHFP - see <see cref="NTSServerSSH.SSHFPHostKeyPins"/>.
+        /// </summary>
+        /// <remarks>
+        /// As a pin learned on first use is: from the key exchange that believed
+        /// it, which is not forgotten for it, waiting a moment for a
+        /// reconfiguration somebody else is in the middle of, and leaving it to
+        /// the next key exchange where that takes longer. Where the entry
+        /// changed in between, somebody else's word counts, and nothing is
+        /// written.
+        /// </remarks>
+        /// <returns>Whether the server is held to it now.</returns>
+        private Boolean AdoptTimeServerSSHFPPins(DomainName      Hostname,
+                                                 NTSServerSSH    Used,
+                                                 SSHFPJudgement  Judgement)
+        {
+
+            NTSGroup? adoptedIn = null;
+
+            if (!reconfigureLock.Wait(LearningWait))
+                return false;
+
+            try
+            {
+
+                // The entry that says how the server is asked: the first naming
+                // it, across every group, as TimeServersOverSSH reads it.
+                foreach (var group in ntsGroups)
+                {
+
+                    var servers = group.Settings?.Servers?.ToList();
+                    var index   = servers?.FindIndex(server => server.Hostname.Equals(Hostname)) ?? -1;
+
+                    if (servers is null || index < 0)
+                        continue;
+
+                    if (servers[index].SSH is not NTSServerSSH ssh ||
+                        !SameButForAdoptedPins(ssh, Used) ||
+                        !ssh.AdoptedPins.SequenceEqual(Judgement.Before, StringComparer.Ordinal))
+                    {
+                        return false;
+                    }
+
+                    servers[index] = servers[index] with { SSH = ssh.WithAdoptedPins(Judgement.AdoptedPins) };
+
+                    var update = new NTSConfiguration(Servers: servers);
+
+                    if (!TryWriteNTSGroup(group.Id, update, out var error, out _))
+                    {
+                        Log.Error($"NTS: the SSH host key {Hostname.Trimmed} is held to from SSHFP could not be written into '{ConfigFile.Path}': {error}",
+                                  Kind.Tag, "nts", "ssh", "sshfp", "security");
+                        return false;
+                    }
+
+                    group.Settings = group.Settings!.OverriddenBy(update);
+
+                    adoptedIn = group;
+
+                    break;
+
+                }
+
+            }
+            finally
+            {
+                reconfigureLock.Release();
+            }
+
+            if (adoptedIn is null)
+                return false;
+
+            SSHFPPinsAdopted(SSHFPClient.TimeServer, Hostname.Trimmed, Hostname.Trimmed, Judgement,
+                             $"The time server {Hostname.Trimmed}",
+                             Kind.Tag, "nts", "ssh");
+
+            NTSGroupChanged(adoptedIn, [ $"{Hostname.Trimmed} held to {String.Join(", ", Judgement.AdoptedPins)} from SSHFP" ], ChangeOrigin.SSHFP);
+
+            return true;
+
+        }
+
+        #endregion
 
         /// <summary>
         /// The name a time server's host key is remembered by: "ssh://host:port".

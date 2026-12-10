@@ -579,9 +579,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 return false;
             }
 
-            if (!ssh.IsShared && !ssh.IsPinned)
+            if (!ssh.IsShared && !ssh.CanBeBelievedAt(Server.DomainName?.ToString() ?? Server.IPAddress?.ToString() ?? ""))
             {
-                Error = $"'dns.servers[{Index}]' is asked over SSH and held to no host key and no CA: say which in \"ssh\": {{ \"hostKeyPins\" }} or {{ \"hostCAs\" }}, or have it share the connection to an SSH peer with {{ \"connection\": \"shared\" }}. A name server nobody could believe is never stored.";
+                Error = $"'dns.servers[{Index}]' is asked over SSH and held to no host key, no CA and no SSHFP records: say which in \"ssh\": {{ \"hostKeyPins\" }}, {{ \"hostCAs\" }} or {{ \"sshfp\" }}, or have it share the connection to an SSH peer with {{ \"connection\": \"shared\" }}. A name server nobody could believe is never stored.";
                 return false;
             }
 

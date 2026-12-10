@@ -150,9 +150,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (!NTSServerSSH.TryParse(trust, Path, out var held, out Error))
                 return false;
 
-            if (!held.IsPinned)
+            if (!held.CanBeBelievedAt(address.Trim()))
             {
-                Error = $"'{Path}': the peer '{name}' is held to no host key and no CA: say which in \"hostKeyPins\" or \"hostCAs\". A peer nobody could believe is never stored.";
+                Error = $"'{Path}': the peer '{name}' is held to no host key, no CA and no SSHFP records: say which in \"hostKeyPins\", \"hostCAs\" or \"sshfp\". A peer nobody could believe is never stored.";
                 return false;
             }
 

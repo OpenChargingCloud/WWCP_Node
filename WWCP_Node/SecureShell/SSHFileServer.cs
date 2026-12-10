@@ -386,8 +386,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
                    ? $"'{Id}' is no name of a peer: letters, digits, '.', '_' and '-', at most 50 of them"
              : Host is null
                    ? $"the address '{Address}' of '{Id}' is neither a DNS name nor an IP address"
-             : !Trust.IsPinned
-                   ? $"'{Id}' is held to no host key and no CA: a file server nobody could believe is none"
+             : !Trust.CanBeBelievedAt(Host)
+                   ? $"'{Id}' is held to no host key, no CA and no SSHFP records: a file server nobody could believe is none"
              : null;
 
     }

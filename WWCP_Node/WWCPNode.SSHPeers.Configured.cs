@@ -245,9 +245,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 {
 
                     if (said.TryGetValue(name, out var now) &&
-                        now.ToJSON().ToString(Newtonsoft.Json.Formatting.None) == configured.Entry.ToJSON().ToString(Newtonsoft.Json.Formatting.None))
+                        PeerTextOf(now) == PeerTextOf(configured.Entry))
                     {
+
+                        // The pins adopted from SSHFP, which are no new way to the peer.
+                        if (now.ToJSON().ToString(Newtonsoft.Json.Formatting.None) != configured.Entry.ToJSON().ToString(Newtonsoft.Json.Formatting.None))
+                            configuredSSHPeers[name] = (now, configured.Peer);
+
                         continue;
+
                     }
 
                     changed = true;
@@ -302,6 +308,104 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (private) PeerTextOf(Entry) / LiveSSHPeerEntry(Entry)
+
+        /// <summary>
+        /// A peer's entry as text, as it is compared to tell whether its
+        /// connection is another one now: without the pins adopted from SSHFP.
+        /// </summary>
+        private static String PeerTextOf(SSHPeerConfiguration Entry)
+
+            => (Entry with { Trust = WithoutAdoptedPins(Entry.Trust)! }).ToJSON().ToString(Newtonsoft.Json.Formatting.None);
+
+        /// <summary>
+        /// The entry of a configured peer as it is now, where it is the same but
+        /// for the pins adopted from SSHFP since its connection was put up.
+        /// </summary>
+        private SSHPeerConfiguration LiveSSHPeerEntry(SSHPeerConfiguration Entry)
+        {
+            lock (configuredSSHPeersLock)
+                return configuredSSHPeers.TryGetValue(Entry.Id, out var configured) &&
+                       PeerTextOf(configured.Entry) == PeerTextOf(Entry)
+                           ? configured.Entry
+                           : Entry;
+        }
+
+        #endregion
+
+        #region (private) AdoptSSHPeerSSHFPPins(Id, Used, Judgement, Client)
+
+        /// <summary>
+        /// Hold a configured SSH peer - or the file server it is - to the host
+        /// key its SSHFP records named, from now on: written into its entry of
+        /// the configuration file, as the pins adopted from SSHFP. Where the
+        /// entry changed in between, somebody else's word counts, and nothing
+        /// is written.
+        /// </summary>
+        /// <remarks>
+        /// Not awaited where a connection is made: the change waits for the
+        /// node's configuration, which whoever holds it may hold while waiting
+        /// for that very connection.
+        /// </remarks>
+        private async Task<Boolean> AdoptSSHPeerSSHFPPins(String                Id,
+                                                          NTSServerSSH          Used,
+                                                          SSHFPJudgement        Judgement,
+                                                          SSHFPClient           Client)
+        {
+
+            try
+            {
+
+                var change = await TryUpdateSSHPeers(peers => {
+
+                                       var list  = peers.ToList();
+                                       var index = list.FindIndex(peer => String.Equals(peer.Id, Id, StringComparison.OrdinalIgnoreCase));
+
+                                       if (index < 0                                                                              ||
+                                           !SameButForAdoptedPins(list[index].Trust, Used)                                        ||
+                                           !list[index].Trust.AdoptedPins.SequenceEqual(Judgement.Before, StringComparer.Ordinal))
+                                       {
+                                           return null;
+                                       }
+
+                                       list[index] = list[index] with { Trust = list[index].Trust.WithAdoptedPins(Judgement.AdoptedPins) };
+
+                                       return new JArray(list.Select(peer => peer.ToJSON()));
+
+                                   }).ConfigureAwait(false);
+
+                if (change.Withdrawn)
+                    return false;
+
+                if (change.Error is String error)
+                {
+                    Log.Error($"The SSH host key the SSH peer '{Id}' is held to from SSHFP could not be written: {error}",
+                              Kind.Tag, "ssh", "peers", "sshfp", "security");
+                    return false;
+                }
+
+                var host = ConfiguredSSHPeers.FirstOrDefault(peer => String.Equals(peer.Id, Id, StringComparison.OrdinalIgnoreCase))?.Address.Trimmed ?? Id;
+
+                SSHFPPinsAdopted(Client, Id, host, Judgement,
+                                 Client == SSHFPClient.FileServer
+                                     ? $"The file server '{Id}' ({host})"
+                                     : $"The SSH peer '{Id}' ({host})",
+                                 Kind.Tag, "ssh", Client == SSHFPClient.FileServer ? "sftp" : "peers");
+
+                return true;
+
+            }
+            catch (Exception e)
+            {
+                Log.Error($"The SSH host key the SSH peer '{Id}' is held to from SSHFP could not be written: {e.Message}",
+                          Kind.Tag, "ssh", "peers", "sshfp", "security");
+                return false;
+            }
+
+        }
+
+        #endregion
+
         #region (private) CloseConfiguredSSHPeers()
 
         /// <summary>
@@ -348,37 +452,59 @@ namespace cloud.charging.open.protocols.WWCP.Node
             var key = SSHPeerClientKey
                           ?? throw new InvalidOperationException(sshPeerClientKeyProblem ?? $"This {Kind.Name} has no key to sign in with at its SSH peers.");
 
-            return await SSHClient.Connect(
+            // As the entry is now: pins adopted from SSHFP are written while
+            // the peer stays the one it was.
+            Entry = LiveSSHPeerEntry(Entry);
+
+            var entry = Entry;
+
+            // Its SSHFP records, before the key exchange that cannot wait for them.
+            var sshfp = await SSHFPAnswerBeforeConnecting(Entry.Address.Trimmed, Entry.Trust, null, CancellationToken).ConfigureAwait(false);
+
+            SSHFPJudgement? judged = null;
+
+            var client = await SSHClient.Connect(
                              Entry.Address.Trimmed,
                              Entry.Port,
                              new SSHClientOptions {
                                  Username          = Entry.User ?? DefaultSSHPeerUser,
                                  DNSClient         = NameResolver,
                                  Credentials       = [ key ],
-                                 VerifyHostKey     = blob => JudgeSSHPeerHostKey(Entry, blob),
+                                 VerifyHostKey     = blob => JudgeSSHPeerHostKey(entry, blob, sshfp, judgement => judged = judgement),
                                  RequireStrictKex  = true,
                                  ConnectTimeout    = SSHPeerConnectTimeout
                              },
                              CancellationToken
                          ).ConfigureAwait(false);
 
+            // Adopted or followed from SSHFP: written down once the peer let
+            // the node in - not awaited, see AdoptSSHPeerSSHFPPins.
+            if (judged is { Changed: true } adopted)
+                _ = AdoptSSHPeerSSHFPPins(Entry.Id, Entry.Trust, adopted, SSHFPClient.SSHPeer);
+
+            return client;
+
         }
 
         #endregion
 
-        #region (private) JudgeSSHPeerHostKey(Entry, HostKeyBlob)
+        #region (private) JudgeSSHPeerHostKey(Entry, HostKeyBlob, SSHFP = null, Judged = null)
 
         /// <summary>
         /// Whether the connection to a configured SSH peer goes on with the host
         /// key it showed: one it is held to, or a mismatch its entry records or
         /// accepts. A mismatch is said once, when it is new.
         /// </summary>
-        private Boolean JudgeSSHPeerHostKey(SSHPeerConfiguration  Entry,
-                                            Byte[]                HostKeyBlob)
+        private Boolean JudgeSSHPeerHostKey(SSHPeerConfiguration      Entry,
+                                            Byte[]                    HostKeyBlob,
+                                            SSHFPAnswer?              SSHFP   = null,
+                                            Action<SSHFPJudgement?>?  Judged  = null)
         {
 
-            var matched   = Entry.Trust.Believes(HostKeyBlob, Entry.Address.Trimmed, TimeProvider.GetUtcNow(), out var shown, out var why);
+            var matched   = BelievesWithSSHFP(Entry.Trust, HostKeyBlob, Entry.Address.Trimmed, TimeProvider.GetUtcNow(), SSHFP, out var shown, out var why, out _, out var sshfp);
             var accepted  = matched || Entry.Trust.OnMismatch != PinMismatch.Refuse;
+
+            Judged?.Invoke(sshfp);
             var judgement = new TimeServerHostKeyJudgement(TimeProvider.GetUtcNow(), shown, matched, accepted, why);
 
             var before    = SSHPeerHostKeyJudgementOf(Entry.Id);

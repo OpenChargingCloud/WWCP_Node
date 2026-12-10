@@ -178,11 +178,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(Parsed($$"""{ "address": "192.0.2.53", "transport": "SSH", "ssh": { "hostCAs": [ "{{pinA}}" ] } }""").Servers,     Has.Count.EqualTo(1));
 
                 Assert.That(Refused("""{ "address": "192.0.2.53", "transport": "SSH" }"""),
-                            Does.Contain("dns.servers[0]").And.Contain("held to no host key and no CA").And.Contain("never stored"));
+                            Does.Contain("dns.servers[0]").And.Contain("held to no host key, no CA and no SSHFP records").And.Contain("never stored"));
                 Assert.That(Refused("""{ "address": "192.0.2.53", "transport": "SSH", "ssh": { } }"""),
-                            Does.Contain("held to no host key and no CA"));
+                            Does.Contain("held to no host key, no CA and no SSHFP records"));
                 Assert.That(Refused("""{ "address": "192.0.2.53", "transport": "SSH", "ssh": { "connection": "dedicated", "user": "cs001" } }"""),
-                            Does.Contain("held to no host key and no CA"));
+                            Does.Contain("held to no host key, no CA and no SSHFP records"));
                 Assert.That(Refused("\"192.0.2.1\", " + """{ "address": "192.0.2.53", "transport": "SSH" }"""),
                             Does.Contain("dns.servers[1]"));
 
@@ -206,7 +206,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(Refused("""{ "address": "192.0.2.53", "transport": "SSH", "ssh": { "hostKeyPins": [ "ab:cd:ef" ] } }"""),
                             Does.Contain("dns.servers[0].ssh.hostKeyPins").And.Contain("no SHA-256 fingerprint"));
                 Assert.That(Refused("""{ "address": "192.0.2.53", "transport": "SSH", "ssh": { "onMismatch": "accept" } }"""),
-                            Does.Contain("held to no host key and no CA"));
+                            Does.Contain("held to no host key, no CA and no SSHFP records"));
                 Assert.That(Refused("""{ "address": "192.0.2.53", "transport": "SSH", "ssh": 22 }"""),
                             Does.Contain("must be an object"));
 
@@ -1422,7 +1422,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                             Is.All.EqualTo("host00.example.org"));
                 Assert.That(server.Requests,                                        Is.Not.Empty);
                 Assert.That(server.Count<ConnectionOpenedEvent>(),                  Is.GreaterThanOrEqualTo(2), "the server was not reached by the second dry run");
-                Assert.That(unsaved.Error,                                          Does.Contain("held to no host key and no CA"));
+                Assert.That(unsaved.Error,                                          Does.Contain("held to no host key, no CA and no SSHFP records"));
 
                 // Nothing of it is in effect, or news.
                 Assert.That(((JArray) node.DNSConfigurationJSON()["servers"]!).Count, Is.EqualTo(1));

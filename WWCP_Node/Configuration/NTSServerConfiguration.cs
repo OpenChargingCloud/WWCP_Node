@@ -785,11 +785,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             }
 
             // A server over SSH on a connection of its own is held to its host
-            // key, by a pin or a CA: one held to nothing would give no time, and
-            // is never stored - as a name server over SSH is not.
-            if (ssh is not null && !ssh.IsShared && !ssh.IsPinned)
+            // key, by a pin, a CA or its SSHFP records: one held to nothing
+            // would give no time, and is never stored - as a name server over
+            // SSH is not.
+            if (ssh is not null && !ssh.IsShared && !ssh.CanBeBelievedAt(hostname))
             {
-                Error = $"'{Section}.servers[{Index}]' is asked over SSH and held to no host key and no CA: say which in \"ssh\": {{ \"hostKeyPins\" }} or {{ \"hostCAs\" }}, or have it share the connection to an SSH peer with {{ \"connection\": \"shared\" }}. A time server nobody could believe is never stored.";
+                Error = $"'{Section}.servers[{Index}]' is asked over SSH and held to no host key, no CA and no SSHFP records: say which in \"ssh\": {{ \"hostKeyPins\" }}, {{ \"hostCAs\" }} or {{ \"sshfp\" }}, or have it share the connection to an SSH peer with {{ \"connection\": \"shared\" }}. A time server nobody could believe is never stored.";
                 return false;
             }
 

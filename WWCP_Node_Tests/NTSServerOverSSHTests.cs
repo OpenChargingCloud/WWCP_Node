@@ -19,6 +19,7 @@
 
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 
 using Newtonsoft.Json.Linq;
 
@@ -27,6 +28,7 @@ using NUnit.Framework;
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.Mail;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using org.GraphDefined.Vanaheimr.Norn.NTS;
@@ -167,9 +169,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(Refused($$"""{ "hostname": "time.lan", "ssh": { "hostKeyPins": [ {{seventeen}} ] } }"""),         Does.Contain("hostKeyPins"));
                 Assert.That(Refused($$"""{ "hostname": "time.lan", "ssh": { "hostCAs": [ "{{pinA}}", "{{pinB}}", "{{pinA}}", "{{pinB}}", "{{pinA}}" ] } }"""), Does.Contain("hostCAs"));
                 Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "user": "no one" } }"""),                            Does.Contain("is no user name"));
-                Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "port": 2222 } }"""),                                Does.Contain("nts.groups.local.servers[0]' is asked over SSH and held to no host key and no CA").And.Contain("never stored"));
-                Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "hostKeyPins": [ ], "hostCAs": [ ] } }"""),          Does.Contain("A time server nobody could believe is never stored"));
-                Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "onMismatch": "accept" } }"""),                      Does.Contain("held to no host key and no CA"));
+                Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "port": 2222, "sshfp": "off" } }"""),                Does.Contain("nts.groups.local.servers[0]' is asked over SSH and held to no host key, no CA and no SSHFP records").And.Contain("never stored"));
+                Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "hostKeyPins": [ ], "hostCAs": [ ], "sshfp": "off" } }"""), Does.Contain("A time server nobody could believe is never stored"));
+                Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "onMismatch": "accept", "sshfp": "off" } }"""),      Does.Contain("held to no host key and no CA"));
                 Assert.That(Refused("""{ "hostname": "time.lan", "ssh": { "onMismatch": "maybe", "hostKeyPins": [ ] } }"""),   Does.Contain("is none of"));
                 Assert.That(Refused("""{ "hostname": "time.lan", "ssh": 22 }"""),                                              Does.Contain("must be an object"));
 
@@ -351,10 +353,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// given - with the key the time server lets in, unless it is to make
         /// one of its own.
         /// </summary>
-        private async Task<WWCPNode> Node(String   SSH,
-                                          Boolean  WithItsKey  = true,
-                                          String?  Peers       = null,
-                                          IPPort?  NTPPort     = null)
+        /// <param name="NameServer">The name server the node asks, where the test needs one: otherwise the node knows the time server's address, and nothing else.</param>
+        private async Task<WWCPNode> Node(String            SSH,
+                                          Boolean           WithItsKey  = true,
+                                          String?           Peers       = null,
+                                          IPPort?           NTPPort     = null,
+                                          DNSServerConfig?  NameServer  = null)
         {
 
             var configuration = Path.Combine(directory, WWCPConfigFile.DefaultFileName);
@@ -375,9 +379,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 await SshKeyGenerator.WriteKeyPairAsync(nodeKey, Path.Combine(directory, WWCPNode.DefaultSSHDirectory, WWCPNode.NTSKEClientKeyFileName));
             }
 
-            var dns = new DNSClient(IPv4Address.Localhost, IPPort.Parse(9), QueryTimeout: TimeSpan.FromSeconds(1));
+            var dns = NameServer is not null
+                          ? new DNSClient(ManualDNSServers: [ NameServer ])
+                          : new DNSClient(IPv4Address.Localhost, IPPort.Parse(9), QueryTimeout: TimeSpan.FromSeconds(1));
 
+            if (NameServer is null)
             dns.DNSCache.Add(DNSServiceName.Parse(timeServer.ToString()), new A(timeServer, DNSQueryClasses.IN, TimeSpan.FromHours(1), IPv4Address.Localhost));
+            if (NameServer is null)
             dns.DNSCache.AddNoData(DNSServiceName.Parse(timeServer.ToString()), DNSResourceRecordTypes.AAAA, TimeSpan.FromHours(1));
 
             return new WWCPNode(
@@ -431,6 +439,86 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(node.NTSKEClientPublicKey,                           Does.StartWith("ssh-ed25519 " + Convert.ToBase64String(SshPublicKey.FromHostKey(nodeKey).Blob)));
 
             });
+
+        }
+
+        #endregion
+
+        #region ATimeServerIsHeldToTheKeyItsSSHFPRecordsName()
+
+        /// <summary>
+        /// A time server held to nothing configured, whose SSHFP records - asked
+        /// of the node's name server - name the key it shows: its key exchange
+        /// goes on, the key is adopted into its entry of the file and said once,
+        /// as the time server's, and the next key exchange is believed by it
+        /// without anything new (white paper "SSH Host Key Fingerprints in the
+        /// DNS", step 2).
+        /// </summary>
+        [Test]
+        public async Task ATimeServerIsHeldToTheKeyItsSSHFPRecordsName()
+        {
+
+            var name   = DomainName.Parse(timeServer.Trimmed + ".");
+            var zone   = new InMemoryDNSZone().
+                             Add(new SOA(DomainName.        Parse("test."),
+                                         DNSQueryClasses.IN,
+                                         TimeSpan.          FromHours(1),
+                                         DomainName.        Parse("ns.test."),
+                                         SimpleEMailAddress.Parse("hostmaster@test"),
+                                         1,
+                                         TimeSpan.          FromHours(1),
+                                         TimeSpan.          FromMinutes(15),
+                                         TimeSpan.          FromDays(7),
+                                         TimeSpan.          FromMinutes(3))).
+                             Add(new A    (name, DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Localhost)).
+                             Add(new SSHFP(name, DNSQueryClasses.IN, TimeSpan.FromMinutes(5), SSHFP_Algorithm.Ed25519, SSHFP_FingerprintType.SHA256, SHA256.HashData(server!.SSHHostKeys[0].PublicKeyBlob)));
+
+            var dns    = new DNSServer(
+                             new AuthoritativeDNSRequestHandler(zone),
+                             new DNSServerOptions {
+                                 EnableUDPUnicast    = false,
+                                 EnableUDPMulticast  = false,
+                                 EnableTCPUnicast    = true,
+                                 TCPUnicastSocket    = new IPSocket(IPv4Address.Localhost, IPPort.Parse(0))
+                             }
+                         );
+
+            await dns.Start();
+
+            try
+            {
+
+                await using var node = await Node($$"""{ "port": {{sshPort}}, "sshfp": "any" }""",
+                                                  NameServer: new DNSServerConfig(IPv4Address.Localhost, dns.ActiveTCPUnicastSocket!.Value.Port, DNSTransport.TCP));
+
+                var changes = new List<SSHFPPinsChange>();
+                node.OnSSHFPPinsChanged += change => { lock (changes) changes.Add(change); };
+
+                var synced  = await node.SyncTimeAsync();
+                var again   = await node.SyncTimeAsync();
+                var file    = JObject.Parse(File.ReadAllText(Path.Combine(directory, WWCPConfigFile.DefaultFileName)));
+
+                Assert.Multiple(() => {
+
+                    Assert.That(synced.Value<Boolean>("ok"),                         Is.True, synced.ToString());
+                    Assert.That(again. Value<Boolean>("ok"),                         Is.True, again. ToString());
+
+                    Assert.That(node.SSHOf(timeServer)?.AdoptedPins,                 Is.EqualTo(new[] { hostKey }));
+                    Assert.That(file["nts"]?["groups"]?["legal"]?["servers"]?[0]?["ssh"]?["sshfpHostKeyPins"]?.ToObject<String[]>(),
+                                                                                     Is.EqualTo(new[] { hostKey }), file.ToString());
+
+                    Assert.That(changes,                                             Has.Count.EqualTo(1), "adopted once, believed by it after");
+                    Assert.That(changes[0].Client,                                   Is.EqualTo(SSHFPClient.TimeServer));
+                    Assert.That(changes[0].Judgement.Outcome,                        Is.EqualTo(SSHFPOutcome.Adopted));
+                    Assert.That(TheServer(node)["hostKeyJudgement"]?["why"]?.Value<String>(), Does.Contain("SSHFP records").And.Contain(hostKey));
+
+                });
+
+            }
+            finally
+            {
+                await dns.Stop();
+            }
 
         }
 
@@ -1172,7 +1260,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var changes  = await Task.WhenAll(others.Prepend(first)).WaitAsync(TimeSpan.FromSeconds(30));
 
             var withdrawn  = await node.TryUpdateSSHPeers(now => null);
-            var unbelieved = await node.TryUpdateSSHPeers(now => new JArray(JObject.Parse("""{ "id": "nobody", "address": "nobody.example.org" }""")));
+            var unbelieved = await node.TryUpdateSSHPeers(now => new JArray(JObject.Parse("""{ "id": "nobody", "address": "nobody.example.org", "sshfp": "off" }""")));
 
             Assert.Multiple(() => {
                 Assert.That(changes.Select(change => change.Error),          Is.All.Null);
@@ -1222,7 +1310,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                               JToken.Parse($$"""[ { "id": "lc", "address": "LC.example", "hostKeyPins": [ "{{pinA}}" ] }, { "id": "time", "address": "10.10.0.7", "user": "cs001", "port": 2222, "hostCAs": [ "{{pinB}}" ], "onMismatch": "record" } ]""")),
                             Is.True, parsed.ToJSON().ToString());
 
-                Assert.That(Refusal($$"""[ { "id": "lc", "address": "lc.example" } ]"""),                                       Does.Contain("ssh.peers[0]").And.Contain("held to no host key and no CA"));
+                Assert.That(Refusal($$"""[ { "id": "lc", "address": "lc.example", "sshfp": "off" } ]"""),                      Does.Contain("ssh.peers[0]").And.Contain("held to no host key, no CA and no SSHFP records"));
+                Assert.That(Refusal($$"""[ { "id": "lc", "address": "10.10.0.7" } ]"""),                                        Does.Contain("ssh.peers[0]").And.Contain("held to no host key, no CA and no SSHFP records"));
                 Assert.That(Refusal($$"""[ { "address": "lc.example", "hostKeyPins": [ "{{pinA}}" ] } ]"""),                    Does.Contain("ssh.peers[0].id"));
                 Assert.That(Refusal($$"""[ { "id": "l c", "address": "lc.example", "hostKeyPins": [ "{{pinA}}" ] } ]"""),       Does.Contain("is no name of a peer"));
                 Assert.That(Refusal($$"""[ { "id": "lc", "hostKeyPins": [ "{{pinA}}" ] } ]"""),                                 Does.Contain("ssh.peers[0].address"));

@@ -938,12 +938,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!server.FileTransfers.AllowsPath(Direction, location.Path, FileTransferIdentity))
                 return No($"'{location.Path}' lies in no directory the file server '{server.Id}' is allowed {(Direction == FileTransferDirections.Upload ? "uploads to" : "downloads from")}", server, login);
 
-            // 4. Held to a host key before the request arrived; and what the URL expects must not contradict it.
-            if (!server.Trust.IsPinned)
-                return No($"the file server '{server.Id}' is held to no host key and no CA", server, login);
+            // 4. Held to a host key before the request arrived - by its entry, or by its SSHFP
+            //    records, which the node looks up, never the request; and what the URL expects
+            //    must not contradict it.
+            if (!server.Trust.CanBeBelievedAt(server.Host!))
+                return No($"the file server '{server.Id}' is held to no host key, no CA and no SSHFP records", server, login);
 
-            if (location.Fingerprint is String expected && !server.Trust.Pins.Contains(expected, StringComparer.Ordinal))
+            if (location.Fingerprint is String expected &&
+                !server.Trust.Pins.Contains(expected, StringComparer.Ordinal) &&
+                !(!server.Trust.IsPinned && server.Trust.AdoptedPins.Contains(expected, StringComparer.Ordinal)))
+            {
                 return No($"the URL expects the host key {expected}, which is none the file server '{server.Id}' is held to", server, login);
+            }
 
             // As one more channel of the connection the node keeps to that peer, where the peer says
             // so, the login is that connection's, and the connection may carry it now.
@@ -1239,6 +1245,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     var key = FileTransferKey(server, login, Make: false)
                                   ?? throw new InvalidOperationException($"There is no key for '{login}' at the file server '{server.Id}'.");
 
+                    // Its SSHFP records, before the key exchange that cannot wait for them.
+                    var sshfp = await SSHFPAnswerBeforeConnecting(server.Host!, server.Trust, null, CancellationToken).ConfigureAwait(false);
+
+                    SSHFPJudgement? judged = null;
+
                     ValueTask<SSHClient> SignedInWith(ISshHostKey Key)
 
                         => SSHClient.Connect(
@@ -1249,8 +1260,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                    DNSClient         = NameResolver,
                                    // This key and nothing else: no password, no other key of the node.
                                    Credentials       = [ Key ],
-                                   // A pin or a CA, or nothing: what a mismatch comes to elsewhere is not read here.
-                                   VerifyHostKey     = blob => server.Trust.Believes(blob, server.Host!, TimeProvider.GetUtcNow(), out shown, out _),
+                                   // A pin, a CA or its SSHFP records, or nothing: what a mismatch comes to elsewhere is not read here.
+                                   VerifyHostKey     = blob => {
+                                                           var believed = BelievesWithSSHFP(server.Trust, blob, server.Host!, TimeProvider.GetUtcNow(), sshfp, out shown, out _, out _, out var judgement);
+                                                           judged = judgement;
+                                                           return believed;
+                                                       },
                                    RequireStrictKex  = true,
                                    ConnectTimeout    = FileTransferConnectTimeout
                                },
@@ -1273,6 +1288,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         own = client = await SignedInWith(before).ConfigureAwait(false);
 
                     }
+
+                    // Adopted or followed from SSHFP: written down once the server let the node in.
+                    if (judged is { Changed: true } adopted)
+                        _ = AdoptSSHPeerSSHFPPins(server.Id, server.Trust, adopted, SSHFPClient.FileServer);
 
                 }
 
