@@ -44,7 +44,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <remarks>
     /// <para>
     /// { "id", "address", "port", "user", "hostKeyPins", "hostCAs",
-    /// "onMismatch" }: "id" and "address" always, and a host key or a CA it is
+    /// "onMismatch", "sshfp", "sshfpUpdates", "sshfpHostKeyPins" }: "id" and "address" always, and a host key or a CA it is
     /// held to - a peer nobody could believe is never stored. The rest is
     /// optional.
     /// </para>
@@ -143,7 +143,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             // same pins, the same CAs, the same words.
             var trust = new JObject();
 
-            foreach (var key in new[] { "port", "hostKeyPins", "hostCAs", "onMismatch" })
+            foreach (var key in new[] { "port", "hostKeyPins", "hostCAs", "onMismatch", "sshfp", "sshfpUpdates", "sshfpHostKeyPins" })
                 if (json[key] is JToken value && value.Type != JTokenType.Null)
                     trust[key] = value;
 

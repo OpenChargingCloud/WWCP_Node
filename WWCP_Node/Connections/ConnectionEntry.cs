@@ -35,6 +35,8 @@ using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.KeyPins;
 using cloud.charging.open.protocols.WWCP.Node.Logins;
 
+using cloud.charging.open.protocols.WWCP.Node.SecureShell;
+
 #endregion
 
 namespace cloud.charging.open.protocols.WWCP.Node.Connections
@@ -743,6 +745,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// that confirms it.
         /// </summary>
         public TimeSpan        SshProbationTime     { get; internal set; } = DefaultSshProbationTime;
+
+        /// <summary>
+        /// Which SSHFP answers may pin the host key of an ssh:// connection's
+        /// server, where it pins none somebody configured (white paper "SSH
+        /// Host Key Fingerprints in the DNS"): DNSSEC where it says nothing.
+        /// </summary>
+        public SSHFPLevel      SshFPLevel           { get; internal set; } = SSHFPExtensions.DefaultLevel;
+
+        /// <summary>
+        /// What changed SSHFP records do to the host keys adopted from them:
+        /// followed where it says nothing.
+        /// </summary>
+        public SSHFPUpdates    SshFPUpdates         { get; internal set; } = SSHFPExtensions.DefaultUpdates;
+
+        /// <summary>
+        /// The host keys adopted from SSHFP records, as SHA-256 fingerprints:
+        /// believed like those pinned, but only where none is, and replaced
+        /// only by the SSHFP rules - never by a signed pin set (Q4).
+        /// </summary>
+        public IReadOnlyList<String>  SshFPHostKeyPins  { get; internal set; } = [];
 
         /// <summary>
         /// The version of the signed pin set the host keys came from; 0 where
@@ -2431,6 +2453,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             var learnedAt = WrittenAt(JSON["sshLearnedAt"]);
 
+            var sshfpLevel    = SSHFPExtensions.DefaultLevel;
+            var sshfpUpdates  = SSHFPExtensions.DefaultUpdates;
+
+            if (JSON.Value<String>("sshfp") is String sshfpText && !SSHFPExtensions.TryParse(sshfpText, out sshfpLevel))
+            {
+                Error = $"connection '{id}': 'sshfp' is '{sshfpText}', none of \"off\", \"any\", \"resolver\" and \"dnssec\".";
+                return false;
+            }
+
+            if (JSON.Value<String>("sshfpUpdates") is String updatesText && !SSHFPExtensions.TryParse(updatesText, out sshfpUpdates))
+            {
+                Error = $"connection '{id}': 'sshfpUpdates' is '{updatesText}', none of \"keep\", \"follow\" and \"followAndReport\".";
+                return false;
+            }
+
+            if (!SSHFPRules.TryParsePins(JSON["sshfpHostKeyPins"] is JArray adoptedArray ? adoptedArray.Values<String>().OfType<String>() : null,
+                                         $"connection '{id}'.sshfpHostKeyPins",
+                                         out var sshfpPins,
+                                         out Error))
+                return false;
+
             var inbound = JSON.Value<Boolean?>(InboundKey) ?? false;
 
             // What the other end of an inbound connection signed in with, when
@@ -2561,6 +2604,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                         SshTrustOnFirstUse  = trustOnFirstUse,
                         SshOnPinMismatch    = onPinMismatch,
                         SshProbationTime    = probationTime,
+                        SshFPLevel          = sshfpLevel,
+                        SshFPUpdates        = sshfpUpdates,
+                        SshFPHostKeyPins    = sshfpPins,
                         SshHostKeysVersion  = JSON.Value<UInt64?>("sshHostKeysVersion") ?? 0,
                         SshLearnedHostKey   = hostKey is null ? Named(JSON.Value<String>("sshLearnedHostKey")) : null,
                         SshLearnedAt        = hostKey is null ? learnedAt : null,
@@ -2667,6 +2713,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 json.Add(new JProperty("sshTrustOnFirstUse",  SshTrustOnFirstUse.ToString()));
                 json.Add(new JProperty("sshOnPinMismatch",    SshOnPinMismatch.  ToString()));
                 json.Add(new JProperty("sshProbationTime",    (Int64) SshProbationTime.TotalSeconds));
+
+                if (SshFPLevel   != SSHFPExtensions.DefaultLevel)
+                    json.Add(new JProperty("sshfp",             SshFPLevel.  AsText()));
+
+                if (SshFPUpdates != SSHFPExtensions.DefaultUpdates)
+                    json.Add(new JProperty("sshfpUpdates",      SshFPUpdates.AsText()));
+
+                if (SshFPHostKeyPins.Count > 0)
+                    json.Add(new JProperty("sshfpHostKeyPins",  new JArray(SshFPHostKeyPins)));
 
                 if (SshHostKeysVersion > 0)
                     json.Add(new JProperty("sshHostKeysVersion",  SshHostKeysVersion));
@@ -2860,6 +2915,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                    SshTrustOnFirstUse  = SshTrustOnFirstUse,
                    SshOnPinMismatch    = SshOnPinMismatch,
                    SshProbationTime    = SshProbationTime,
+                   SshFPLevel          = SshFPLevel,
+                   SshFPUpdates        = SshFPUpdates,
+                   SshFPHostKeyPins    = SshFPHostKeyPins,
                    SshHostKeysVersion  = SshHostKeysVersion,
                    SshLearnedHostKey   = SshLearnedHostKey,
                    SshLearnedAt        = SshLearnedAt,

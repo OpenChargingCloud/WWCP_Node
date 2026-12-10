@@ -74,8 +74,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <remarks>
     /// <para>
     /// "ssh" in the entry of a server: { "port", "user", "hostKeyPins",
-    /// "hostCAs", "onMismatch" }, every one of them optional - or {
-    /// "connection": "shared" } alone. Its mode is NTSSSH in the OCPP
+    /// "hostCAs", "onMismatch", "sshfp", "sshfpUpdates", "sshfpHostKeyPins" },
+    /// every one of them optional - or { "connection": "shared" } alone. The
+    /// last three say whether its host key may be pinned from SSHFP records,
+    /// where it is held to no host key and no CA (white paper "SSH Host Key
+    /// Fingerprints in the DNS"): looked up at DNSSEC and followed where it
+    /// says nothing. Its mode is NTSSSH in the OCPP
     /// Device Model (section 7 of the white paper).
     /// </para>
     /// <para>
@@ -113,12 +117,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="HostCAs">The SHA-256 fingerprints of the SSH CA keys that may sign its host certificate.</param>
     /// <param name="OnMismatch">What a host key comes to that is none of them.</param>
     /// <param name="Connection">Whether the key exchange has an SSH connection of its own, or shares the node's connection to the SSH peer the server's host is.</param>
+    /// <param name="SSHFP">Which SSHFP answers may pin its host key, where it is held to no host key and no CA (white paper "SSH Host Key Fingerprints in the DNS").</param>
+    /// <param name="SSHFPUpdates">What changed SSHFP records do to the pins adopted from them.</param>
+    /// <param name="SSHFPHostKeyPins">The host keys adopted from SSHFP records, written by the node.</param>
     public sealed record NTSServerSSH(IPPort?                 Port               = null,
                                       User_Id?                User               = null,
                                       IReadOnlyList<String>?  HostKeyPins        = null,
                                       IReadOnlyList<String>?  HostCAs            = null,
                                       PinMismatch             OnMismatch         = PinMismatch.Refuse,
-                                      SSHConnection           Connection         = SSHConnection.Dedicated)
+                                      SSHConnection           Connection         = SSHConnection.Dedicated,
+                                      SSHFPLevel              SSHFP              = SSHFPExtensions.DefaultLevel,
+                                      SSHFPUpdates            SSHFPUpdates       = SSHFPExtensions.DefaultUpdates,
+                                      IReadOnlyList<String>?  SSHFPHostKeyPins   = null)
     {
 
         #region Data
@@ -193,6 +203,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         public Boolean                IsPinned
             => Pins.Count > 0 || CAs.Count > 0;
 
+        /// <summary>
+        /// The host keys adopted from SSHFP records; none where none was.
+        /// </summary>
+        public IReadOnlyList<String>  AdoptedPins
+            => SSHFPHostKeyPins ?? [];
+
+        /// <summary>
+        /// Whether its SSHFP records are to be looked up before it is
+        /// connected to: where it looks them up at all, is held to nothing
+        /// somebody configured, and adopted nothing yet or follows updates.
+        /// </summary>
+        public Boolean                NeedsSSHFPLookup
+            => !IsShared && SSHFPRules.NeedsLookup(SSHFP, SSHFPUpdates, IsPinned, AdoptedPins);
+
+        /// <summary>
+        /// The same, with the pins adopted from SSHFP records replaced - what
+        /// is written into the configuration when the rules adopt or follow.
+        /// </summary>
+        public NTSServerSSH WithAdoptedPins(IReadOnlyList<String> Pins)
+            => this with { SSHFPHostKeyPins = Pins.Count > 0 ? [.. Pins] : null };
+
         #endregion
 
 
@@ -252,6 +283,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 return true;
             }
 
+            // Pins adopted from SSHFP records are believed like those somebody
+            // wrote - but only where nobody wrote any, nor a CA: a configured
+            // pin always wins over the DNS, and a signed pin set leaves the
+            // adopted ones alone (Q4, 2026-12-10).
+            if (!IsPinned && AdoptedPins.Any(pin => String.Equals(pin, shown, StringComparison.Ordinal)))
+            {
+                Why      = $"its host key {shown} was adopted from SSHFP records";
+                Verdict  = SSHHostKeyVerdict.Pinned;
+                return true;
+            }
+
             if (certificate is not null)
             {
 
@@ -287,7 +329,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
             Why      = IsPinned
                            ? $"its host key {shown} is none it is held to"
-                           : $"it is held to no host key and no CA, and showed {shown}";
+                           : AdoptedPins.Count > 0
+                                 ? $"its host key {shown} is none of those adopted from SSHFP records ({String.Join(", ", AdoptedPins)})"
+                                 : $"it is held to no host key and no CA, and showed {shown}";
             Verdict  = SSHHostKeyVerdict.NotVouchedFor;
 
             return false;
@@ -319,7 +363,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
             if (JSON is not JObject json)
             {
-                Error = $"'{Path}' must be an object: {{ \"port\", \"user\", \"hostKeyPins\", \"hostCAs\", \"onMismatch\" }}, or {{ \"connection\": \"shared\" }}.";
+                Error = $"'{Path}' must be an object: {{ \"port\", \"user\", \"hostKeyPins\", \"hostCAs\", \"onMismatch\", \"sshfp\", \"sshfpUpdates\", \"sshfpHostKeyPins\" }}, or {{ \"connection\": \"shared\" }}.";
                 return false;
             }
 
@@ -357,7 +401,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (connection == SSHConnection.Shared)
             {
 
-                var ofItsOwn = new[] { "port", "user", "hostKeyPins", "hostCAs", "onMismatch" }.
+                var ofItsOwn = new[] { "port", "user", "hostKeyPins", "hostCAs", "onMismatch", "sshfp", "sshfpUpdates", "sshfpHostKeyPins" }.
                                    Where(name => json[name] is JToken token && token.Type != JTokenType.Null).
                                    ToArray();
 
@@ -377,10 +421,32 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 !ConfigurationReader.TryReadString (json, "user",        Path, MaxUserLength,                      out var user,  out Error) ||
                 !ConfigurationReader.TryReadStrings(json, "hostKeyPins", Path, MaxHostKeyPins, 100,                out var pins,  out Error) ||
                 !ConfigurationReader.TryReadStrings(json, "hostCAs",     Path, MaxHostCAs,     100,                out var cas,   out Error) ||
-                !ConfigurationReader.TryReadString (json, "onMismatch",  Path, 16,                                 out var onMismatchText, out Error))
+                !ConfigurationReader.TryReadString (json, "onMismatch",  Path, 16,                                 out var onMismatchText, out Error) ||
+                !ConfigurationReader.TryReadString (json, "sshfp",       Path, 16,                                 out var sshfpText,      out Error) ||
+                !ConfigurationReader.TryReadString (json, "sshfpUpdates",Path, 32,                                 out var updatesText,    out Error) ||
+                !ConfigurationReader.TryReadStrings(json, "sshfpHostKeyPins", Path, SSHFPRules.MaxAdoptedPins, 100, out var adopted,      out Error))
             {
                 return false;
             }
+
+            var sshfp = SSHFPExtensions.DefaultLevel;
+
+            if (sshfpText is not null && !SSHFPExtensions.TryParse(sshfpText, out sshfp))
+            {
+                Error = $"'{Path}.sshfp': '{sshfpText}' is none of \"off\", \"any\", \"resolver\" and \"dnssec\".";
+                return false;
+            }
+
+            var sshfpUpdates = SSHFPExtensions.DefaultUpdates;
+
+            if (updatesText is not null && !SSHFPExtensions.TryParse(updatesText, out sshfpUpdates))
+            {
+                Error = $"'{Path}.sshfpUpdates': '{updatesText}' is none of \"keep\", \"follow\" and \"followAndReport\".";
+                return false;
+            }
+
+            if (!SSHFPRules.TryParsePins(adopted, $"{Path}.sshfpHostKeyPins", out var adoptedPins, out Error))
+                return false;
 
             if (user is not null && !userName.IsMatch(user))
             {
@@ -405,7 +471,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                     return false;
                 }
 
-                if (onMismatch != PinMismatch.Refuse && hostKeyPins.Count == 0 && hostCAs.Count == 0)
+                if (onMismatch != PinMismatch.Refuse && hostKeyPins.Count == 0 && hostCAs.Count == 0 && sshfp == SSHFPLevel.Off && adoptedPins.Count == 0)
                 {
                     Error = $"'{Path}.onMismatch' says what a host key that is none it is held to comes to, but it is held to no host key and no CA.";
                     return false;
@@ -419,7 +485,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                       user is not null && user != UsualUser ? User_Id.Parse(user) : null,
                       hostKeyPins.Count > 0 ? hostKeyPins : null,
                       hostCAs.    Count > 0 ? hostCAs     : null,
-                      onMismatch
+                      onMismatch,
+                      SSHConnection.Dedicated,
+                      sshfp,
+                      sshfpUpdates,
+                      adoptedPins.Count > 0 ? adoptedPins : null
                   );
 
             return true;
@@ -500,6 +570,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (Pins.Count > 0)                     json.Add("hostKeyPins", new JArray(Pins));
             if (CAs. Count > 0)                     json.Add("hostCAs",     new JArray(CAs));
             if (OnMismatch != PinMismatch.Refuse)   json.Add("onMismatch",  OnMismatch.AsText());
+            if (SSHFP        != SSHFPExtensions.DefaultLevel)    json.Add("sshfp",             SSHFP.       AsText());
+            if (SSHFPUpdates != SSHFPExtensions.DefaultUpdates)  json.Add("sshfpUpdates",      SSHFPUpdates.AsText());
+            if (AdoptedPins.Count > 0)                           json.Add("sshfpHostKeyPins",  new JArray(AdoptedPins));
 
             return json;
 
@@ -523,7 +596,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                    : $"ssh://{User?.ToString() ?? UsualUser ?? DefaultUser}@{Hostname}:{PortOrDefault}" +
                      (IsPinned
                           ? $", held to {String.Join(", ", Pins.Concat(CAs.Select(ca => $"the CA {ca}")))}"
-                          : ", held to no host key");
+                          : AdoptedPins.Count > 0
+                                ? $", held to {String.Join(", ", AdoptedPins)} from SSHFP"
+                                : ", held to no host key");
 
         #endregion
 
