@@ -334,10 +334,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// </summary>
         /// <remarks>
         /// For whoever still speaks of a current and a next key. The "next" one
-        /// is the key that begins soonest of those whose start lies ahead.
+        /// is the key announced as that - made "as the next", with no start yet
+        /// - or, where there is none, the key whose start lies ahead and comes
+        /// first. A key with no start yet that nobody announced - one that waits
+        /// for the certificate an enrollment asked for - is no next key.
         /// </remarks>
         /// <param name="Listener">The listener.</param>
-        /// <param name="Next">The key whose start lies ahead and comes first, or null where there is none.</param>
+        /// <param name="Next">The announced key, else the key whose start lies ahead and comes first, or null where there is neither.</param>
         /// <returns>The key presented now, or null where there is none.</returns>
         public ServerKey? GetCurrentAndNextKey(CertificateUsage    Listener,
                                                out ServerKey?      Next)
@@ -796,7 +799,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                           createdAt,
                           Convert.ToHexStringLower(SHA256.HashData(carrierDER))[..CertificateEntry.IdLength],
                           ValidFrom,
-                          ValidUntil
+                          ValidUntil,
+                          Announced: AsNext
                       );
 
             #endregion
@@ -1123,11 +1127,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// <summary>
         /// The switch of the model before keys had a start and an end: give the
         /// key whose start lies ahead - the one with the given key pin, or the
-        /// one that begins soonest - the start now, so that it is the newest key
-        /// valid and presented from the next handshake on.
+        /// next one (<see cref="GetCurrentAndNextKey"/>) - the start now, so
+        /// that it is the newest key valid and presented from the next
+        /// handshake on.
         /// </summary>
         /// <param name="Listener">The listener.</param>
-        /// <param name="IfNextKeyPinIs">The key pin the key has to have; whichever begins soonest where null.</param>
+        /// <param name="IfNextKeyPinIs">The key pin the key has to have; the next one where null.</param>
         /// <param name="Key">The key presented now.</param>
         /// <param name="Error">Why nothing was switched.</param>
         public Boolean TrySwitchToNextKey(String                              Listener,
@@ -1152,9 +1157,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// valid still, and no longer the newest - where it began at the very
         /// same moment, the key made later is the newer one.
         /// </para>
+        /// <para>
+        /// A key with a start planned keeps it where another one is announced:
+        /// without a key pin the announced key is switched to, and only where
+        /// there is none the one that begins soonest. A key with no start yet
+        /// that nobody announced - one that waits for the certificate an
+        /// enrollment asked for - is never switched to: it is given its start
+        /// when its certificate has come.
+        /// </para>
         /// </remarks>
         /// <param name="Listener">The listener.</param>
-        /// <param name="IfNextKeyPinIs">The key pin the key has to have; whichever begins soonest where null.</param>
+        /// <param name="IfNextKeyPinIs">The key pin the key has to have; the next one where null.</param>
         /// <param name="Key">The key presented now.</param>
         /// <param name="Error">Why nothing was switched.</param>
         /// <param name="NotSaved">True where the index could not be written: nothing was switched.</param>
@@ -1184,16 +1197,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             {
 
                 var now   = Clock.GetUtcNow();
-                var soonest = NextKeyOf(listener, now);
+                var theNext = NextKeyOf(listener, now);
                 var next  = IfNextKeyPinIs is null
-                                ? soonest
+                                ? theNext
                                 : serverKeys.GetValueOrDefault(IfNextKeyPinIs) is ServerKey named &&
                                   named.Listener == listener &&
-                                  named.HasNotBegunAt(now)
+                                  IsSwitchable(named, now)
                                       ? named
                                       : null;
 
-                if (soonest is null)
+                if (theNext is null)
                 {
                     Error = $"No server key of the listener '{listener}' has a start ahead, so there is nothing to switch to.";
                     return false;
@@ -1201,8 +1214,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
                 if (next is null)
                 {
-                    Error = $"The key of the listener '{listener}' that begins next is '{soonest.Id}' with the key pin {soonest.KeyPin.ToHex()}, " +
-                            $"and no key with the key pin {IfNextKeyPinIs!.ToHex()} has a start ahead.";
+                    Error = $"The next key of the listener '{listener}' is '{theNext.Id}' with the key pin {theNext.KeyPin.ToHex()}, " +
+                            $"and no key with the key pin {IfNextKeyPinIs!.ToHex()} has a start ahead, or waits for one as the announced next key.";
                     return false;
                 }
 
@@ -1222,7 +1235,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                 }
 
                 before    = current?.KeyPin;
-                switched  = next with { ValidFrom = start };
+                switched  = next with { ValidFrom = start, Announced = false };
 
                 serverKeys[next.KeyPin] = switched;
 
@@ -1312,18 +1325,36 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         }
 
         /// <summary>
-        /// Of the server keys of a listener whose start lies ahead, the one
-        /// that begins soonest - the "next" key of the transition - or null.
-        /// Called under the lock.
+        /// The "next" key of the transition of a listener: the one announced as
+        /// that - made "as the next", with no start yet - or, where there is
+        /// none, of the keys whose start lies ahead the one that begins soonest;
+        /// or null. A key with no start yet that nobody announced is none of
+        /// them. Called under the lock.
         /// </summary>
         private ServerKey? NextKeyOf(CertificateUsage  Listener,
                                      DateTimeOffset    Now)
 
-            => serverKeys.Values.Where            (key => key.Listener == Listener && key.HasNotBegunAt(Now) && HasCarrier(key)).
-                                 OrderBy          (key => key.Start).
-                                 ThenByDescending (key => key.CreatedAt).
+            => serverKeys.Values.Where            (key => key.Listener == Listener && key.IsAnnouncedNext && HasCarrier(key)).
+                                 OrderByDescending(key => key.CreatedAt).
                                  ThenBy           (key => key.Id, StringComparer.Ordinal).
-                                 FirstOrDefault();
+                                 FirstOrDefault()
+
+               ?? serverKeys.Values.Where            (key => key.Listener == Listener && IsSwitchable(key, Now) && HasCarrier(key)).
+                                    OrderBy          (key => key.Start).
+                                    ThenByDescending (key => key.CreatedAt).
+                                    ThenBy           (key => key.Id, StringComparer.Ordinal).
+                                    FirstOrDefault();
+
+        /// <summary>
+        /// Whether the switch of the transition may give a key the start now:
+        /// one whose start lies ahead - planned, or announced with none yet -
+        /// and not one with no start yet that nobody announced.
+        /// </summary>
+        private static Boolean IsSwitchable(ServerKey       Key,
+                                            DateTimeOffset  Now)
+
+            => Key.HasNotBegunAt(Now) &&
+               (!Key.HasNoStartYet || Key.Announced);
 
         /// <summary>
         /// Whether a server key of a listener may be made now with the given
@@ -1346,7 +1377,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                 return false;
             }
 
-            if (AsNext && serverKeys.Values.FirstOrDefault(key => key.Listener == Listener && key.HasNoStartYet && HasCarrier(key)) is ServerKey next)
+            if (AsNext && serverKeys.Values.FirstOrDefault(key => key.Listener == Listener && key.IsAnnouncedNext && HasCarrier(key)) is ServerKey next)
             {
                 Error = $"'{next.Id}' is announced as the next server key of the listener '{Listener}' already. Switch to it, or remove its carrier, before announcing another.";
                 return false;
@@ -1642,7 +1673,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                 {
 
                     serverKeys[key.KeyPin] = wasNext
-                                                 ? key with { ValidFrom = ServerKey.NoStartYet }
+                                                 ? key with { ValidFrom = ServerKey.NoStartYet, Announced = true }
                                                  : key with { ValidUntil = current is DateTimeOffset end && end > key.CreatedAt
                                                                                ? end
                                                                                : key.CreatedAt.AddTicks(1) };

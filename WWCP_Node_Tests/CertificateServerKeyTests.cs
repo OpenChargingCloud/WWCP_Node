@@ -451,6 +451,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 var json = (JObject) index["serverKeys"]![key.KeyPin.ToHex()]!;
                 json.Remove("validFrom");
                 json.Remove("validUntil");
+                json.Remove("announced");
                 json["next"]         = wasNext;
                 json["currentSince"] = since?.ToString("o");
             }
@@ -465,6 +466,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(again.ServerKeyOf(current.KeyPin)?.ValidUntil,         Is.Null);
                 Assert.That(again.ServerKeyOf(former. KeyPin)?.ValidUntil,         Is.EqualTo(currentSince));
                 Assert.That(again.ServerKeyOf(next.   KeyPin)?.HasNoStartYet,      Is.True);
+                Assert.That(again.ServerKeyOf(next.   KeyPin)?.Announced,          Is.True, "the next key of an old index is not announced");
                 Assert.That(again.GetCurrentAndNextKey(listener, out var soonest)?.KeyPin, Is.EqualTo(current.KeyPin));
                 Assert.That(soonest?.KeyPin,                                       Is.EqualTo(next.KeyPin));
             });
@@ -591,6 +593,90 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Assert.That(store.GetCurrentAndNextKey(Listener, out var announced)?.KeyPin, Is.EqualTo(current.KeyPin));
             Assert.That(announced?.KeyPin,                                                Is.EqualTo(next.KeyPin));
+
+        }
+
+        #endregion
+
+        #region TheSwitch_TakesTheAnnouncedKey_AndLeavesAPlannedStartAlone()
+
+        /// <summary>
+        /// Where a key has a start planned and another one is announced as the
+        /// next, the switch without a key pin gives the announced one the start
+        /// now; the planned start stays as it was, and that key is the next one
+        /// afterwards. The key switched to is not announced any more.
+        /// </summary>
+        [Test]
+        public void TheSwitch_TakesTheAnnouncedKey_AndLeavesAPlannedStartAlone()
+        {
+
+            var current  = AServerKey();
+            var planned  = clock.Now.AddYears(70);
+
+            Assert.That(store.TryCreateServerKey(Listener, null, planned, null, out var later, out var error), Is.True, error);
+
+            var next     = AServerKey(AsNext: true);
+
+            Assert.That(store.GetCurrentAndNextKey(Listener, out var announced)?.KeyPin, Is.EqualTo(current.KeyPin));
+            Assert.That(announced?.KeyPin,                                                Is.EqualTo(next.KeyPin), "the key with a start planned was taken for the announced one");
+
+            clock.Advance(TimeSpan.FromHours(1));
+
+            Assert.That(store.TrySwitchToNextKey(Listener, null, out var switched, out error), Is.True, error);
+
+            Assert.Multiple(() => {
+                Assert.That(switched?.KeyPin,                                           Is.EqualTo(next.KeyPin), "another key than the announced one was switched to");
+                Assert.That(switched?.ValidFrom,                                        Is.EqualTo(clock.Now));
+                Assert.That(store.ServerKeyOf(later!.KeyPin)?.ValidFrom,                Is.EqualTo(planned), "the planned start was lost");
+                Assert.That(store.GetCurrentAndNextKey(Listener, out var afterwards)?.KeyPin, Is.EqualTo(next.KeyPin));
+                Assert.That(afterwards?.KeyPin,                                         Is.EqualTo(later.KeyPin));
+                Assert.That(Index()["serverKeys"]?[next.KeyPin.ToHex()]?["announced"],  Is.Null, "the key switched to is announced still");
+            });
+
+        }
+
+        #endregion
+
+        #region AKeyWithNoStartNobodyAnnounced_IsNoNextKey_AndIsNotSwitchedTo()
+
+        /// <summary>
+        /// A key with no start yet that was not made as the next one - one that
+        /// waits for the certificate an enrollment asked for - is no next key:
+        /// the switch does not give it the start, not even by its key pin, and
+        /// it does not stand in the way of a key announced as the next. The
+        /// difference is kept over a restart, and so is "no start yet" - read
+        /// back east of UTC, where it is past the year 9999 in local time.
+        /// </summary>
+        [Test]
+        public void AKeyWithNoStartNobodyAnnounced_IsNoNextKey_AndIsNotSwitchedTo()
+        {
+
+            var current  = AServerKey();
+
+            Assert.That(store.TryCreateServerKey(Listener, null, ServerKey.NoStartYet, null, out var made, out var error), Is.True, error);
+
+            var waiting   = made!;
+
+            Assert.Multiple(() => {
+                Assert.That(store.GetCurrentAndNextKey(Listener, out var next)?.KeyPin,     Is.EqualTo(current.KeyPin));
+                Assert.That(next,                                                           Is.Null, "a key nobody announced is the next one");
+                Assert.That(store.TrySwitchToNextKey(Listener, null,            out _, out _), Is.False, "a key nobody announced was switched to");
+                Assert.That(store.TrySwitchToNextKey(Listener, waiting.KeyPin,  out _, out _), Is.False, "a key nobody announced was switched to by its key pin");
+                Assert.That(store.ServerKeyOf(waiting.KeyPin)?.HasNoStartYet,               Is.True);
+            });
+
+            var announced = AServerKey(AsNext: true);
+
+            Assert.That(Index()["serverKeys"]?[announced.KeyPin.ToHex()]?["announced"]?.Value<Boolean>(), Is.True);
+
+            foreach (var one in new[] { store, AStore() })
+            {
+                Assert.That(one.GetCurrentAndNextKey(Listener, out var next)?.KeyPin, Is.EqualTo(current.KeyPin));
+                Assert.That(next?.KeyPin,                                             Is.EqualTo(announced.KeyPin), "the announced key is not the next one");
+                Assert.That(one.ServerKeyOf(waiting.KeyPin)?.Announced,               Is.False);
+                Assert.That(one.ServerKeyOf(waiting.KeyPin)?.ValidFrom,               Is.EqualTo(ServerKey.NoStartYet), "no start yet was read back as a start");
+                Assert.That(one.ServerKeyOf(announced.KeyPin)?.ValidFrom,             Is.EqualTo(ServerKey.NoStartYet), "no start yet was read back as a start");
+            }
 
         }
 

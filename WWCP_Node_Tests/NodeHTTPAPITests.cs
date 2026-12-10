@@ -414,7 +414,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// or switches. Keys are made beside each other, the newest valid one
         /// presented (Achim, 2026-12-07); a window that leaves the listener no
         /// valid key is a conflict, and so is a switch that names another key
-        /// pin than one whose start lies ahead.
+        /// pin than one whose start lies ahead. The key announced as the next
+        /// is the next one, before a key with a start planned.
         /// </summary>
         [Test]
         public async Task ServerKeys_AreListedByAReader_AndMadeAndSwitchedByAWriter()
@@ -473,7 +474,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(keys.Value<String>("presented"),              Is.EqualTo(firstPin));
                 Assert.That(keys["keyPins"]!.Select(pin => pin.Value<String>()), Is.EqualTo(new[] { firstPin, thirdPin, secondPin }));
                 Assert.That(keys.Value<String>("current"),                Is.EqualTo(firstPin));
-                Assert.That(keys.Value<String>("next"),                   Is.EqualTo(secondPin));
+                Assert.That(keys.Value<String>("next"),                   Is.EqualTo(thirdPin), "the key with a start planned was taken for the announced one");
                 Assert.That(keys["shown"]!.Value<String>("presentedAs"),  Is.EqualTo("carrier"));
                 Assert.That(keys["keys"]!.Select(key => key.Value<String>("state")), Is.EquivalentTo(new[] { "presented", "ahead", "ahead" }));
                 Assert.That(all,                                          Is.EqualTo(HttpStatusCode.OK), every.ToString());
@@ -481,7 +482,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(noName,                                       Is.EqualTo(HttpStatusCode.BadRequest));
 
                 Assert.That(wrongPin,                                     Is.EqualTo(HttpStatusCode.Conflict), conflict.ToString());
-                Assert.That(conflict.Value<String>("error"),              Does.Contain(secondPin));
+                Assert.That(conflict.Value<String>("error"),              Does.Contain(thirdPin));
                 Assert.That(notAPin,                                      Is.EqualTo(HttpStatusCode.BadRequest));
                 Assert.That(viewerSwitch,                                 Is.EqualTo(HttpStatusCode.Forbidden));
                 Assert.That(switched,                                     Is.EqualTo(HttpStatusCode.OK), after.ToString());

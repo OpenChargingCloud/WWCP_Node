@@ -64,13 +64,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
     /// <param name="CarrierId">The handle of its carrier certificate in the store.</param>
     /// <param name="ValidFrom">From when it may be presented; null for from when it was made.</param>
     /// <param name="ValidUntil">Until when it may be presented; null for no end.</param>
+    /// <param name="Announced">Whether somebody made it as the "next key" of the transition - and not, say,
+    /// a key with no start yet that waits for the certificate an enrollment asked for: only an announced
+    /// key with no start yet is the one the switch of the transition gives the start now.</param>
     public sealed record ServerKey(KeyPin            KeyPin,
                                    CertificateUsage  Listener,
                                    String            Algorithm,
                                    DateTimeOffset    CreatedAt,
                                    String            CarrierId,
                                    DateTimeOffset?   ValidFrom    = null,
-                                   DateTimeOffset?   ValidUntil   = null)
+                                   DateTimeOffset?   ValidUntil   = null,
+                                   Boolean           Announced    = false)
     {
 
         #region Data
@@ -106,6 +110,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// </summary>
         public Boolean HasNoStartYet
             => ValidFrom >= NoStartYet;
+
+        /// <summary>
+        /// Whether it is the announced "next key" of the transition: made as
+        /// that, and with no start yet.
+        /// </summary>
+        public Boolean IsAnnouncedNext
+            => Announced && HasNoStartYet;
 
         #endregion
 
@@ -219,7 +230,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                       Moment(JSON, "createdAt") ?? DateTimeOffset.MinValue,
                       carrier,
                       Moment(JSON, "validFrom"),
-                      Moment(JSON, "validUntil")
+                      Moment(JSON, "validUntil"),
+                      JSON.Value<Boolean?>("announced") ?? false
                   );
 
             return true;
@@ -279,8 +291,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         internal static DateTimeOffset? Moment(JToken Token)
         {
 
+            // A reader that makes local dates of the moments it reads makes
+            // DateTime.MaxValue of one that is past the year 9999 in local
+            // time - east of UTC, NoStartYet: read back an hour or more
+            // earlier, it would be a start in 9999 rather than none. The store
+            // writes no other moment that late.
             if (Token.Type == JTokenType.Date)
                 return Token.ToObject<Object>() switch {
+                           DateTime       moment  when moment == DateTime.MaxValue
+                                                  => NoStartYet,
                            DateTime       moment  => new DateTimeOffset(moment.ToUniversalTime(), TimeSpan.Zero),
                            DateTimeOffset moment  => moment,
                            _                      => null
@@ -319,6 +338,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
             if (ValidUntil.HasValue)
                 json.Add("validUntil", ValidUntil.Value.ToString("o"));
+
+            if (Announced)
+                json.Add("announced",  true);
 
             return json;
 
