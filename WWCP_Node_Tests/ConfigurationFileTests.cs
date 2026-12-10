@@ -193,6 +193,38 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region AFileReadElsewhereIsWrittenOnceItIsLetGo()
+
+        /// <summary>
+        /// On Windows a file open anywhere else cannot be replaced, whatever
+        /// that one shares it for - a virus scanner, a backup, a test reading
+        /// it: written while it is open for a moment, it is written once it is
+        /// let go, and not refused.
+        /// </summary>
+        [Test]
+        public async Task AFileReadElsewhereIsWrittenOnceItIsLetGo()
+        {
+
+            file.TryWrite(new JObject(new JProperty("dns", new JObject(new JProperty("enabled", true)))), out _);
+
+            var reader   = new FileStream(file.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var letGo    = Task.Run(async () => { await Task.Delay(150); await reader.DisposeAsync(); });
+
+            var written  = file.TryWrite(new JObject(new JProperty("dns", new JObject(new JProperty("enabled", false)))), out var error);
+
+            await letGo;
+
+            file.TryLoadDocument(out var document, out _);
+
+            Assert.Multiple(() => {
+                Assert.That(written,                                       Is.True,  error);
+                Assert.That(document!["dns"]?.Value<Boolean>("enabled"),   Is.False, "the file still says what it said before");
+            });
+
+        }
+
+        #endregion
+
         #region MergingASectionKeepsTheFieldsItDoesNotMention()
 
         /// <summary>

@@ -404,7 +404,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 // Move, not copy: on every file system this node runs on
                 // this replaces the old file in one step, so there is never a
                 // moment at which the configuration is half of each.
-                File.Move(temporary, Path, overwrite: true);
+                Replace(temporary, Path);
 
                 return true;
 
@@ -413,6 +413,46 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             {
                 Error = $"'{Path}' could not be written: {e.Message}";
                 return false;
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) Replace(Temporary, Path)
+
+        /// <summary>
+        /// How long a file somebody else has open is waited for, before
+        /// replacing it counts as failed.
+        /// </summary>
+        private static readonly TimeSpan OpenElsewhereFor = TimeSpan.FromMilliseconds(500);
+
+        /// <summary>
+        /// Put the temporary file in the place of the file. On Windows a file
+        /// that is open anywhere else - a virus scanner, a backup, an editor,
+        /// a test reading it - cannot be replaced, whatever that one shares it
+        /// for: the move is refused with "access denied". Such a reader holds
+        /// it for moments, so the move is tried again for a while; a file that
+        /// cannot be written at all is told after that while as before.
+        /// </summary>
+        private static void Replace(String Temporary, String Path)
+        {
+
+            var until = DateTime.UtcNow + OpenElsewhereFor;
+
+            while (true)
+            {
+                try
+                {
+                    File.Move(Temporary, Path, overwrite: true);
+                    return;
+                }
+                catch (Exception e) when (e is UnauthorizedAccessException or IOException &&
+                                          e is not FileNotFoundException and not DirectoryNotFoundException &&
+                                          DateTime.UtcNow < until)
+                {
+                    Thread.Sleep(25);
+                }
             }
 
         }
