@@ -75,7 +75,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var ntpssh  = Parsed($$"""{ "hostname": "lc.lan", "mode": "ntpssh", "versions": [ "v5", "v4" ], "ssh": { "port": 2222, "hostKeyPins": [ "{{pin}}" ] } }""");
-            var bare    = Refused("""{ "hostname": "lc.lan", "mode": "NTPSSH" }""");
+            var bare    = Refused("""{ "hostname": "lc.lan", "mode": "NTPSSH", "ssh": { "sshfp": "off" } }""");
             var ntptls  = Parsed("""{ "hostname": "smgw.lan", "mode": "NTPTLS" }""");
             var ntp     = Parsed("""{ "hostname": "time.lan", "mode": "NTP", "ntpPort": 1123, "versions": [ "v5" ] }""");
             var ntsssh  = Parsed($$"""{ "hostname": "time.lan", "mode": "NTSSSH", "ssh": { "hostKeyPins": [ "{{pin}}" ] } }""");
@@ -90,9 +90,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(JToken.DeepEquals(ntpssh.ToJSON(), JToken.Parse($$"""{ "hostname": "lc.lan.", "mode": "NTPSSH", "versions": [ "v5", "v4" ], "ssh": { "port": 2222, "hostKeyPins": [ "{{pin}}" ] } }""")),
                             Is.True, ntpssh.ToJSON().ToString());
 
-                // NTPSSH without "ssh" is over SSH all the same - and so held to
-                // no host key, which is never stored.
-                Assert.That(bare,                               Does.Contain("is asked over SSH and held to no host key and no CA").And.Contain("never stored"));
+                // NTPSSH is over SSH, with or without "ssh" - and held to no host
+                // key and no SSHFP records, which is never stored.
+                Assert.That(bare,                               Does.Contain("is asked over SSH and held to no host key, no CA and no SSHFP records").And.Contain("never stored"));
 
                 Assert.That(ntptls.Mode,                        Is.EqualTo("NTPTLS"));
                 Assert.That(ntptls.ToEndpoint().NTPPort,        Is.EqualTo(IPPort.Parse(443)), "NTP over TLS on its own port where none is named");

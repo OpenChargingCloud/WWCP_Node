@@ -204,6 +204,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             => Pins.Count > 0 || CAs.Count > 0;
 
         /// <summary>
+        /// Whether anything could believe the host key of a server dialled by
+        /// the given name or address: a pin or a CA somebody configured, or
+        /// SSHFP records looked up - which a name has, and an address or a name
+        /// of Multicast DNS has not. An entry that can be believed by nothing
+        /// is never stored.
+        /// </summary>
+        /// <param name="Host">The name or address the server is dialled by.</param>
+        public Boolean CanBeBelievedAt(String Host)
+            => IsPinned || (SSHFP != SSHFPLevel.Off && SSHFPRules.HasRecords(Host));
+
+        /// <summary>
         /// The host keys adopted from SSHFP records; none where none was.
         /// </summary>
         public IReadOnlyList<String>  AdoptedPins

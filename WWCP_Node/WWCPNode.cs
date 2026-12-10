@@ -2004,6 +2004,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (!TryKeepEncryptedOnly(sent, out Error))
                     return false;
 
+                // A server sent without "sshfpHostKeyPins" keeps those adopted
+                // from SSHFP: a page or a tool that knows nothing of them does
+                // not take them away.
+                if (sent.Servers is not null && sent.SSH is not null && json["servers"] is JArray sentServers)
+                    sent = sent with { SSH = KeepingAdoptedPins(dnsSSH, sent.Servers, sent.SSH, sentServers) };
+
                 // What the page showed each server held to, where it says - see
                 // ServerPins.TryAfterAPageSaved.
                 if (!ServerPins.TryParseAsShown(json, DNSConfiguration.SectionName, out var asShown, out Error))
@@ -2780,6 +2786,21 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         Refused = group;
                         return false;
                     }
+
+                    // A server sent without "sshfpHostKeyPins" keeps those adopted
+                    // from SSHFP: a page or a tool that knows nothing of them does
+                    // not take them away.
+                    if (configuration.Servers is not null && json["servers"] is JArray sentServers)
+                        configuration = configuration with {
+                                            Servers = [ .. configuration.Servers.Select((server, index) =>
+                                                            server.SSH is NTSServerSSH ssh
+                                                                ? server with {
+                                                                      SSH = KeepingAdoptedPins(group.Settings?.Servers?.FirstOrDefault(was => was.Hostname.Equals(server.Hostname))?.SSH,
+                                                                                               ssh,
+                                                                                               (sentServers.ElementAtOrDefault(index) as JObject)?["ssh"] as JObject)
+                                                                  }
+                                                                : server) ]
+                                        };
 
                     // What the page showed each server held to, where it says - see
                     // ServerPins.TryAfterAPageSaved.

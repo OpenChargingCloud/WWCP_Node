@@ -437,8 +437,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             const String uploads = """ "fileTransfers": { "directions": [ "upload" ], "uploadPaths": [ "/upload/" ] } """;
 
-            // Held to no host key and no CA: a peer nobody could believe is never stored.
-            Assert.That(await HoldJSON($"[ {Peer("files", "logs.example.org", uploads)} ]"),
+            // Held to no host key, no CA and no SSHFP records: a peer nobody could believe is never stored.
+            Assert.That(await HoldJSON($"[ {Peer("files", "logs.example.org", "\"sshfp\": \"off\", " + uploads)} ]"),
                         Does.Contain("held to no host key"));
 
             // What it may be used for is read as strictly as the rest of its entry.

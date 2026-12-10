@@ -248,6 +248,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private          IReadOnlyDictionary<DNSServerConfig, NTSServerSSH>           dnsSSH               = new Dictionary<DNSServerConfig, NTSServerSSH>();
 
         private readonly ConcurrentDictionary<DNSServerConfig, NameServerSSHState>    dnsSSHStates         = new ();
+
+        /// <summary>
+        /// The host key each name server was believed with by SSHFP records that
+        /// replaced the pins adopted before: told as that change, not as a key
+        /// changed.
+        /// </summary>
+        private readonly ConcurrentDictionary<DNSServerConfig, String>                dnsSSHFPFollowed     = new ();
+
         private readonly ConcurrentDictionary<DNSServerConfig, SshSharedConnection>   dnsSSHConnections    = new ();
 
         /// <summary>
@@ -558,14 +566,28 @@ namespace cloud.charging.open.protocols.WWCP.Node
             foreach (var server in was.Keys.Union(said.Keys).ToArray())
             {
 
-                var before = was. TryGetValue(server, out var wasSSH)  ? wasSSH. ToJSON().ToString(Newtonsoft.Json.Formatting.None) : null;
-                var after  = said.TryGetValue(server, out var saidSSH) ? saidSSH.ToJSON().ToString(Newtonsoft.Json.Formatting.None) : null;
+                var before = was. TryGetValue(server, out var wasSSH)  ? WithoutAdoptedPins(wasSSH )!.ToJSON().ToString(Newtonsoft.Json.Formatting.None) : null;
+                var after  = said.TryGetValue(server, out var saidSSH) ? WithoutAdoptedPins(saidSSH)!.ToJSON().ToString(Newtonsoft.Json.Formatting.None) : null;
+
+                // The pins adopted from SSHFP, where a save changes them: said,
+                // and in the metrological log, but no new way to the server.
+                if (saidSSH is not null &&
+                    (wasSSH is not null || Origin is not null) &&
+                    SSHFPPinsChangeOf(wasSSH, saidSSH) is String sshfpChanged)
+                {
+                    Log.Metrological(LogLevel.Notice,
+                                     $"DNS: the name server {NameOf(server)} is {sshfpChanged}{ChangeOrigin.By(Origin)}.",
+                                     Kind.Tag, "dns", "ssh", "sshfp", "config", "security");
+                }
 
                 // The entry it had, where a save says the same again: an
                 // attempt that is on its way was begun by that one, and is
-                // still the attempt of what is in effect.
+                // still the attempt of what is in effect. With the pins adopted
+                // from SSHFP the save says.
                 if (before == after)
-                    now[server] = wasSSH!;
+                    now[server] = wasSSH!.AdoptedPins.SequenceEqual(saidSSH!.AdoptedPins, StringComparer.Ordinal)
+                                      ? wasSSH
+                                      : saidSSH;
 
                 else
                 {
@@ -787,25 +809,38 @@ namespace cloud.charging.open.protocols.WWCP.Node
             var key = DNSSSHClientKey
                           ?? throw new InvalidOperationException(dnsSSHClientKeyProblem ?? $"This {Kind.Name} has no key to sign in with at its name servers.");
 
-            return await SSHClient.Connect(
-                             SSHHostOf(Server),
-                             Server.Port,
-                             new SSHClientOptions {
-                                 Username          = entry.User ?? DefaultNameServerSSHUser,
-                                 DNSClient         = NameResolver,
-                                 Credentials       = [ key ],
-                                 VerifyHostKey     = blob => JudgeNameServerHostKey(Server, entry, blob),
-                                 RequireStrictKex  = true,
-                                 ConnectTimeout    = NameServerSSHConnectTimeout
-                             },
-                             CancellationToken
-                         ).ConfigureAwait(false);
+            // Its SSHFP records, before the key exchange that cannot wait for
+            // them - asked of every other name server, never of this one.
+            var sshfp = await SSHFPAnswerBeforeConnecting(SSHHostOf(Server), entry, Server, CancellationToken).ConfigureAwait(false);
+
+            SSHFPJudgement? judged = null;
+
+            var client = await SSHClient.Connect(
+                                   SSHHostOf(Server),
+                                   Server.Port,
+                                   new SSHClientOptions {
+                                       Username          = entry.User ?? DefaultNameServerSSHUser,
+                                       DNSClient         = NameResolver,
+                                       Credentials       = [ key ],
+                                       VerifyHostKey     = blob => JudgeNameServerHostKey(Server, entry, blob, sshfp, judgement => judged = judgement),
+                                       RequireStrictKex  = true,
+                                       ConnectTimeout    = NameServerSSHConnectTimeout
+                                   },
+                                   CancellationToken
+                               ).ConfigureAwait(false);
+
+            // Adopted or followed from SSHFP: written down once the server let
+            // the node in.
+            if (judged is { Changed: true })
+                AdoptNameServerSSHFPPins(Server, entry, judged);
+
+            return client;
 
         }
 
         #endregion
 
-        #region (private) JudgeNameServerHostKey(Server, SSH, HostKeyBlob)
+        #region (private) JudgeNameServerHostKey(Server, SSH, HostKeyBlob, SSHFP = null, Judged = null)
 
         /// <summary>
         /// Whether the connection to a name server goes on with the host key it
@@ -827,9 +862,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// valid, where the second question alone would make it PinMismatch.
         /// </para>
         /// </remarks>
-        private Boolean JudgeNameServerHostKey(DNSServerConfig  Server,
-                                               NTSServerSSH     SSH,
-                                               Byte[]           HostKeyBlob)
+        /// <param name="Server">The name server.</param>
+        /// <param name="SSH">Its entry.</param>
+        /// <param name="HostKeyBlob">The host key it showed.</param>
+        /// <param name="SSHFP">Its SSHFP records as looked up before the connection, or null where they were not.</param>
+        /// <param name="Judged">Told what the SSHFP rules made of the key, where they had a say.</param>
+        private Boolean JudgeNameServerHostKey(DNSServerConfig           Server,
+                                               NTSServerSSH              SSH,
+                                               Byte[]                    HostKeyBlob,
+                                               SSHFPAnswer?              SSHFP   = null,
+                                               Action<SSHFPJudgement?>?  Judged  = null)
         {
 
             var certified = SshCertificate.TryParse(HostKeyBlob, out var certificate) && certificate is not null;
@@ -839,10 +881,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return false;
 
             var now       = TimeProvider.GetUtcNow();
-            var matched   = SSH.Believes(HostKeyBlob, SSHHostOf(Server), now, out var shown, out var why, out var verdict);
+            var matched   = BelievesWithSSHFP(SSH, HostKeyBlob, SSHHostOf(Server), now, SSHFP, out var shown, out var why, out var verdict, out var sshfp);
             var accepted  = matched || SSH.OnMismatch != PinMismatch.Refuse;
 
+            Judged?.Invoke(sshfp);
+
             dnsSSHShown[Server] = (shown, matched, why);
+
+            // A key followed from SSHFP is told as that change, by its own
+            // rules, not as a key changed.
+            if (sshfp?.Outcome == SSHFPOutcome.Followed)
+                dnsSSHFPFollowed[Server] = shown;
+            else
+                dnsSSHFPFollowed.TryRemove(Server, out _);
 
             // Believed by one of its CAs: the certificate, remembered and in
             // the metrological log where it is another one than before, and
@@ -976,7 +1027,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // Still asked over SSH, and by this entry: a change of the
             // configuration that came in between let go of it already.
-            if (!ReferenceEquals(NameServerSSHOf(Server), SSH))
+            if (!SameButForAdoptedPins(NameServerSSHOf(Server), SSH))
                 dnsSSHStates.TryRemove(new KeyValuePair<DNSServerConfig, NameServerSSHState>(Server, state));
 
             if (previously is not null)
@@ -985,8 +1036,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 Log.Notice($"DNS: the name server {name} is believed with the SSH host key {HostKey} now, and was with {previously} before.",
                            Kind.Tag, "dns", "ssh", "security");
 
-                if (!SSH.IsShared)
+                if (!SSH.IsShared &&
+                    !(dnsSSHFPFollowed.TryRemove(Server, out var followed) && followed == HostKey))
+                {
                     TellNameServerSSHNews(Server, state, NameServerSSHNews.HostKeyChanged);
+                }
 
             }
 
@@ -1063,6 +1117,74 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                            NameServerSSHNews   News)
 
             => Tell(OnNameServerSSHNews, listener => listener(Server, State, News), $"the name server {NameOf(Server)} was asked over SSH ({News})", CertificateUsages.DNS);
+
+        #endregion
+
+        #region (private) AdoptNameServerSSHFPPins(Server, Used, Judgement)
+
+        /// <summary>
+        /// Hold a name server to the host key its SSHFP records named, from now
+        /// on: written into its entry of the configuration file, as the pins
+        /// adopted from SSHFP - see <see cref="NTSServerSSH.SSHFPHostKeyPins"/>.
+        /// </summary>
+        /// <remarks>
+        /// As a pin learned on first use is: from the connection that believed
+        /// it, which is kept for it, waiting a moment for a reconfiguration
+        /// somebody else is in the middle of, and leaving it to the next
+        /// connection where that takes longer. Where the entry changed in
+        /// between, somebody else's word counts, and nothing is written.
+        /// </remarks>
+        /// <returns>Whether the server is held to it now.</returns>
+        private Boolean AdoptNameServerSSHFPPins(DNSServerConfig  Server,
+                                                 NTSServerSSH     Used,
+                                                 SSHFPJudgement   Judgement)
+        {
+
+            if (!reconfigureLock.Wait(LearningWait))
+                return false;
+
+            try
+            {
+
+                if (!configuredDNSServers.Contains(Server)                                    ||
+                    dnsSSH.GetValueOrDefault(Server) is not NTSServerSSH ssh                  ||
+                    !SameButForAdoptedPins(ssh, Used)                                         ||
+                    !ssh.AdoptedPins.SequenceEqual(Judgement.Before, StringComparer.Ordinal))
+                {
+                    return false;
+                }
+
+                var nowSSH  = new Dictionary<DNSServerConfig, NTSServerSSH>(dnsSSH) {
+                                  [Server] = ssh.WithAdoptedPins(Judgement.AdoptedPins)
+                              };
+
+                // The list is written as a whole, as trust on first use writes it.
+                var update  = new DNSConfiguration(Servers: configuredDNSServers, Pins: dnsPins, ServerIds: dnsServerIdsGiven, SSH: nowSSH, OCPP: dnsOCPP);
+
+                if (!ConfigFile.TryMergeSection(DNSConfiguration.SectionName, update.ToJSON(), out var error))
+                {
+                    Log.Error($"DNS: the SSH host key {NameOf(Server)} is held to from SSHFP could not be written into '{ConfigFile.Path}': {error}",
+                              Kind.Tag, "dns", "ssh", "sshfp", "security");
+                    return false;
+                }
+
+                dnsSSH = nowSSH;
+
+            }
+            finally
+            {
+                reconfigureLock.Release();
+            }
+
+            SSHFPPinsAdopted(SSHFPClient.NameServer, NameOf(Server), SSHHostOf(Server), Judgement,
+                             $"DNS: the name server {NameOf(Server)}",
+                             Kind.Tag, "dns", "ssh");
+
+            DNSConfigurationChanged([ $"{NameOf(Server)} held to {String.Join(", ", Judgement.AdoptedPins)} from SSHFP" ], ChangeOrigin.SSHFP);
+
+            return true;
+
+        }
 
         #endregion
 

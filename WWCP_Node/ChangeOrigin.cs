@@ -55,6 +55,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public const String  TOFU        = "tofu";
 
         /// <summary>
+        /// What the node wrote down by itself from SSHFP records: a host key
+        /// an SSH client is held to from now on, adopted from the DNS, or
+        /// replaced by it (white paper "SSH Host Key Fingerprints in the DNS").
+        /// </summary>
+        public const String  SSHFP       = "sshfp";
+
+        /// <summary>
         /// What somebody wrote into a file of the node by hand, found when the
         /// node read it again - at a start, or on a reload.
         /// </summary>
