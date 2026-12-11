@@ -1,5 +1,6 @@
 import type { NTSServerEntry, NTSServerMode, NTSServerSSH, NTSTimeSource } from '../api/client';
 import { draftOf, withAsShown, withPins } from './pins';
+import { sshfpHeldToText, withoutAdoptedPins } from './sshfp';
 
 /**
  * The list of time servers as the NTS page edits it.
@@ -120,9 +121,10 @@ export function modeText(mode: NTSServerMode | undefined): string | null {
 
 /**
  * What a server reached over SSH is held to, as a sentence says it: its host
- * keys and its CAs, and what a host key that is none of them comes to.
+ * keys and its CAs, and what a host key that is none of them comes to - or,
+ * where it has none of them, the SSHFP records of the name it is dialled by.
  */
-export function sshHeldToText(ssh: NTSServerSSH): string {
+export function sshHeldToText(ssh: NTSServerSSH, host?: string): string {
 
     if (ssh.connection === 'shared')
         return 'held to the host key the shared connection is held to';
@@ -131,7 +133,7 @@ export function sshHeldToText(ssh: NTSServerSSH): string {
     const cas  = (ssh.hostCAs ?? []).map(ca => `the CA ${ca}`);
 
     if (pins.length === 0 && cas.length === 0)
-        return 'held to no host key: refused until it is';
+        return sshfpHeldToText(ssh, host) ?? 'held to no host key: refused until it is';
 
     const mismatch = ssh.onMismatch === 'record' ? ', another one used and recorded'
                    : ssh.onMismatch === 'accept' ? ', another one used'
@@ -183,7 +185,10 @@ function sameName(one: string, other: string): boolean {
  *
  * And its key exchange over SSH, with the host key it is held to: left out,
  * the next save of any server would have it make its key exchange over TLS,
- * at a port nobody listens on.
+ * at a port nobody listens on. Without the host keys adopted from SSHFP
+ * records, though, which the node keeps where an entry says nothing of them:
+ * sent back as the page read them, they would put back old ones that the node
+ * replaced since.
  */
 export function entryOf(source: NTSTimeSource, usual: UsualPorts): NTSServerEntry {
 
@@ -205,7 +210,7 @@ export function entryOf(source: NTSTimeSource, usual: UsualPorts): NTSServerEntr
     if (source.versions?.length)           entry.versions          = [ ...source.versions ];
     if (source.mode && source.mode !== 'NTS' && source.mode !== 'NTSSSH')
                                            entry.mode              = source.mode;
-    if (source.ssh)                        entry.ssh               = { ...source.ssh };
+    if (source.ssh)                        entry.ssh               = withoutAdoptedPins({ ...source.ssh });
 
     return withPins(entry, draftOf(source.heldTo));
 

@@ -249,3 +249,18 @@ describe('a name server over an OCPP connection', () => {
     });
 
 });
+
+describe('a name server over SSH', () => {
+
+    it('is sent back with how it takes the SSHFP records of its name, and without the host keys adopted from them, which the node keeps', () => {
+
+        const adopted = 'SHA256:' + 'F'.repeat(43);
+
+        assert.deepEqual(entryOf({ address: 'ns.example', port: 22, transport: 'SSH', queryTimeoutSeconds: null,
+                                   ssh: { sshfp: 'resolver', sshfpUpdates: 'followAndReport', sshfpHostKeyPins: [ adopted ] } }),
+                         { address: 'ns.example', port: 22, transport: 'SSH', queryTimeoutSeconds: null,
+                           ssh: { sshfp: 'resolver', sshfpUpdates: 'followAndReport' } });
+
+    });
+
+});

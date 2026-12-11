@@ -1,5 +1,6 @@
 import type { DNSConfiguration, DNSServer, DNSServerEntry, SentDNSServer } from '../api/client';
 import { pinsIn, withAsShown, withPins } from './pins';
+import { withoutAdoptedPins } from './sshfp';
 
 /**
  * How long the DNS page waits for the node to look something up,
@@ -108,10 +109,11 @@ export function entryOf(server: DNSServerEntry): SentDNSServer {
 
     // Over SSH, how and what its host key is held to: left out, the node
     // would hold it to nothing from then on. Only over SSH, which the node
-    // refuses it on anything else.
+    // refuses it on anything else. Without the host keys adopted from SSHFP
+    // records, which the node keeps where an entry says nothing of them.
     if (isOverSSH(server) && server.ssh !== undefined)
-        entry.ssh = { ...server.ssh, ...(server.ssh.hostKeyPins ? { hostKeyPins: [ ...server.ssh.hostKeyPins ] } : {}),
-                                     ...(server.ssh.hostCAs     ? { hostCAs:     [ ...server.ssh.hostCAs ] }     : {}) };
+        entry.ssh = withoutAdoptedPins({ ...server.ssh, ...(server.ssh.hostKeyPins ? { hostKeyPins: [ ...server.ssh.hostKeyPins ] } : {}),
+                                     ...(server.ssh.hostCAs     ? { hostCAs:     [ ...server.ssh.hostCAs ] }     : {}) });
 
     return isEncrypted(server.transport)
                ? withPins(entry, pinsIn(server))

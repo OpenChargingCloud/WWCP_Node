@@ -1,6 +1,7 @@
 import type { NTSServerSSH } from '../api/client';
 import { config } from '../config';
 import { html, nothing, type TemplateResult } from '../view';
+import { readSSHFPFields, sshfpFields } from './sshfp';
 
 /**
  * The "ssh" block of a time server or a name server, as a dialog shows it
@@ -8,7 +9,10 @@ import { html, nothing, type TemplateResult } from '../view';
  * held to - pinned keys, and SSH CAs whose host certificates for its name
  * believe it (Achim, 2026-12-09). A change of the keys or CAs goes into the
  * metrological log, by whoever made it; so do the host certificate a server
- * is believed by first, every other one after it, and another CA.
+ * is believed by first, every other one after it, and another CA. Where
+ * neither is set, the SSHFP records of its name may name its host key, as far
+ * as they are believed (Achim, 2026-12-10); the keys adopted from them are
+ * shown, and can only be forgotten.
  */
 
 /** What the fieldset is drawn for. */
@@ -83,6 +87,8 @@ export function sshFieldset(ssh: NTSServerSSH | null | undefined, context: SSHBl
                 </span>
             </label>
 
+            ${sshfpFields(ssh ?? undefined)}
+
             <label>Where the host key is none of them
                 <select name="sshOnMismatch">
                     <option value="refuse" ?selected=${(ssh?.onMismatch ?? 'refuse') === 'refuse'}>Refuse the server</option>
@@ -99,7 +105,9 @@ export function sshFieldset(ssh: NTSServerSSH | null | undefined, context: SSHBl
 /**
  * The block as the fieldset of the form says it: undefined where the server is
  * not over SSH, { connection: "shared" } where it goes over the shared
- * connection, and otherwise what is written, without what says the usual.
+ * connection, and otherwise what is written, without what says the usual -
+ * and without the host keys adopted from SSHFP records, which the node keeps,
+ * unless they are to be forgotten.
  */
 export function readSSHFieldset(form: HTMLFormElement): NTSServerSSH | undefined {
 
@@ -128,6 +136,6 @@ export function readSSHFieldset(form: HTMLFormElement): NTSServerSSH | undefined
     if (onMismatch === 'record' || onMismatch === 'accept')
                                                    ssh.onMismatch   = onMismatch;
 
-    return ssh;
+    return { ...ssh, ...readSSHFPFields(form) };
 
 }

@@ -1,4 +1,5 @@
 import { config } from '../config';
+import type { SSHFPSettings } from '../pages/sshfp';
 
 
 // What the JSON API every node has answers: the routes WWCP_Node's NodeHTTPAPI
@@ -1136,7 +1137,7 @@ export interface NTSServerEntry extends PinKeys {
  */
 export type NTSServerMode = 'NTS' | 'NTSSSH' | 'NTPTLS' | 'NTPSSH' | 'NTP';
 
-export interface NTSServerSSH {
+export interface NTSServerSSH extends SSHFPSettings {
     /** Its SSH port; left out, 22. */
     port?:         number;
     /** The user name signed in under; left out, "ntske". */

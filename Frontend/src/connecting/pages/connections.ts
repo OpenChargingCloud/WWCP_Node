@@ -15,6 +15,28 @@ import { keysOf, pinsIn, saysAnything, type StoreOffers } from '../../pages/pins
 import type { PinKeys } from '../../api/client';
 import { heldToView, judgementView, pinsFieldset, readPinsFieldset, storeOffers } from '../../pages/pinViews';
 import { noLongerWrittenDown, stateLine, type StateLine } from './connectionStates';
+import { readSSHFPFields, sshfpCanName, sshfpFields, sshfpLevelText } from '../../pages/sshfp';
+
+
+/**
+ * The host an ssh:// connection dials, as its URL says it: the name whose
+ * SSHFP records may name the key of its server.
+ */
+function sshHostOf(url: string): string {
+    try {
+        return new URL(url).hostname;
+    }
+    catch {
+        return '';
+    }
+}
+
+/** What comes of the first host key its server shows where the SSHFP records name none. */
+function firstUseText(entry: { sshTrustOnFirstUse?: string; sshTrustOnFirstUseInEffect?: string }): string {
+    return (entry.sshTrustOnFirstUseInEffect ?? entry.sshTrustOnFirstUse) === 'Ask' ? 'where they name none, the first key its server shows is put to an admin to confirm'
+         : entry.sshTrustOnFirstUse === 'HostKey'                                    ? 'where they name none, the first key its server shows is learned, on probation'
+         :                                                                             'not connected while they name none';
+}
 
 /** The versions of HTTP the WebSocket of a connection may be opened over, as the station names them. */
 const httpVersions: ReadonlyArray<readonly [HTTPVersionOfAConnection, string]> = [
@@ -472,6 +494,8 @@ export const connectionsPage: Page = {
                         metrological log too.
                     </span>
                 </label>
+
+                ${sshfpFields(entry ?? undefined, { mayChange: mayManage, onlyFor: html`For an <code>ssh://</code> URL only:` })}
 
                 <div class="form-row">
 
@@ -1076,12 +1100,17 @@ export const connectionsPage: Page = {
                                                   : html`<span class="hint" data-host-key="${entry.id}">none - believed by its CAs</span>`}${(entry.sshHostKeysVersion ?? 0) > 0
                                             ? html` <span class="hint">from the signed pin set of version ${entry.sshHostKeysVersion}</span>`
                                             : nothing}`
+                                      : (entry.sshfpHostKeyPins ?? []).length > 0
+                                            ? html`<code class="wrap" data-host-key="${entry.id}">${entry.sshfpHostKeyPins!.join(', ')}</code>
+                                                   <span class="hint">from the SSHFP records of ${sshHostOf(entry.url)} (${sshfpLevelText(entry.sshfp)})</span>`
                                       : entry.sshAwaitingHostKey !== undefined
                                             ? awaitingView(entry, entry.sshAwaitingHostKey, entry.sshAwaitingSince)
                                       : entry.sshLearnedHostKey !== undefined
                                             ? html`<code class="wrap" data-host-key="${entry.id}">${entry.sshLearnedHostKey}</code>
                                                    <span class="hint">learned ${formatTimestamp(entry.sshLearnedAt ?? '')}, on probation</span>
                                                    ${confirmButtons(entry, entry.sshLearnedHostKey, false)}`
+                                            : sshfpCanName(entry, sshHostOf(entry.url))
+                                                  ? html`<span class="hint" data-host-key="${entry.id}">none pinned yet - looked up in the SSHFP records of ${sshHostOf(entry.url)} (${sshfpLevelText(entry.sshfp)}); ${firstUseText(entry)}</span>`
                                             : (entry.sshTrustOnFirstUseInEffect ?? entry.sshTrustOnFirstUse) === 'Ask'
                                                   ? html`<span class="hint" data-host-key="${entry.id}">none pinned yet - the first one its server shows is put to an admin to confirm</span>`
                                             : entry.sshTrustOnFirstUse === 'HostKey'
@@ -1826,6 +1855,7 @@ export const connectionsPage: Page = {
                 sshTrustOnFirstUse:  (form.querySelector<HTMLSelectElement>('[name="sshTrustOnFirstUse"]')?.value ?? 'None') as 'None' | 'HostKey',
                 sshOnPinMismatch:    (form.querySelector<HTMLSelectElement>('[name="sshOnPinMismatch"]')?.value ?? 'Refuse') as 'Refuse' | 'Record' | 'Accept',
                 sshProbationTime:    Number.isFinite(probation) ? probation : 600,
+                ...readSSHFPFields(form, true),
                 trustOnFirstUse:     (form.querySelector<HTMLSelectElement>('[name="trustOnFirstUse"]')?.value ?? 'None') as 'None' | 'Key',
                 rawPublicKeys:       (form.querySelector<HTMLSelectElement>('[name="rawPublicKeys"]')?.value ?? 'Off') as 'Off' | 'Prefer' | 'Require',
                 serverKeyPinProbationTime: Number.isFinite(keyProbation) ? keyProbation : 600,

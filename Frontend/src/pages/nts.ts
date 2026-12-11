@@ -993,7 +993,7 @@ export const ntsPage: Page = {
                           ? html`<span class="fingerprint" title="SHA-256 fingerprint of the host key it showed last">${source.sshHostKey}</span>`
                           : html`<span class="muted small">none shown yet</span>`}
                 </span>
-                <span class="server-certificate small">${sshHeldToText(source.ssh!)}</span>
+                <span class="server-certificate small">${sshHeldToText(source.ssh!, source.hostname)}</span>
                 ${judgement && !judgement.matched
                       ? html`<span class="answer ${judgement.accepted ? 'warn' : 'bad'} small host-key-verdict">${judgement.why}: ${judgement.accepted ? 'used' : 'refused'}</span>`
                       : nothing}
@@ -1244,7 +1244,7 @@ export const ntsPage: Page = {
                 ${shown?.ssh
                       ? html`<p class="notice small" id="server-over-ssh">
                                  ${shown.mode === 'NTPSSH' ? 'Its NTP goes' : 'Its key exchange goes'} over SSH, <code>${sshText(shown.ssh, shown.hostname, shown.mode)}</code>,
-                                 ${sshHeldToText(shown.ssh)}, as "Over SSH" below says. The NTS-KE server and port and what a
+                                 ${sshHeldToText(shown.ssh, shown.hostname)}, as "Over SSH" below says. The NTS-KE server and port and what a
                                  certificate is held to do not apply.
                              </p>`
                       : nothing}

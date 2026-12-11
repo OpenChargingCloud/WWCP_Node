@@ -391,7 +391,8 @@ describe('the Connections page', () => {
 
         assert.ok(chips.includes('SSH'),     'the connection does not say it goes over SSH');
         assert.ok(!chips.includes('no TLS'), 'a connection over SSH is said to be unencrypted');
-        assert.match(root.querySelector('[data-host-key="c1"]')?.textContent ?? '', /none pinned - not connected/);
+        assert.match(root.querySelector('[data-host-key="c1"]')?.textContent ?? '',
+                     /none pinned yet - looked up in the SSHFP records of csms\.example\.org \(signed, checked by DNSSEC\); not connected while they name none/);
 
         // A key learned on first use is shown on probation, and is no pin.
         const learning = await opened(aStationOnProbation);
@@ -467,6 +468,51 @@ describe('the Connections page', () => {
         assert.equal(lastSaved!.sshTrustOnFirstUse,  'HostKey');
         assert.equal(lastSaved!.sshOnPinMismatch,    'Record');
         assert.equal(lastSaved!.sshProbationTime,    120);
+
+    });
+
+    it('shows and saves how an ssh:// connection takes the SSHFP records of its host, and the host keys adopted from them', async () => {
+
+        const adopted = 'SHA256:' + 'F'.repeat(43);
+        const root    = await opened(() => {
+            const station = anSshStation();
+            return { ...station,
+                     connections: [ { ...station.connections[0]!, sshfp: 'resolver' as const, sshfpUpdates: 'followAndReport' as const,
+                                      sshfpHostKeyPins: [ adopted ] }, station.connections[1]! ] };
+        });
+
+        assert.equal(root.querySelector('[data-host-key="c1"]')?.textContent?.trim(), adopted, 'the adopted key is not shown as its host key');
+        assert.match(cardOf(root, 'c1')?.textContent?.replace(/\s+/g, ' ') ?? '', /from the SSHFP records of csms\.example\.org \(signed, as its name server says\)/);
+        assert.equal(field(root, 'form[data-edit="c1"]', 'sshHostKey').value, '', 'an adopted key was offered as a pin');
+        assert.equal(root.querySelector<HTMLSelectElement>('form[data-edit="c1"] [name="sshfp"]')!.value,        'resolver');
+        assert.equal(root.querySelector<HTMLSelectElement>('form[data-edit="c1"] [name="sshfpUpdates"]')!.value, 'followAndReport');
+
+        // Saved as it is: everything said, as the node keeps what is left out - but the adopted keys, which are its own.
+        submit(root, 'form[data-edit="c1"]');
+        await until(() => lastSaved !== null, 'the connection was not saved');
+
+        assert.equal(lastSaved!.sshfp,               'resolver');
+        assert.equal(lastSaved!.sshfpUpdates,        'followAndReport');
+        assert.ok(!('sshfpHostKeyPins' in lastSaved!), 'the adopted keys were sent back as the page read them');
+
+        lastSaved = null;
+        await until(() => root.querySelector('[data-note="c1"]')?.textContent === 'Saved.', 'the save was not said');
+
+        // Back to the usual, and the adopted keys forgotten.
+        root.querySelector<HTMLSelectElement>('form[data-edit="c1"] [name="sshfp"]')!.value        = 'dnssec';
+        root.querySelector<HTMLSelectElement>('form[data-edit="c1"] [name="sshfpUpdates"]')!.value = 'follow';
+        root.querySelector<HTMLInputElement>('form[data-edit="c1"] [name="sshfpForget"]')!.checked = true;
+
+        submit(root, 'form[data-edit="c1"]');
+        await until(() => lastSaved !== null, 'the connection was not saved again');
+
+        assert.equal(lastSaved!.sshfp,               'dnssec', 'the usual was left out, and the node would have kept "resolver"');
+        assert.equal(lastSaved!.sshfpUpdates,        'follow');
+        assert.deepEqual(lastSaved!.sshfpHostKeyPins, []);
+
+        // A name of Multicast DNS has no records to look up.
+        const asking = await opened(aStationAsking);
+        assert.doesNotMatch(asking.querySelector('[data-host-key="c1"]')?.textContent ?? '', /SSHFP/);
 
     });
 

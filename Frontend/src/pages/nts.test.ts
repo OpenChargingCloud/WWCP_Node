@@ -532,6 +532,16 @@ describe('the NTS page', () => {
 
         assert.deepEqual(changed.ssh, { user: 'time', hostCAs: [ caC, caD ], onMismatch: 'record' });
 
+        // SSHFP records of its name, not checked by DNSSEC, and changes kept.
+        const sshfp = await edited(dialog => {
+            assert.equal(dialog.querySelector<HTMLSelectElement>('[name="sshfp"]')!.value,        'dnssec');
+            assert.equal(dialog.querySelector<HTMLSelectElement>('[name="sshfpUpdates"]')!.value, 'follow');
+            set(dialog, 'sshfp',        'resolver');
+            set(dialog, 'sshfpUpdates', 'keep');
+        });
+
+        assert.deepEqual(sshfp.ssh, { port: 2222, hostKeyPins: [ pinA ], hostCAs: [ caC ], sshfp: 'resolver', sshfpUpdates: 'keep' });
+
         // The connection shared with its host's SSH peer: nothing else counts.
         const shared = await edited(dialog => set(dialog, 'sshConnection', 'shared'));
 

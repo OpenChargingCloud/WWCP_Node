@@ -173,6 +173,24 @@ describe('a time server whose key exchange goes over SSH', () => {
 
     });
 
+    it('says the SSHFP records of its name where it is held to no host key and no CA, and never sends back the keys adopted from them', () => {
+
+        const adopted = 'SHA256:' + 'F'.repeat(43);
+
+        assert.equal(sshHeldToText({}, 'time.example.'),
+                     'held to the SSHFP records of its name (signed, checked by DNSSEC): refused until one names its key');
+        assert.equal(sshHeldToText({ sshfp: 'any', sshfpHostKeyPins: [ adopted ] }, 'time.example'),
+                     `held to ${adopted} from its SSHFP records (any answer)`);
+        assert.equal(sshHeldToText({ sshfp: 'off' }, 'time.example'),       'held to no host key: refused until it is');
+        assert.equal(sshHeldToText({}, '192.0.2.123'),                      'held to no host key: refused until it is');
+        assert.equal(sshHeldToText({}, 'time3.example.invalid'),            'held to no host key: refused until it is');
+        assert.equal(sshHeldToText({ hostCAs: [ 'SHA256:ca' ] }, 'time.example'), 'held to the CA SHA256:ca', 'SSHFP was said beside a CA');
+
+        assert.deepEqual(entryOf(shown('time.example.', { ssh: { port: 2222, sshfp: 'resolver', sshfpUpdates: 'keep', sshfpHostKeyPins: [ adopted ] } }), usual).ssh,
+                         { port: 2222, sshfp: 'resolver', sshfpUpdates: 'keep' }, 'the adopted keys were sent back as the page read them');
+
+    });
+
 });
 
 

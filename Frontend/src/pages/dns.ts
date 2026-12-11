@@ -448,7 +448,7 @@ export const dnsPage: Page = {
 
             return html`
                 <div class="server-certificate small" data-ssh-state="${index}">
-                    <span data-ssh-held="${index}">${sshHeldToText(server.ssh ?? {})}</span>
+                    <span data-ssh-held="${index}">${sshHeldToText(server.ssh ?? {}, server.address)}</span>
                     ${saved === undefined
                           ? html`<span class="muted">not saved yet</span>`
                           : saved.sshStatus

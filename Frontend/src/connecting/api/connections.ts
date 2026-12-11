@@ -3,6 +3,7 @@ import { afterAsking,
          type PinKeys,
          type ServerJudgement }  from '../../api/client';
 import type { I18NString }      from './i18n';
+import type { SSHFPLevel, SSHFPUpdates } from '../../pages/sshfp';
 
 export { inEnglish, textOf, type I18NString } from './i18n';
 
@@ -105,6 +106,12 @@ export interface StationConnection {
     sshProbationTime?:   number;
     /** The version of the signed pin set the pins came from. */
     sshHostKeysVersion?: number;
+    /** How far the SSHFP records of its host are believed; left out, "dnssec". */
+    sshfp?:              SSHFPLevel;
+    /** What a change of those records comes to; left out, "follow". */
+    sshfpUpdates?:       SSHFPUpdates;
+    /** The host keys adopted from those records, where nothing else is pinned. */
+    sshfpHostKeyPins?:   string[];
     /** The host key learned on the first connection, while it is on probation. */
     sshLearnedHostKey?:  string;
     sshLearnedAt?:       string;
@@ -315,6 +322,11 @@ export interface ConnectionToSave {
     sshTrustOnFirstUse?: 'None' | 'HostKey' | 'Ask';
     sshOnPinMismatch?:   'Refuse' | 'Record' | 'Accept';
     sshProbationTime?:   number;
+    /** Left out, as it is - unlike what an "ssh" block of a time server says. */
+    sshfp?:              SSHFPLevel;
+    sshfpUpdates?:       SSHFPUpdates;
+    /** Sent only as [], to forget the host keys adopted from SSHFP records; left out, they are kept. */
+    sshfpHostKeyPins?:   string[];
     /**
      * The host keys the page showed when it was drawn: where those typed are
      * still those, the station keeps the ones it has now - taken from a signed
