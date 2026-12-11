@@ -73,17 +73,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <remarks>
         /// The node knows its connections: those whose server is judged for
         /// this service (see <see cref="CertificateUsageOf"/>) over TLS, by
-        /// their host. A charging station adds the meters it reads over
-        /// Modbus/TLS itself.
+        /// their host - and the meters it reads over Modbus/TLS itself.
         /// </remarks>
         /// <param name="Service">What the servers are to the node: "meter".</param>
         public virtual IEnumerable<String> ServersOf(String Service)
 
-            => Connections?.Connections.Where (connection => connection.IsSecure &&
-                                                             CertificateUsageOf(connection) == Service).
-                                        Select(connection => connection.URL.Host.ToString()).
-                                        Distinct(StringComparer.OrdinalIgnoreCase).
-                                        ToArray() ?? [];
+            => (Connections?.Connections.Where (connection => connection.IsSecure &&
+                                                              CertificateUsageOf(connection) == Service).
+                                         Select(connection => connection.URL.Host.ToString()) ?? []).
+                   Concat  (Service == MeterCertificateUsage
+                                ? ConfiguredMeters().Select(meter => MeterJudgedAs(meter.Settings)).OfType<String>()
+                                : []).
+                   Distinct(StringComparer.OrdinalIgnoreCase).
+                   ToArray();
 
         #endregion
 

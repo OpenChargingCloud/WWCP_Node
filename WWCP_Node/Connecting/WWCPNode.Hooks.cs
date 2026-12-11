@@ -449,7 +449,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public virtual String DescribeServer(String  Service,
                                              String  Server)
 
-            => Server;
+            => Service == MeterCertificateUsage && MeterIdsAt(Server) is { Count: > 0 } meters
+                   ? DescribeMeterServer(meters, Server)
+                   : Server;
 
         #endregion
 
