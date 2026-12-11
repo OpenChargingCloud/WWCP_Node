@@ -202,8 +202,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                                            TOTPConfig?                                                     TOTP,
                                                                            String?                                                         TOTPLogin,
                                                                            CancellationToken                                               CancellationToken)
+        {
 
-            => ConnectingOf(Connection).ConnectOverWebSocket(Connection, Basic, Validator, Certificates, TOTP, TOTPLogin, CancellationToken);
+            // Its client presents the continuity token of the last connection to its endpoint.
+            WatchContinuityOf(ConnectingNodeOrNoneOf(Connection));
+
+            return ConnectingOf(Connection).ConnectOverWebSocket(Connection, Basic, Validator, Certificates, TOTP, TOTPLogin, CancellationToken);
+
+        }
 
         #endregion
 

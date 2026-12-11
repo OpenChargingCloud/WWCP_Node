@@ -452,9 +452,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
             var connection  = Live.Connection;
             var host        = HostOf(connection)!;
 
-            WebSocketClient?  old;
-            String?           oldTarget;
-            OnDNSChange       mode;
+            WebSocketClient?        old;
+            String?                 oldTarget;
+            IReadOnlyList<String>   left;
+            OnDNSChange             mode;
 
             await Track.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
@@ -487,6 +488,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 old           = client;
                 oldTarget     = connectedTo;
+                left          = addresses;
                 Track.Moving  = true;
 
             }
@@ -502,7 +504,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     await DialAgainAsync(Live, Track, old, host, oldTarget).ConfigureAwait(false);
 
                 else
-                    await MoveAsync(Live, Track, old, host, oldTarget).ConfigureAwait(false);
+                    await MoveAsync(Live, Track, old, host, oldTarget, left).ConfigureAwait(false);
 
             }
             catch (Exception e)
@@ -522,7 +524,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) MoveAsync(Live, Track, Old, Host, OldTarget)
+        #region (private) MoveAsync(Live, Track, Old, Host, OldTarget, Left)
 
         /// <summary>
         /// Move a connection make-before-break (section 3.4): dial anew as the same
@@ -534,11 +536,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// or fails its checks is let go, the old one stays, and DNSChangeMoveFailed is
         /// said once per target.
         /// </summary>
-        private async Task MoveAsync(LiveEndpoint     Live,
-                                     DNSChangeTrack   Track,
-                                     WebSocketClient  Old,
-                                     String           Host,
-                                     String           OldTarget)
+        private async Task MoveAsync(LiveEndpoint           Live,
+                                     DNSChangeTrack         Track,
+                                     WebSocketClient        Old,
+                                     String                 Host,
+                                     String                 OldTarget,
+                                     IReadOnlyList<String>  Left)
         {
 
             var connection  = Live.Connection;
@@ -564,11 +567,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     _ = Task.Run(() => ConnectTo(connection, CancellationToken.None));
                 }
 
-                // Where it was dialled by its name: what the name has left, which is what
-                // it was tried at - said once per such target.
+                // Where it was dialled by its name: what the name had left when the move was
+                // decided, which is what it was tried at - said once per such target. Not asked
+                // again: a dial refused at once can come back before the push that set it off
+                // is in the cache, which then still has the addresses before it.
                 var target = dial.Target ??
-                             (await AddressesOfAsync(connection).ConfigureAwait(false) is { Count: > 0 } left
-                                  ? String.Join(", ", left)
+                             (Left.Count > 0
+                                  ? String.Join(", ", Left)
                                   : Host);
 
                 Boolean first;
@@ -986,7 +991,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// mapped into IPv6 as the IPv4 address.
         /// </summary>
         private static String? AddressOf(WebSocketClient Client)
-            => Normalized((Client.CurrentRemoteIPAddress ?? Client.RemoteIPAddress)?.ToString());
+            => Normalized((Client.RemoteIPAddressInUse ?? Client.RemoteIPAddress)?.ToString());
 
         private static String? Normalized(String? Address)
         {
