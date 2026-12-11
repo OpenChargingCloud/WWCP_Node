@@ -1877,6 +1877,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                    // over their OCPP connection, and from which zone.
                    new JProperty("ocppResolver",      dnsOCPPResolver.ToJSON()),
 
+                   // Whether the logins it serves names to over SSH may subscribe to them.
+                   new JProperty("push",              dnsPush.ToJSON()),
+
                    // What was decided when the client was made and is not on
                    // offer here; shown so that the page does not read as if
                    // these were the only settings there are.
@@ -2019,6 +2022,29 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // server is held to now cannot change before the file is written.
                 if (!TryPinsAfterAPageSaved(sent, asShown, out var configuration, out Error))
                     return false;
+
+                // "dns.push" as the file will have it after the merge: a page that sends one of
+                // its keys changes that key, and the others stay as they are - in the file and
+                // in effect alike.
+                if (configuration.Push is not null)
+                {
+
+                    if (!ConfigFile.TryPreviewSection(DNSConfiguration.SectionName, configuration.ToJSON(), configuration.RemovedKeys, out var section, out Error))
+                    {
+                        NotSaved = true;
+                        return false;
+                    }
+
+                    if (section[DNSPushConfiguration.Key] is not JToken mergedPush ||
+                        !DNSPushConfiguration.TryParse(mergedPush, out var push, out Error))
+                    {
+                        Error ??= "'dns.push' is lost on the way into the file.";
+                        return false;
+                    }
+
+                    configuration = configuration with { Push = push };
+
+                }
 
                 // Everything this refuses is the file's: read, merged, written.
                 if (!ConfigFile.TryMergeSection(DNSConfiguration.SectionName, configuration.ToJSON(), configuration.RemovedKeys, out Error))
@@ -2361,6 +2387,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // The resolver for the nodes below, over their OCPP connections.
             changed.AddRange(ApplyDNSOCPPResolver(Configuration.OCPPResolver));
+
+            // DNS Push for the logins it serves names to over SSH.
+            changed.AddRange(ApplyDNSPush(Configuration.Push));
 
             if (changed.Count > 0)
                 Log.Notice($"DNS configuration changed: {String.Join(", ", changed)}{ChangeOrigin.By(Origin)}.", "dns", "config");

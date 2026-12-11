@@ -73,6 +73,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="OCPP">How each of the servers asked over an OCPP connection is asked - see <see cref="DNSOverOCPP"/>; only where the list of servers says so.</param>
     /// <param name="OCPPResolver">Whether this node answers the DNS queries of the nodes below it over their OCPP connection, and from which zone - see <see cref="DNSOCPPResolverConfiguration"/>.</param>
     /// <param name="ServeStale">How long an answer may still be used after its time to live has run out, while no name server answers - see <see cref="DNSClient.ServeStale"/>.</param>
+    /// <param name="Push">Whether this node serves DNS Push Notifications to the logins it serves names to, and where it gets the changes from - see <see cref="DNSPushConfiguration"/>.</param>
     public sealed record DNSConfiguration(Boolean?                        Enabled               = null,
                                           IReadOnlyList<DNSServerConfig>? Servers               = null,
                                           TimeSpan?                       QueryTimeout          = null,
@@ -89,7 +90,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                           MulticastDNSConfiguration?      Multicast             = null,
                                           IReadOnlyDictionary<DNSServerConfig, DNSOverOCPP>?  OCPP  = null,
                                           TimeSpan?                       ServeStale            = null,
-                                          DNSOCPPResolverConfiguration?   OCPPResolver          = null)
+                                          DNSOCPPResolverConfiguration?   OCPPResolver          = null,
+                                          DNSPushConfiguration?           Push                  = null)
     {
 
         #region Data
@@ -306,6 +308,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 return false;
             }
 
+            DNSPushConfiguration? push = null;
+
+            if (JSON[DNSPushConfiguration.Key] is JToken pushToken && pushToken.Type != JTokenType.Null &&
+                !DNSPushConfiguration.TryParse(pushToken, out push, out Error))
+            {
+                return false;
+            }
+
             Configuration = new DNSConfiguration(
                                 enabled,
                                 servers,
@@ -323,7 +333,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                 multicast,
                                 overOCPP,
                                 serveStale.HasValue ? TimeSpan.FromSeconds(serveStale.Value) : null,
-                                ocppResolver
+                                ocppResolver,
+                                push
                             ) {
                                 // Named, and null: "leave it to the server".
                                 // See RemovesRecursionDesired.
@@ -882,6 +893,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (ServeStale.         HasValue)  json.Add("serveStaleSeconds",    (UInt32) ServeStale.Value.TotalSeconds);
             if (Multicast is not null)         json.Add(MulticastDNSConfiguration.Key, Multicast.ToJSON());
             if (OCPPResolver is not null)      json.Add(DNSOCPPResolverConfiguration.Key, OCPPResolver.ToJSON());
+            if (Push is not null)              json.Add(DNSPushConfiguration.Key, Push.ToJSON());
 
             return json;
 

@@ -154,7 +154,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 var problems = new List<String>();
 
-                if (ApplySSHNames(File?.DNS?.Enabled == true) is String namesProblem)
+                if (await ApplySSHNames(File?.DNS?.Enabled == true) is String namesProblem)
                     problems.Add(namesProblem);
 
                 if (await ApplySSHTime(File?.NTS?.Enabled == true ? File.NTS : null) is String timeProblem)
@@ -178,15 +178,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #region (private) ApplySSHNames(Wanted)
 
-        private String? ApplySSHNames(Boolean Wanted)
+        private async Task<String?> ApplySSHNames(Boolean Wanted)
         {
 
             if (Wanted && loginNameServer is null)
             {
 
+                // DNS Push in the same channel, where "dns.push" says so.
                 var server = new HermodDNSServer(
-                                 new ForwardingDNSRequestHandler(() => DNSClient)
+                                 new ForwardingDNSRequestHandler(() => DNSClient),
+                                 NameServerOptionsForSSHLogins()
                              );
+
+                TellOfDNSPush(server);
 
                 try
                 {
@@ -196,16 +200,26 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 }
                 catch (ArgumentException)
                 {
+
+                    await StopDNSPushUpstream();
+
                     // A kind that answers DNS-over-SSH itself - a name server - has it already.
                     var said = $"Names are not passed on for the SSH logins (ssh.dns): this {Kind.Name} serves {HermodDNSServer.SSHSubsystemName} itself.";
                     Log.Warning(said, "ssh", "dns");
                     return said;
+
                 }
 
                 loginNameServer = server;
 
                 Log.Notice($"Names are resolved for the SSH logins of this {Kind.Name} over their SSH connection ({HermodDNSServer.SSHSubsystemName}): " +
-                           $"passed on to its name servers, {DNSClient}. A login group gives it with the channel {HermodDNSServer.SSHSubsystemName}.",
+                           $"passed on to its name servers, {DNSClient}. A login group gives it with the channel {HermodDNSServer.SSHSubsystemName}." +
+                           (server.Options.EnableDNSPush
+                                ? $" They may subscribe to names there (DNS Push), at most {server.Options.DNSPushMaxSubscriptionsPerClient} per login, " +
+                                  (dnsPushProxy is null
+                                       ? "but nothing outside a zone of this node's own is pushed (dns.push.upstream: none)."
+                                       : $"watched upwards once for all of them ({DNSPushConfiguration.UpstreamName(dnsPush.UpstreamInEffect)}).")
+                                : ""),
                            "ssh", "dns");
 
             }
@@ -213,15 +227,48 @@ namespace cloud.charging.open.protocols.WWCP.Node
             else if (!Wanted && loginNameServer is not null)
             {
 
-                loginNameServer = null;
-
-                RemoveSSHSubsystem(HermodDNSServer.SSHSubsystemName);
+                await StopServingNamesToSSHLogins();
 
                 Log.Notice("Names are no longer resolved for the SSH logins.", "ssh", "dns");
 
             }
 
             return null;
+
+        }
+
+        #endregion
+
+        #region (private) StopServingNamesToSSHLogins()
+
+        /// <summary>
+        /// Take the channel "dns@open.charging.cloud" away, and let go of the push
+        /// proxy behind it. Channels with DSO sessions are told to go with a Retry
+        /// Delay: they would keep subscriptions that nobody serves any more. Those
+        /// that only ask keep the server they have until they end.
+        /// </summary>
+        private async Task StopServingNamesToSSHLogins()
+        {
+
+            var server = loginNameServer;
+
+            loginNameServer = null;
+
+            RemoveSSHSubsystem(HermodDNSServer.SSHSubsystemName);
+
+            if (server is not null)
+            {
+                try
+                {
+                    await server.EndDSOSessionsAsync();
+                }
+                catch (Exception e)
+                {
+                    Log.Warning($"The DSO sessions of the SSH logins could not all be ended: {e.Message}", "ssh", "dns", "push");
+                }
+            }
+
+            await StopDNSPushUpstream();
 
         }
 
@@ -368,10 +415,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
 
                 if (loginNameServer is not null)
-                {
-                    loginNameServer = null;
-                    RemoveSSHSubsystem(HermodDNSServer.SSHSubsystemName);
-                }
+                    await StopServingNamesToSSHLogins();
 
                 if (loginTimeServer is NTSServer running)
                     await StopTheTimeServerOfSSHLogins(running);
@@ -509,7 +553,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                            new JProperty("enabled",     sshFile?.DNS?.Enabled == true),
                            new JProperty("served",      loginNameServer is not null),
                            new JProperty("subsystem",   HermodDNSServer.SSHSubsystemName),
-                           new JProperty("upstream",    DNSClient.ToString())
+                           new JProperty("upstream",    DNSClient.ToString()),
+                           new JProperty("push",        DNSPushJSON())
                        ),
                        new JObject(
                            new JProperty("enabled",     nts?.Enabled == true),
