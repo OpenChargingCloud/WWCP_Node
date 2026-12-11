@@ -73,6 +73,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         private HashSet<String> ConnectedNow()
         {
 
+            if (transactionConnectedNow is not null)
+                return transactionConnectedNow;
+
             if (IsConnectedNow is not Func<String, Boolean> isUp)
                 return [];
 
@@ -98,6 +101,161 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                       "a change would close it and open another. Write a new connection with what is to change, test it, and migrate to it - " +
                       "or hang this one up first (switch off that it connects by itself, or close it), and change it then."
                    : null;
+
+        #endregion
+
+
+        #region TryTransaction(Actions, out Error, NotifyConnectionsChangedAfter = null)
+
+        /// <summary>
+        /// Execute a sequence of store mutations as one atomic transaction:
+        /// either every change is persisted together and announced once, or
+        /// the entire store is rolled back to its previous state with nothing
+        /// written to disk and no change events fired.
+        /// </summary>
+        /// <param name="Actions">The mutations to apply; return true to commit or false to roll back.</param>
+        /// <param name="Error">Why committing to disk failed, when <paramref name="Actions"/> returned true but persistence failed.</param>
+        /// <param name="NotifyConnectionsChangedAfter">Optional delay before raising OnConnectionsChanged after commit (e.g. so an OCPP response can leave the wire before a switchover reconnects).</param>
+        public Boolean TryTransaction(Func<Boolean>  Actions,
+                                      out String?    Error,
+                                      TimeSpan?      NotifyConnectionsChangedAfter   = null)
+        {
+
+            Error = null;
+
+            // Asked before the lock: see ConnectedNow.
+            var connected = ConnectedNow();
+
+            List<Action>? deferred = null;
+
+            lock (updateLock)
+            {
+
+                var authSnapshot       = authentications.Values.Select(entry => entry.Copy()).ToArray();
+                var connSnapshot       = connections.    Values.Select(entry => entry.Copy()).ToArray();
+                var peerSnapshot       = SnapshotPeers();
+                var revisionsSnapshot  = new Dictionary<String, Int64>(connectionRevisions);
+                var savesSnapshot      = new Dictionary<String, Int64>(connectionSaves);
+                var hangsUpSnapshot    = new Dictionary<String, Int64>(hangsUpFromRevisions);
+                var keptUpSnapshot     = new HashSet<String>(keptUpOnDemand);
+                var closeLimitWas      = CloseConnectionsPerMinute;
+                var testLimitWas       = TestConnectionsPerMinute;
+
+                void RestoreAll()
+                {
+
+                    authentications.Clear();
+                    foreach (var entry in authSnapshot)
+                        authentications[entry.Id] = entry;
+
+                    connections.Clear();
+                    foreach (var entry in connSnapshot)
+                        connections[entry.Id] = entry;
+
+                    RestorePeers(peerSnapshot);
+
+                    connectionRevisions.Clear();
+                    foreach (var (k, v) in revisionsSnapshot)
+                        connectionRevisions[k] = v;
+
+                    connectionSaves.Clear();
+                    foreach (var (k, v) in savesSnapshot)
+                        connectionSaves[k] = v;
+
+                    hangsUpFromRevisions.Clear();
+                    foreach (var (k, v) in hangsUpSnapshot)
+                        hangsUpFromRevisions[k] = v;
+
+                    keptUpOnDemand.Clear();
+                    foreach (var id in keptUpSnapshot)
+                        keptUpOnDemand.Add(id);
+
+                    CloseConnectionsPerMinute  = closeLimitWas;
+                    TestConnectionsPerMinute   = testLimitWas;
+
+                }
+
+                inTransaction                    = true;
+                transactionConnectedNow          = connected;
+                transactionAuthenticationsDirty  = false;
+                transactionConnectionsDirty      = false;
+                transactionPinSetSignersDirty    = false;
+                transactionDeferredEvents        = [];
+
+                Boolean committed;
+
+                try
+                {
+                    committed = Actions();
+                }
+                catch
+                {
+                    inTransaction                    = false;
+                    transactionConnectedNow          = null;
+                    transactionDeferredEvents        = null;
+                    RestoreAll();
+                    throw;
+                }
+
+                var authDirty     = transactionAuthenticationsDirty;
+                var connDirty     = transactionConnectionsDirty;
+                var pinDirty      = transactionPinSetSignersDirty;
+                var events        = transactionDeferredEvents;
+
+                inTransaction                    = false;
+                transactionConnectedNow          = null;
+                transactionAuthenticationsDirty  = false;
+                transactionConnectionsDirty      = false;
+                transactionPinSetSignersDirty    = false;
+                transactionDeferredEvents        = null;
+
+                if (!committed)
+                {
+                    RestoreAll();
+                    return false;
+                }
+
+                var savedAuth = false;
+
+                if (authDirty)
+                {
+                    if (!TrySaveAuthentications(out Error))
+                    {
+                        RestoreAll();
+                        return false;
+                    }
+                    savedAuth = true;
+                }
+
+                if (connDirty && !TrySaveConnections(out Error, NotifyConnectionsChangedAfter))
+                {
+                    RestoreAll();
+                    if (savedAuth)
+                        TrySaveAuthentications(out _);
+                    return false;
+                }
+
+                if (pinDirty && !TrySavePinSetSigners(out Error))
+                {
+                    RestoreAll();
+                    if (savedAuth)
+                        TrySaveAuthentications(out _);
+                    if (connDirty)
+                        TrySaveConnections(out _);
+                    return false;
+                }
+
+                deferred = events;
+
+            }
+
+            if (deferred is not null)
+                foreach (var fire in deferred)
+                    fire();
+
+            return true;
+
+        }
 
         #endregion
 
