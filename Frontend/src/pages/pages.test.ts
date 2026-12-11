@@ -14,9 +14,9 @@ import { everyPageIn }       from '../../test/pages.ts';
 
 everyPageIn(new URL('./', import.meta.url), {
 
-    withForms:    [ 'account.ts', 'certificates.ts', 'dns.ts', 'nts.ts', 'ssh.ts' ],
+    withForms:    [ 'account.ts', 'certificates.ts', 'dns.ts', 'fileServers.ts', 'nts.ts', 'ssh.ts', 'sshPeers.ts' ],
 
-    dialogForms:  [ 'pins-form', 'query-form', 'server-form', 'ssh-form', 'usages-form' ],
+    dialogForms:  [ 'file-server-form', 'peer-form', 'pins-form', 'query-form', 'server-form', 'ssh-form', 'usages-form' ],
 
     notDrafts:    { 'login.ts': 'signing in is the way in, and nothing typed there is the node\'s to lose' }
 

@@ -1174,6 +1174,80 @@ export interface NTSHostKeyJudgement {
     why:       string;
 }
 
+/**
+ * An SSH peer as "ssh.peers" of the configuration file has it: a host the
+ * node keeps one SSH connection to, which everything that goes there over SSH
+ * and says "connection": "shared" is a channel of. Held to a host key, a CA or
+ * the SSHFP records of its name - a peer nobody could believe is never stored.
+ */
+export interface SSHPeerEntry extends SSHFPSettings {
+    /** Its name: letters, digits, ".", "_" and "-". */
+    id:            string;
+    /** Its host name or address. */
+    address:       string;
+    /** Its SSH port; left out, 22. */
+    port?:         number;
+    /** The login the node signs in under; left out, the node's own. */
+    user?:         string;
+    hostKeyPins?:  string[];
+    hostCAs?:      string[];
+    /** What a host key that is none of them comes to; left out, "refuse". */
+    onMismatch?:   'refuse' | 'record' | 'accept';
+}
+
+/** What an SSH peer may be used for as a file server: "fileTransfers" of its entry. */
+export interface SSHFileTransfers {
+    directions:      ('upload' | 'download')[];
+    /** The logins a request may name; left out, the peer's own. */
+    users?:          string[];
+    uploadPaths?:    string[];
+    downloadPaths?:  string[];
+    /** "shared": a transfer under the peer's login is a channel of the node's connection to it. Left out, "dedicated". */
+    connection?:     'dedicated' | 'shared';
+}
+
+/**
+ * The key a node signs in with under one login at a file server: made by the
+ * node, used once somebody confirmed that the server holds it - "None" before
+ * it is made, "Rotating" while a next key waits to be confirmed in turn.
+ */
+export interface FileTransferLogin {
+    login:            string;
+    /** As a line of authorized_keys; null before it is made. */
+    publicKey:        string | null;
+    fingerprint:      string | null;
+    state:            'None' | 'Unconfirmed' | 'Confirmed' | 'Rotating';
+    nextPublicKey:    string | null;
+    nextFingerprint:  string | null;
+}
+
+/** An SSH peer as its pages show it. */
+export interface SSHPeer extends SSHPeerEntry {
+    port:              number;
+    /** Whether the node keeps a connection to it - not where its host is a peer already as something else. */
+    inUse:             boolean;
+    /** Whether that connection lasts now. */
+    connected:         boolean;
+    /** What the host key it showed last came to; null before it showed one. */
+    hostKeyJudgement:  NTSHostKeyJudgement | null;
+    fileTransfers?:    SSHFileTransfers;
+    /** Where it is a file server: why it is none a node may hold, or its logins. */
+    fileServer?:       { problem: string | null; logins: FileTransferLogin[] };
+}
+
+/** The SSH peers, and the key the node signs in with at them. */
+export interface SSHPeers {
+    peers:            SSHPeer[];
+    /** The key this node signs in with at its peers, as a line of authorized_keys; null where there is no peer yet. */
+    clientPublicKey:  string | null;
+    /** The login it signs in under where a peer names none, and what "{id}" in a path stands for. */
+    defaultUser:      string;
+    maxPeers:         number;
+    file:             string;
+    /** What else there is to say of a change. */
+    notice?:          string;
+}
+
 /** How one synchronisation of the group went. */
 export interface NTSSyncResult {
     ok:           boolean;
@@ -2079,6 +2153,24 @@ export function nodeAPI<T extends NodeTypes = NodeTypes>() {
              * A port that is taken is a 409, and the server goes on where it was.
              */
             save:  (update: SSHUpdate)   => request<SSHConfiguration>('PUT', '/configuration/ssh', update)
+        },
+
+        /**
+         * The SSH peers, one at a time by name: what a page sends of one is
+         * all of it but what it may be used for as a file server, and the host
+         * keys it adopted from SSHFP records unless they are to be forgotten.
+         * Every answer is the peers as they now stand.
+         */
+        sshPeers: {
+            get:            ()                                         => request<SSHPeers>('GET',  '/configuration/sshPeers'),
+            save:           (peer: SSHPeerEntry, isNew: boolean)       => request<SSHPeers>('POST', '/configuration/sshPeers', isNew ? { ...peer, new: true } : peer),
+            remove:         (id: string)                               => request<SSHPeers>('POST', '/configuration/sshPeers/remove', { id }),
+            /** What it may be used for as a file server, or null: none. */
+            fileTransfers:  (id: string, fileTransfers: SSHFileTransfers | null) =>
+                                request<SSHPeers>('POST', '/configuration/sshPeers/fileTransfers', { id, fileTransfers }),
+            /** The key for a login at a file server: made, confirmed as entered there - the key or its next one, as shown -, or rotated. */
+            fileTransferKey: (id: string, login: string, action: 'make' | 'confirm' | 'rotate', publicKey?: string) =>
+                                request<SSHPeers>('POST', '/configuration/sshPeers/fileTransferKeys', { id, login, action, publicKey })
         },
 
         dns: {

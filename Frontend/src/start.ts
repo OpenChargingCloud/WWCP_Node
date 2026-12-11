@@ -6,6 +6,8 @@ import { logs, type LogStore } from './logs/store';
 import { accountPage } from './pages/account';
 import { certificatesPage, identitiesPage, serverIdentitiesPage, type CertificatesOptions } from './pages/certificates';
 import { sshPage } from './pages/ssh';
+import { sshPeersPage } from './pages/sshPeers';
+import { fileServersPage } from './pages/fileServers';
 import { dnsPage } from './pages/dns';
 import { loginPage, type SignInWords } from './pages/login';
 import { logsPage, type LogsWords } from './pages/logs';
@@ -56,6 +58,8 @@ export const nodeMenu: {
     identities:          MenuEntry;
     serverIdentities:    MenuEntry;
     ssh:                 MenuEntry;
+    sshPeers:            MenuEntry;
+    fileServers:         MenuEntry;
     logs:                MenuEntry;
 } = {
 
@@ -112,6 +116,23 @@ export const nodeMenu: {
         path:        '/configuration/ssh',
         label:       'SSH server',
         icon:        'fa-terminal',
+        permission:  [ 'ssh:read' ]
+    },
+
+    // The hosts it keeps one SSH connection to, for everything that goes
+    // there over SSH - and those of them it sends files to and fetches them
+    // from over sftp://. In the "ssh" section of the file, as the server is.
+    sshPeers: {
+        path:        '/configuration/ssh-peers',
+        label:       'SSH peers',
+        icon:        'fa-server',
+        permission:  [ 'ssh:read' ]
+    },
+
+    fileServers: {
+        path:        '/configuration/file-servers',
+        label:       'File servers',
+        icon:        'fa-folder-tree',
         permission:  [ 'ssh:read' ]
     },
 
@@ -220,6 +241,8 @@ export function routesOf(Frontend: NodeFrontend): Route[] {
         // Its address for the few hours it was called "Server certificates".
         { path: '/configuration/server-certificates',  page: movedTo('/configuration/server-identities', 'Server identities'), guard: auth.requireSignIn },
         { path: '/configuration/ssh',                  page: sshPage,                                        guard: auth.requireSignIn },
+        { path: '/configuration/ssh-peers',            page: sshPeersPage,                                   guard: auth.requireSignIn },
+        { path: '/configuration/file-servers',         page: fileServersPage,                                guard: auth.requireSignIn },
         { path: '/account',                            page: accountPage,                                    guard: auth.requireSignIn },
         { path: '/logs',               page: logsPage(Frontend.logs),    guard: toReadTheLog       },
         { path: '/login',              page: loginPage(Frontend.signIn)                            }

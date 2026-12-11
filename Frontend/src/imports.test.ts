@@ -65,7 +65,8 @@ describe('a shared file', () => {
         // The reading below has to find what is there, or every file passes.
         assert.deepEqual(importsOf(join(src, 'start.ts')).sort(), [
             './api/client', './auth', './basePath', './html', './logs/store', './pages/account', './pages/certificates', './pages/dns',
-            './pages/login', './pages/logs', './pages/notFound', './pages/nts', './pages/ssh', './router', './shell', './view'
+            './pages/fileServers', './pages/login', './pages/logs', './pages/notFound', './pages/nts', './pages/ssh', './pages/sshPeers',
+            './router', './shell', './view'
         ]);
 
     });
