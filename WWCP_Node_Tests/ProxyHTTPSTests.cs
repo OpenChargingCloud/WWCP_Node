@@ -447,6 +447,53 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region TheJSONAPICarriesHSTSPerRequestBehindATrustedProxy()
+
+        /// <summary>
+        /// Behind a trusted proxy, the JSON API and pipeline refusals follow
+        /// ReachedOverHTTPS per request just like the web interface: HSTS when
+        /// the proxy reports HTTPS, none when it reports plain HTTP, and none
+        /// when an untrusted peer claims HTTPS (POI3-ISSUES.md S13).
+        /// </summary>
+        [Test]
+        public async Task TheJSONAPICarriesHSTSPerRequestBehindATrustedProxy()
+        {
+
+            var trusted = await Started("""{ "trustedProxies": [ "127.0.0.1" ] }""");
+
+            using var meHTTPS        = await Send(trusted, HttpMethod.Get,  "api/v1/auth/me",       [ ("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "https") ]);
+            using var meHTTP         = await Send(trusted, HttpMethod.Get,  "api/v1/auth/me",       [ ("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "http") ]);
+            using var missingHTTPS   = await Send(trusted, HttpMethod.Get,  "api/v1/no-such-route", [ ("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "https") ]);
+            using var missingHTTP    = await Send(trusted, HttpMethod.Get,  "api/v1/no-such-route", [ ("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "http") ]);
+            using var logoutHTTPS    = await Send(trusted, HttpMethod.Post, "api/v1/auth/logout",   [ ("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "https") ], new StringContent(""));
+            using var logoutHTTP     = await Send(trusted, HttpMethod.Post, "api/v1/auth/logout",   [ ("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "http") ],  new StringContent(""));
+            using var crossSiteHTTPS = await Send(trusted, HttpMethod.Post, "ext/login",            [ ("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "https"), ("Sec-Fetch-Site", "cross-site") ]);
+
+            var untrusted = await Started("""{ "trustedProxies": [ "10.0.0.0/8" ] }""");
+
+            using var meUntrusted    = await Send(untrusted, HttpMethod.Get, "api/v1/auth/me",      [ ("X-Forwarded-For", "192.0.2.7"), ("X-Forwarded-Proto", "https") ]);
+
+            static String? HSTSOf(HttpResponseMessage Response)
+                => Response.Headers.TryGetValues("Strict-Transport-Security", out var values)
+                       ? values.Single()
+                       : null;
+
+            Assert.Multiple(() => {
+                Assert.That(HSTSOf(meHTTPS),                                            Is.EqualTo("max-age=31536000"));
+                Assert.That(meHTTP.        Headers.Contains("Strict-Transport-Security"), Is.False);
+                Assert.That(HSTSOf(missingHTTPS),                                       Is.EqualTo("max-age=31536000"));
+                Assert.That(missingHTTP.   Headers.Contains("Strict-Transport-Security"), Is.False);
+                Assert.That(HSTSOf(logoutHTTPS),                                        Is.EqualTo("max-age=31536000"));
+                Assert.That(logoutHTTP.    Headers.Contains("Strict-Transport-Security"), Is.False);
+                Assert.That(crossSiteHTTPS.StatusCode,                                  Is.EqualTo(HttpStatusCode.Forbidden));
+                Assert.That(HSTSOf(crossSiteHTTPS),                                     Is.EqualTo("max-age=31536000"));
+                Assert.That(meUntrusted.   Headers.Contains("Strict-Transport-Security"), Is.False);
+            });
+
+        }
+
+        #endregion
+
     }
 
 }

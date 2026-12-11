@@ -393,7 +393,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                        }
 
                    }.Set("X-Accel-Buffering", "no").
-                     WithCommonSecurityHeaders().
+                     WithCommonSecurityHeaders(Node.CommonSecurityHeaders).
                      AsImmutable;
 
         }

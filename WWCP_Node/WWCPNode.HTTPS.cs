@@ -19,6 +19,7 @@
 
 using System.Collections.Concurrent;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using System.Security.Authentication;
 
 using Newtonsoft.Json.Linq;
@@ -79,6 +80,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         private readonly ClientBehindProxies?  clientBehindProxies;
 
+        /// <summary>
+        /// Nodes registered on each HTTP server, so static response helpers
+        /// (such as <see cref="NodeHTTPAPI.JSONResponse"/>) can apply the
+        /// node's HSTS policy without breaking derived static helpers.
+        /// </summary>
+        private static readonly ConditionalWeakTable<AHTTPServer, List<WWCPNode>>  nodesByHTTPServer = new ();
+
         #endregion
 
         #region Properties
@@ -116,11 +124,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public IPPort?                RedirectPort             { get; }
 
         /// <summary>
-        /// The Strict-Transport-Security the pages of the web interface are
-        /// sent with where they reached a browser over HTTPS - "max-age=..." -
-        /// or null where none is sent.
+        /// The Strict-Transport-Security the web interface and the JSON API
+        /// are sent with where they reached a browser over HTTPS -
+        /// "max-age=..." - or null where none is sent.
         /// </summary>
         public String?                StrictTransportSecurity  { get; }
+
+        /// <summary>
+        /// The security headers sent on every non-document response of this
+        /// node (the JSON API, its event streams, sign-out and pipeline
+        /// refusals): no MIME sniffing, and HSTS wherever the browser's leg
+        /// was HTTPS.
+        /// </summary>
+        public SecurityHeaderOptions  CommonSecurityHeaders    { get; }
 
         /// <summary>
         /// Whether the web interface listens beyond the loopback: on every
@@ -254,6 +270,93 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+
+        #region (private) RegisterCommonSecurityHeaders() / UnregisterCommonSecurityHeaders() / (internal static) CommonSecurityHeadersFor(Request)
+
+        /// <summary>
+        /// Remember this node on its HTTP server so static response helpers of
+        /// <see cref="NodeHTTPAPI"/> can read its <see cref="CommonSecurityHeaders"/>.
+        /// </summary>
+        private void RegisterCommonSecurityHeaders()
+        {
+
+            var registered = nodesByHTTPServer.GetOrCreateValue(this.HTTPServer);
+
+            lock (registered)
+                if (!registered.Contains(this))
+                    registered.Add(this);
+
+        }
+
+        /// <summary>
+        /// Forget this node on its HTTP server once it is disposed.
+        /// </summary>
+        private void UnregisterCommonSecurityHeaders()
+        {
+
+            if (!nodesByHTTPServer.TryGetValue(this.HTTPServer, out var registered))
+                return;
+
+            lock (registered)
+                registered.Remove(this);
+
+        }
+
+        /// <summary>
+        /// The common security headers (including HSTS, where active) for the
+        /// node serving the given request, or null where the request did not
+        /// arrive through a registered node.
+        /// </summary>
+        /// <param name="Request">An HTTP request.</param>
+        internal static SecurityHeaderOptions? CommonSecurityHeadersFor(HTTPRequest Request)
+        {
+
+            if (Request.HTTPServer is not AHTTPServer server ||
+                !nodesByHTTPServer.TryGetValue(server, out var registered))
+            {
+                return null;
+            }
+
+            lock (registered)
+            {
+
+                if (registered.Count == 0)
+                    return null;
+
+                if (registered.Count == 1)
+                    return registered[0].CommonSecurityHeaders;
+
+                WWCPNode?  best        = null;
+                var        bestLength  = -1;
+
+                foreach (var node in registered)
+                {
+
+                    foreach (var prefix in new[] { node.HTTPRootPath, node.BasePath })
+                    {
+
+                        if (!CrossSitePipeline.IsBelow(prefix, Request.Path))
+                            continue;
+
+                        var length = prefix.ToString().TrimEnd('/').Length;
+
+                        if (length > bestLength)
+                        {
+                            bestLength  = length;
+                            best        = node;
+                        }
+
+                    }
+
+                }
+
+                return (best ?? registered[0]).CommonSecurityHeaders;
+
+            }
+
+        }
+
+        #endregion
 
         #region (private) WebSettingsOf(Program, File)
 

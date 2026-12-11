@@ -18,8 +18,10 @@
 #region Usings
 
 using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 using Newtonsoft.Json.Linq;
 
@@ -593,6 +595,88 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region TheJSONAPICarriesHSTSOverHTTPS_AndNoneWhenDisabled()
+
+        /// <summary>
+        /// Every answer of the JSON API - authenticated JSON, 401, 404, 204
+        /// sign-out, the SSE event stream, and a cross-site pipeline refusal -
+        /// carries the node's HSTS policy over HTTPS, and none when "hsts" is
+        /// false (POI3-ISSUES.md S13).
+        /// </summary>
+        [Test]
+        public async Task TheJSONAPICarriesHSTSOverHTTPS_AndNoneWhenDisabled()
+        {
+
+            using var certificate = SelfSigned("node json api with hsts");
+
+            var node = await Started(_ => """{ "tls": { "certificate": "store" }, "hsts": { "maxAge": 600, "includeSubDomains": true } }""",
+                                     made => made.Certificates.Import(certificate.Export(X509ContentType.Pkcs12), CertificateKind.TLSServerIdentity, null, "web", out _, out _));
+
+            using var handler = new HttpClientHandler {
+                                    AllowAutoRedirect                          = false,
+                                    UseCookies                                 = false,
+                                    ServerCertificateCustomValidationCallback  = (message, served, chain, errors) => true
+                                };
+
+            using var client  = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(15) };
+
+            var basic         = new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes($"{WWCPNode.DefaultAdminUser}:{node.GeneratedPassword}")));
+
+            using var unauth  = await client.GetAsync($"https://127.0.0.1:{node.HTTPPort}/api/v1/auth/me");
+
+            using var statusRequest = new HttpRequestMessage(HttpMethod.Get, $"https://127.0.0.1:{node.HTTPPort}/api/v1/status");
+            statusRequest.Headers.Authorization = basic;
+            using var status  = await client.SendAsync(statusRequest);
+
+            using var missing = await client.GetAsync($"https://127.0.0.1:{node.HTTPPort}/api/v1/no-such-route");
+            using var logout  = await client.PostAsync($"https://127.0.0.1:{node.HTTPPort}/api/v1/auth/logout", new StringContent(""));
+
+            using var crossSiteRequest = new HttpRequestMessage(HttpMethod.Post, $"https://127.0.0.1:{node.HTTPPort}/ext/login");
+            crossSiteRequest.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "cross-site");
+            using var crossSite = await client.SendAsync(crossSiteRequest);
+
+            using var sseRequest = new HttpRequestMessage(HttpMethod.Get, $"https://127.0.0.1:{node.HTTPPort}/api/v1/events");
+            sseRequest.Headers.Authorization = basic;
+            sseRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+            using var sse     = await client.SendAsync(sseRequest, HttpCompletionOption.ResponseHeadersRead);
+
+            const String expected = "max-age=600; includeSubDomains";
+
+            static String? HSTSOf(HttpResponseMessage Response)
+                => Response.Headers.TryGetValues("Strict-Transport-Security", out var values)
+                       ? values.Single()
+                       : null;
+
+            Assert.Multiple(() => {
+                Assert.That(unauth.StatusCode,      Is.EqualTo(HttpStatusCode.Unauthorized));
+                Assert.That(HSTSOf(unauth),         Is.EqualTo(expected));
+                Assert.That(status.StatusCode,      Is.EqualTo(HttpStatusCode.OK));
+                Assert.That(HSTSOf(status),         Is.EqualTo(expected));
+                Assert.That(missing.StatusCode,     Is.EqualTo(HttpStatusCode.NotFound));
+                Assert.That(HSTSOf(missing),        Is.EqualTo(expected));
+                Assert.That(logout.StatusCode,      Is.EqualTo(HttpStatusCode.NoContent));
+                Assert.That(HSTSOf(logout),         Is.EqualTo(expected));
+                Assert.That(crossSite.StatusCode,   Is.EqualTo(HttpStatusCode.Forbidden));
+                Assert.That(HSTSOf(crossSite),      Is.EqualTo(expected));
+                Assert.That(sse.StatusCode,         Is.EqualTo(HttpStatusCode.OK));
+                Assert.That(HSTSOf(sse),            Is.EqualTo(expected));
+            });
+
+            var withoutHSTS = await Started(_ => """{ "tls": { "certificate": "store" }, "hsts": false }""",
+                                            made => made.Certificates.Import(certificate.Export(X509ContentType.Pkcs12), CertificateKind.TLSServerIdentity, null, "web", out _, out _));
+
+            using var noHstsPage = await client.GetAsync($"https://127.0.0.1:{withoutHSTS.HTTPPort}/");
+            using var noHstsAPI  = await client.GetAsync($"https://127.0.0.1:{withoutHSTS.HTTPPort}/api/v1/auth/me");
+
+            Assert.Multiple(() => {
+                Assert.That(noHstsPage.Headers.Contains("Strict-Transport-Security"), Is.False);
+                Assert.That(noHstsAPI. Headers.Contains("Strict-Transport-Security"), Is.False);
+            });
+
+        }
+
+        #endregion
+
         #region APlainNodeSendsNoHSTS()
 
         /// <summary>
@@ -607,10 +691,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             using var plain     = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
             using var response  = await plain.GetAsync($"http://127.0.0.1:{node.HTTPPort}/");
+            using var api       = await plain.GetAsync($"http://127.0.0.1:{node.HTTPPort}/api/v1/auth/me");
 
             Assert.Multiple(() => {
                 Assert.That(response.StatusCode,                                     Is.EqualTo(HttpStatusCode.OK));
                 Assert.That(response.Headers.Contains("Strict-Transport-Security"),  Is.False);
+                Assert.That(api.     Headers.Contains("Strict-Transport-Security"),  Is.False);
                 Assert.That(node.StrictTransportSecurity,                            Is.Null);
                 Assert.That(node.WebCertificate,                                     Is.Null);
             });

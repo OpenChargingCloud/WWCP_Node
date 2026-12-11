@@ -280,7 +280,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                            HTTPStatusCode  = HTTPStatusCode.NoContent,
                            CacheControl    = "no-store",
                            SetCookie       = ExpiredSessionCookie(Request)
-                       }.WithCommonSecurityHeaders().AsImmutable
+                       }.WithCommonSecurityHeaders(Node.CommonSecurityHeaders).AsImmutable
                    );
 
         }
@@ -466,7 +466,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                 builder.SetCookie = ExpiredSessionCookie(Request);
             }
 
-            Unauthorized = builder.WithCommonSecurityHeaders().AsImmutable;
+            Unauthorized = builder.WithCommonSecurityHeaders(Node.CommonSecurityHeaders).AsImmutable;
             return false;
 
         }
@@ -880,7 +880,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                    ContentType     = HTTPContentType.Application.JSON_UTF8,
                    Content         = Encoding.UTF8.GetBytes(JSON.ToString(Formatting.None)),
                    CacheControl    = "no-store"
-               }.WithCommonSecurityHeaders().AsImmutable;
+               }.WithCommonSecurityHeaders(WWCPNode.CommonSecurityHeadersFor(Request)).AsImmutable;
 
         #endregion
 

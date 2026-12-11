@@ -1162,6 +1162,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                 ? (this.WebSettings.HSTS ?? HSTSConfiguration.Default).HeaderValue
                                                 : null;
 
+            var customHSTS                = FrontendSecurityHeaders?.StrictTransportSecurity;
+
+            this.CommonSecurityHeaders    = customHSTS is { Length: > 0 }
+                                                ? new SecurityHeaderOptions {
+                                                      StrictTransportSecurity     = customHSTS,
+                                                      StrictTransportSecurityFor  = FrontendSecurityHeaders!.StrictTransportSecurityFor
+                                                  }
+                                                : this.StrictTransportSecurity is String hstsHeader
+                                                    ? new SecurityHeaderOptions {
+                                                          StrictTransportSecurity     = hstsHeader,
+                                                          StrictTransportSecurityFor  = ReachedOverHTTPS
+                                                      }
+                                                    : SecurityHeaderOptions.Default;
+
             this.ListensBeyondLoopback    = IsBeyondLoopback(this.HTTPServer.IPAddress);
             this.PlainHTTPWarning         = PlainHTTPWarningFor(this.HTTPServer.IPAddress, this.HTTPServer.TCPPort);
 
@@ -1192,6 +1206,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // one of these programs answers unless a caller puts it elsewhere.
             // The API itself is a node of a particular kind's to add there.
             this.HTTPRootPath  = HTTPRootPath ?? this.BasePath + DefaultAPIPath;
+
+            RegisterCommonSecurityHeaders();
 
             this.HTTPPort        = port;
 
@@ -1334,7 +1350,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 this.HTTPServer.AddPipeline(
                     new CrossSitePipeline(
                         this.ExtAPI.RootPath,
-                        ProxyHostOf
+                        ProxyHostOf,
+                        this.CommonSecurityHeaders
                     )
                 );
 
@@ -1345,7 +1362,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         request => this.Log.Warning(
                                        $"{request.HTTPMethod} {request.Path} was refused: the API key used is read-only.",
                                        "web", "auth"
-                                   )
+                                   ),
+                        this.CommonSecurityHeaders
                     )
                 );
 
@@ -1377,10 +1395,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         // Hermod's strict defaults unless the kind says what
                         // its pages need on top - a map's tiles, say. With HSTS
                         // on every page and file that reached a browser over
-                        // HTTPS, unless the kind says one of its own: the pages
-                        // are what a browser loads first, and what it learns
-                        // there holds for the JSON API and the sign-in as well,
-                        // which are reached from them.
+                        // HTTPS, unless the kind says one of its own; the JSON
+                        // API and pipeline refusals send the same policy via
+                        // CommonSecurityHeaders.
                         SecurityHeaders = this.StrictTransportSecurity is String hsts &&
                                           (FrontendSecurityHeaders ?? SecurityHeaderOptions.Default).StrictTransportSecurity is null
                                               ? (FrontendSecurityHeaders ?? SecurityHeaderOptions.Default) with {
@@ -1428,7 +1445,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                            HTTPStatusCode  = HTTPStatusCode.TemporaryRedirect,
                                            Location        = Location.From(HTTPPath.Parse($"{BasePathText}/{FaviconSVG}")),
                                            CacheControl    = "public, max-age=3600"
-                                       }.AsImmutable
+                                       }.WithCommonSecurityHeaders(this.CommonSecurityHeaders).AsImmutable
                                    ),
                         HTTPMethod.GET
                     );
@@ -3966,6 +3983,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </remarks>
         private async Task LetGoOfTheServers()
         {
+            UnregisterCommonSecurityHeaders();
+
             try
             {
                 if (RedirectServer is not null)

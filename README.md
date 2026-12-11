@@ -1375,15 +1375,14 @@ proxy says HTTPS for, sets one that is not, because a browser keeps no secure
 cookie over plain HTTP and nobody could stay signed in. Behind proxies it is
 decided per request - the cookie of a sign-in whose browser came over HTTPS is
 a secure one, and that of one over plain HTTP is not - which is what Hermod's
-`HTTPExtAPI.SecureCookiesFor` asks. HSTS is sent on the pages and the files of
-the web interface that reached a browser over HTTPS, and on no others: a year
-(`max-age=31536000`) unless `hsts` says otherwise - `maxAge` in seconds up to
-two years, `includeSubDomains` - or `"hsts": false`, which leaves it to the
-proxy. Behind nginx sending it does no harm where nginx sends one of its own:
-a browser takes the first. The pages are what a browser loads first, and what
-it learns there holds for the JSON API and the sign-in, which are reached from
-them; a kind of node whose `FrontendSecurityHeaders` say an HSTS of their own
-keeps that one.
+`HTTPExtAPI.SecureCookiesFor` asks. HSTS is sent on the web interface and the
+JSON API (including event streams and pipeline refusals) wherever a request
+reached a browser over HTTPS, and on no others: a year (`max-age=31536000`)
+unless `hsts` says otherwise - `maxAge` in seconds up to two years,
+`includeSubDomains` - or `"hsts": false`, which leaves it to the proxy. Behind
+nginx sending it does no harm where nginx sends one of its own: a browser takes
+the first. A kind of node whose `FrontendSecurityHeaders` say an HSTS of their
+own keeps that one across both the web interface and the JSON API.
 
 **How long a body may take.** `requestBodyTimeout` says, in seconds, how long
 the body of one request to the web interface and its JSON API may take to

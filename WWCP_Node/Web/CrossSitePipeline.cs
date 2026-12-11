@@ -45,8 +45,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
     /// </remarks>
     /// <param name="RootPath">The path of the HTTPExt API, "/ext".</param>
     /// <param name="HostAskedFor">What a trusted proxy in front of the node says the browser asked for, or null where none says it.</param>
+    /// <param name="SecurityHeaders">Common security headers (such as HSTS) to attach to refusals, or null for the defaults without HSTS.</param>
     public sealed class CrossSitePipeline(HTTPPath                     RootPath,
-                                          Func<HTTPRequest, String?>?  HostAskedFor = null) : AHTTPPipeline()
+                                          Func<HTTPRequest, String?>?  HostAskedFor     = null,
+                                          SecurityHeaderOptions?       SecurityHeaders  = null) : AHTTPPipeline()
     {
 
         #region Properties
@@ -84,7 +86,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                            Content         = new JObject(new JProperty("description", CrossSite.Refusal)).ToString(Formatting.None).ToUTF8Bytes(),
                            CacheControl    = "no-store",
                            Connection      = ConnectionType.KeepAlive
-                       }.WithCommonSecurityHeaders().AsImmutable
+                       }.WithCommonSecurityHeaders(SecurityHeaders).AsImmutable
                    ));
 
         }

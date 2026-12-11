@@ -45,9 +45,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
     /// <param name="RootPath">The path of the HTTPExt API, "/ext".</param>
     /// <param name="ExtAPI">The HTTPExt API whose API keys are judged.</param>
     /// <param name="OnRefused">Told of every request refused, e.g. to log it.</param>
-    public sealed class ReadOnlyAPIKeyPipeline(HTTPPath              RootPath,
-                                               HTTPExtAPI            ExtAPI,
-                                               Action<HTTPRequest>?  OnRefused   = null) : AHTTPPipeline()
+    /// <param name="SecurityHeaders">Common security headers (such as HSTS) to attach to refusals, or null for the defaults without HSTS.</param>
+    public sealed class ReadOnlyAPIKeyPipeline(HTTPPath                RootPath,
+                                               HTTPExtAPI              ExtAPI,
+                                               Action<HTTPRequest>?    OnRefused        = null,
+                                               SecurityHeaderOptions?  SecurityHeaders  = null) : AHTTPPipeline()
     {
 
         #region Data
@@ -115,7 +117,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                            Content         = new JObject(new JProperty("description", Refusal)).ToString(Formatting.None).ToUTF8Bytes(),
                            CacheControl    = "no-store",
                            Connection      = ConnectionType.KeepAlive
-                       }.WithCommonSecurityHeaders().AsImmutable
+                       }.WithCommonSecurityHeaders(SecurityHeaders).AsImmutable
                    ));
 
         }
