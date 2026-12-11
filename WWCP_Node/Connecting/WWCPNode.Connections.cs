@@ -1488,8 +1488,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!result.IsConnected)
             {
 
-                var final        = trust.Refused || IsFinal(result.Error);
+                var final        = trust.RefusalIsFinal || IsFinal(result.Error);
                 var keepsTrying  = !final && client is not null && node.ReconnectPolicy is not null;
+
+                // Its first attempt again by records not older than this one.
+                if (keepsTrying)
+                    _ = SSHFPBeforeConnecting(Connection, trust, CancellationToken.None);
 
                 if (final && client is not null)
                     await LetGo(client, "Not tried again.");
@@ -1612,13 +1616,21 @@ namespace cloud.charging.open.protocols.WWCP.Node
                          : "no host key is pinned, so the first one its server shows is learned, on probation until a signed pin set confirms it";
 
         /// <summary>
+        /// What a connection does that was refused by the SSHFP records it
+        /// follows - see <see cref="SshHostKeyTrust.WaitsForSSHFPRecords"/> -,
+        /// as part of a sentence.
+        /// </summary>
+        protected const String SSHFPLookedUpAgain = "as it follows its SSHFP records, they are looked up again before it is tried again, and a key they name then is adopted";
+
+        /// <summary>
         /// The sentence that says why an ssh:// connection did not get through.
         /// </summary>
         protected String WhyNotOverSSH(String Where, SshHostKeyTrust Trust, Exception? Error)
         {
 
             if (Trust.Refused)
-                return $"{Where} was not believed: {Trust.WhyRefused()}";
+                return $"{Where} was not believed: {Trust.WhyRefused()}" +
+                       (Trust.WaitsForSSHFPRecords ? $"; {SSHFPLookedUpAgain}" : "");
 
             var error = FinalOrNot(Error);
 
@@ -1723,6 +1735,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 ReportFinal(Connection, Trust, null);
 
+                // Records it follows may name the key later: it keeps trying,
+                // and looks them up again before every attempt.
+                if (Trust.WaitsForSSHFPRecords)
+                {
+                    Fail(Connection, ConnectionStatus.Trying,
+                         $"'{Connection.Description.FirstText()}' was not believed when it was tried again: {why}; " +
+                         $"{SSHFPLookedUpAgain}; it is tried again by itself, and said here when it gets through.");
+                    return;
+                }
+
                 Fail(Connection, ConnectionStatus.Refused,
                      $"'{Connection.Description.FirstText()}' was not believed when it was tried again: {why}; " +
                       "that answer is final, and it is not tried again.");
@@ -1747,7 +1769,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // the first connection, and to come back after a drop.
             Client.OnConnectFailed    += (timestamp, client, error, attempt, nextAttemptIn, cancellationToken) => {
 
-                if (IsLetGo(Client) || Trust.Refused)
+                if (IsLetGo(Client) || Trust.RefusalIsFinal)
                     return Task.CompletedTask;
 
                 if (IsFinal(error))
@@ -1842,8 +1864,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  Exception?       Error)
         {
 
+            // One that waits for SSHFP records once per run, not at every attempt.
             if (Trust.Refused)
-                SshSecurityEvent(Connection, "InvalidCsmsHostKey", $"Host key {Trust.Shown} of '{Connection.Id}' refused: {Trust.WhyRefused()}");
+            {
+                if (Trust.TellsRefusal())
+                    SshSecurityEvent(Connection, "InvalidCsmsHostKey", $"Host key {Trust.Shown} of '{Connection.Id}' refused: {Trust.WhyRefused()}");
+            }
 
             else if (FinalOrNot(Error) is SshStrictKexRequiredException)
                 SshSecurityEvent(Connection, "InvalidSSHAlgorithms", $"The server of '{Connection.Id}' does not signal strict KEX");

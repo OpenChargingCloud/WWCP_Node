@@ -495,7 +495,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 }
 
-                var final = trust.Refused || IsFinal(e);
+                var final = trust.RefusalIsFinal || IsFinal(e);
 
                 if (trust.Refused)
                     MeterHostKeyEvent(Connection, "InvalidCsmsHostKey", $"refused:{trust.Shown}",

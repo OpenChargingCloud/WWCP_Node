@@ -454,7 +454,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (sshClient is not null)
                     await DisposeQuietly(sshClient);
 
-                var final = trust.Refused || IsFinal(e);
+                var final = trust.RefusalIsFinal || IsFinal(e);
 
                 Fail(Connection,
                      final ? ConnectionStatus.Refused : ConnectionStatus.Trying,

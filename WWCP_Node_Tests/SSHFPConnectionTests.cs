@@ -114,6 +114,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private readonly List<DNSServer>  dns        = [];
         private readonly List<SshServer>  ssh        = [];
         private readonly List<WWCPNode>   nodes      = [];
+        private          InMemoryDNSZone? lastZone;
 
         #endregion
 
@@ -196,6 +197,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             await server.Start();
             dns.Add(server);
 
+            lastZone = zone;
+
             return new DNSServerConfig(IPv4Address.Localhost, server.ActiveTCPUnicastSocket!.Value.Port, DNSTransport.TCP);
 
         }
@@ -238,13 +241,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private static ConnectionEntry TheMeter(AReader            Reader,
                                                 String             Address,
                                                 SshFPSettings?     SshFP,
-                                                SshTrustSettings?  Trust  = null)
+                                                SshTrustSettings?  Trust        = null,
+                                                Boolean            AutoConnect  = false)
         {
 
             Assert.That(Reader.Connections.TryAddConnection(I18NString.Create("The meter"),
                                                             URL.Parse($"ssh://station@{Address}"),
                                                             nameof(ConnectionType.EnergyMeter),
-                                                            false,
+                                                            AutoConnect,
                                                             null,
                                                             null,
                                                             out var id,
@@ -523,6 +527,151 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(resolver.Verify(hostKey1.PublicKeyBlob),      Is.True,  "the records count at Resolver");
 
             });
+
+        }
+
+        #endregion
+
+        #region ARefusalByRecordsItFollows_IsNotFinal_AndToldOncePerRun()
+
+        /// <summary>
+        /// A key the SSHFP rules refuse is no final answer where the records are
+        /// followed - they may name it only later, as after a rotated key -,
+        /// and is told once per run of refusals of that key rather than at
+        /// every attempt; a key believed in between, or another one shown,
+        /// starts a new run. Kept records, and a password that would go to a
+        /// server only Any vouches for, refuse for good (Achim, 2026-12-11).
+        /// </summary>
+        [Test]
+        public void ARefusalByRecordsItFollows_IsNotFinal_AndToldOncePerRun()
+        {
+
+            SshHostKeyTrust Trust(SSHFPUpdates Updates, IReadOnlyList<String> Adopted, IReadOnlyList<String> Named, Boolean Password = false)
+
+                => new (Pins:               [],
+                        Learned:            null,
+                        TrustOnFirstUse:    SshTrustOnFirstUse.None,
+                        OnPinMismatch:      SshOnPinMismatch.Refuse,
+                        PasswordMayBeSent:  Password,
+                        Host:               Host,
+                        Port:               IPPort.Parse(22),
+                        SSHFP:              SSHFPLevel.Any,
+                        SSHFPUpdates:       Updates,
+                        AdoptedPins:        Adopted) {
+                       SSHFPAnswer = new SSHFPAnswer(Host, Named, SSHFPLevel.Any, "the name server 192.0.2.53:53 (UDP)", false, "named")
+                   };
+
+            var follow      = Trust(SSHFPUpdates.Follow,          [ print2 ], [ print2 ]);
+            var report      = Trust(SSHFPUpdates.FollowAndReport, [ print2 ], [ print2 ]);
+            var keep        = Trust(SSHFPUpdates.Keep,            [ print2 ], [ print2 ]);
+            var first       = Trust(SSHFPUpdates.Follow,          [],         [ print2 ]);
+            var firstKept   = Trust(SSHFPUpdates.Keep,            [],         [ print2 ]);
+            var password    = Trust(SSHFPUpdates.Follow,          [ print2 ], [ print1 ], Password: true);
+
+            Assert.Multiple(() => {
+
+                Assert.That(follow.Verify(hostKey1.PublicKeyBlob),  Is.False);
+                Assert.That(follow.Refused,                         Is.True);
+                Assert.That(follow.WaitsForSSHFPRecords,            Is.True);
+                Assert.That(follow.RefusalIsFinal,                  Is.False);
+                Assert.That(follow.TellsRefusal(),                  Is.True,  "the first refusal of a run is told");
+                Assert.That(follow.Verify(hostKey1.PublicKeyBlob),  Is.False);
+                Assert.That(follow.TellsRefusal(),                  Is.False, "the same key at the next attempt is not told again");
+                Assert.That(follow.Verify(hostKey2.PublicKeyBlob),  Is.True,  "the adopted key");
+                Assert.That(follow.WaitsForSSHFPRecords,            Is.False);
+                Assert.That(follow.TellsRefusal(),                  Is.False, "nothing refused");
+                Assert.That(follow.Verify(hostKey1.PublicKeyBlob),  Is.False);
+                Assert.That(follow.TellsRefusal(),                  Is.True,  "a key believed in between starts a new run");
+
+                Assert.That(report.Verify(hostKey1.PublicKeyBlob),  Is.False);
+                Assert.That(report.RefusalIsFinal,                  Is.False);
+
+                Assert.That(keep.Verify(hostKey1.PublicKeyBlob),    Is.False);
+                Assert.That(keep.WaitsForSSHFPRecords,              Is.False, "kept records refuse for good");
+                Assert.That(keep.RefusalIsFinal,                    Is.True);
+                Assert.That(keep.TellsRefusal(),                    Is.True);
+                Assert.That(keep.TellsRefusal(),                    Is.True,  "a final refusal is told whenever it is asked");
+
+                Assert.That(first.Verify(hostKey1.PublicKeyBlob),   Is.False, "records that name another key, nothing adopted yet");
+                Assert.That(first.RefusalIsFinal,                   Is.False);
+
+                Assert.That(firstKept.Verify(hostKey1.PublicKeyBlob), Is.False);
+                Assert.That(firstKept.RefusalIsFinal,               Is.True);
+
+                Assert.That(password.Verify(hostKey1.PublicKeyBlob), Is.False, "named, but only at Any, and a password may be sent");
+                Assert.That(password.RefusalIsFinal,                Is.True,  "no later record changes that");
+
+            });
+
+        }
+
+        #endregion
+
+        #region AKeyItsRecordsDoNotNameYet_IsTriedAgain_AndFollowedOnceTheyDo(Updates)
+
+        /// <summary>
+        /// A server that shows a new key before its records name it - a rotated
+        /// key whose records have not reached the name servers yet - is refused,
+        /// but not for good where the records are followed: the connection is
+        /// tried again, its records looked up again before every attempt, and
+        /// the key is followed once they name it; the refusal is told once.
+        /// Where they are kept, the refusal is final.
+        /// </summary>
+        [TestCase("follow")]
+        [TestCase("keep")]
+        public async Task AKeyItsRecordsDoNotNameYet_IsTriedAgain_AndFollowedOnceTheyDo(String Updates)
+        {
+
+            var reader      = Reader(await NameServer(hostKey2));
+            var zone        = lastZone!;
+            var port        = await Meter(reader, hostKey1);
+            var changes     = ChangesOf(reader);
+            var connection  = TheMeter(reader, $"{Host}:{port}", new SshFPSettings("any", Updates, true, [ print2 ]), AutoConnect: true);
+
+            await reader.Dial(connection);
+
+            var refused = reader.ConnectionStates.GetValueOrDefault(connection.Id);
+
+            Assert.Multiple(() => {
+                Assert.That(refused?.Status,  Is.EqualTo(Updates == "follow" ? ConnectionStatus.Trying : ConnectionStatus.Refused));
+                Assert.That(refused?.Said,    Updates == "follow"
+                                                  ? Does.Contain("looked up again before it is tried again")
+                                                  : Does.Contain("that answer is final"));
+                Assert.That(changes,          Is.Empty);
+            });
+
+            // The records of the new key reach the name server.
+            zone.Remove(DNSServiceName.Parse(Host + "."), DNSResourceRecordTypes.SSHFP);
+            zone.Add([ new SSHFP(DomainName.Parse(Host + "."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), SSHFP_Algorithm.Ed25519, SSHFP_FingerprintType.SHA256, SHA256.HashData(hostKey1.PublicKeyBlob)) ]);
+
+            if (Updates == "follow")
+            {
+
+                await Eventually(() => reader.Connections.CopyOf(connection.Id)!.SshFPHostKeyPins.SequenceEqual([ print1 ]), "Following the records once they name the key");
+
+                Assert.Multiple(() => {
+                    Assert.That(changes,                       Has.Count.EqualTo(1));
+                    Assert.That(changes[0].Judgement.Outcome,  Is.EqualTo(SSHFPOutcome.Followed));
+                    Assert.That(changes[0].TechInfo,           Is.EqualTo($"SSHFP any {print2} -> {print1}"));
+                    Assert.That(reader.Told.Count(told => told.Type == "InvalidCsmsHostKey"),
+                                Is.EqualTo(1), "the refusal is told once, not at every attempt");
+                });
+
+            }
+
+            else
+            {
+
+                // Longer than the meter's next attempt would be.
+                await Task.Delay(WWCPNode.MeterConnectAgainAfter + TimeSpan.FromSeconds(1));
+
+                Assert.Multiple(() => {
+                    Assert.That(reader.Connections.CopyOf(connection.Id)!.SshFPHostKeyPins, Is.EqualTo(new[] { print2 }));
+                    Assert.That(changes, Is.Empty, "a final refusal is not tried again");
+                    Assert.That(reader.ConnectionStates.GetValueOrDefault(connection.Id)?.Status, Is.EqualTo(ConnectionStatus.Refused));
+                });
+
+            }
 
         }
 

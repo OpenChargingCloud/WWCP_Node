@@ -156,6 +156,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         private          SSHFPJudgement?        sshfpLast;
         private          SSHFPJudgement?        sshfpToAdopt;
         private          String?                sshfpNoPassword;
+        private          String?                sshfpRefusalTold;
 
         #endregion
 
@@ -415,6 +416,48 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         }
 
         /// <summary>
+        /// Whether the host key shown last was turned away by the SSHFP rules
+        /// while the connection follows its records: no final answer, as the
+        /// records may name the key only later - a server whose key was
+        /// rotated before its new records reached the name servers. The
+        /// connection keeps trying, looks the records up again before every
+        /// attempt, and adopts the key once records that count name it (Achim,
+        /// 2026-12-11). With <see cref="SSHFPUpdates.Keep"/>, and where a
+        /// password could be sent to a server only an answer at Any vouches
+        /// for, the refusal stays final.
+        /// </summary>
+        public Boolean                WaitsForSSHFPRecords
+        {
+            get
+            {
+                lock (lockObject)
+                    return WaitsForSSHFPRecordsLocked;
+            }
+        }
+
+        private Boolean               WaitsForSSHFPRecordsLocked
+
+            => refused                                          &&
+               !IsHeld                                          &&
+               sshfpNoPassword is null                          &&
+               sshfpLast is { Outcome: SSHFPOutcome.Mismatch }  &&
+               SSHFPUpdates != SSHFPUpdates.Keep;
+
+        /// <summary>
+        /// Whether the host key shown last was turned away for good: trying
+        /// again would not change it - see <see cref="WaitsForSSHFPRecords"/>
+        /// for the one refusal that is not.
+        /// </summary>
+        public Boolean                RefusalIsFinal
+        {
+            get
+            {
+                lock (lockObject)
+                    return refused && !WaitsForSSHFPRecordsLocked;
+            }
+        }
+
+        /// <summary>
         /// Whether the host key shown last matched none of the pins, and was
         /// believed all the same, as the connection's OnPinMismatch said.
         /// </summary>
@@ -665,6 +708,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
                 refused = !believed;
 
+                // A server believed again ends the run of refusals that were
+                // told once: the next one is told again.
+                if (believed)
+                    sshfpRefusalTold = null;
+
             }
 
             if (certified)
@@ -711,6 +759,43 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 // say, and what they adopted stays as it is (Q4).
                 this.sshfpLast     = null;
                 this.sshfpToAdopt  = null;
+            }
+        }
+
+        #endregion
+
+        #region TellsRefusal()
+
+        /// <summary>
+        /// Whether the refusal of the host key shown last is to be told - in
+        /// the security log, and to the CSMS: every final one; of those that
+        /// wait for SSHFP records, the first of a run in which the server
+        /// shows that key, not every attempt of a connection that keeps
+        /// trying. A key believed in between, or another key shown, starts a
+        /// run of its own.
+        /// </summary>
+        public Boolean TellsRefusal()
+        {
+            lock (lockObject)
+            {
+
+                if (!refused)
+                    return false;
+
+                if (!WaitsForSSHFPRecordsLocked)
+                    return true;
+
+                var shown = lastShown is not null
+                                ? SshFingerprint.Sha256(KeyOf(lastShown))
+                                : "";
+
+                if (sshfpRefusalTold == shown)
+                    return false;
+
+                sshfpRefusalTold = shown;
+
+                return true;
+
             }
         }
 
