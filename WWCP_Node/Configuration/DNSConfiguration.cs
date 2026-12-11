@@ -74,6 +74,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="OCPPResolver">Whether this node answers the DNS queries of the nodes below it over their OCPP connection, and from which zone - see <see cref="DNSOCPPResolverConfiguration"/>.</param>
     /// <param name="ServeStale">How long an answer may still be used after its time to live has run out, while no name server answers - see <see cref="DNSClient.ServeStale"/>.</param>
     /// <param name="Push">Whether this node serves DNS Push Notifications to the logins it serves names to, and where it gets the changes from - see <see cref="DNSPushConfiguration"/>.</param>
+    /// <param name="PushAt">Whether this node subscribes at each of the servers, and at which port of DNS Push over TLS - see <see cref="DNSServerPush"/>; only where the list of servers says so.</param>
+    /// <param name="PushNames">The names this node subscribes to besides those it dials - see <see cref="DNSPushName"/>.</param>
+    /// <param name="PushMoveSpread">Within how long a node leaves a target whose records were removed (white paper "DNS Push for OCPP", section 7.2); not in effect before such moves are built.</param>
     public sealed record DNSConfiguration(Boolean?                        Enabled               = null,
                                           IReadOnlyList<DNSServerConfig>? Servers               = null,
                                           TimeSpan?                       QueryTimeout          = null,
@@ -91,7 +94,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                           IReadOnlyDictionary<DNSServerConfig, DNSOverOCPP>?  OCPP  = null,
                                           TimeSpan?                       ServeStale            = null,
                                           DNSOCPPResolverConfiguration?   OCPPResolver          = null,
-                                          DNSPushConfiguration?           Push                  = null)
+                                          DNSPushConfiguration?           Push                  = null,
+                                          IReadOnlyDictionary<DNSServerConfig, DNSServerPush>?  PushAt  = null,
+                                          IReadOnlyList<DNSPushName>?     PushNames             = null,
+                                          TimeSpan?                       PushMoveSpread        = null)
     {
 
         #region Data
@@ -225,6 +231,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             Dictionary<DNSServerConfig, ServerPins>?          pins     = null;
             Dictionary<DNSServerConfig, NTSServerSSH>?        overSSH  = null;
             Dictionary<DNSServerConfig, DNSOverOCPP>?         overOCPP = null;
+            Dictionary<DNSServerConfig, DNSServerPush>?       pushAt   = null;
             List<String?>?                                     ids      = null;
 
             if (JSON["servers"] is JToken serversToken && serversToken.Type != JTokenType.Null)
@@ -247,6 +254,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 pins       = [];
                 overSSH    = [];
                 overOCPP   = [];
+                pushAt     = [];
                 ids        = [];
 
                 for (var index = 0; index < serverArray.Count; index++)
@@ -258,8 +266,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                         return false;
                     }
 
+                    // Whether this node subscribes there (white paper "DNS Push for OCPP", section 7.1).
+                    DNSServerPush? serverPush = null;
+
+                    if (serverArray[index] is JObject entry &&
+                        !DNSServerPush.TryParse(entry, $"dns.servers[{index}]", server, out serverPush, out Error))
+                    {
+                        return false;
+                    }
+
                     parsed.Add(server);
                     ids.   Add(id);
+
+                    if (serverPush is not null)
+                        pushAt[server] = serverPush;
 
                     if (held is not null)
                         pins[server] = held;
@@ -287,7 +307,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 !ConfigurationReader.TryReadByte   (JSON, "maxCNAMEFollows",      "dns", out var maxCNAMEFollows,  out Error) ||
                 !ConfigurationReader.TryReadByte   (JSON, "maxRetries",           "dns", out var maxRetries,       out Error) ||
                 !ConfigurationReader.TryReadSeconds(JSON, "queryTimeoutSeconds",  "dns", 0.1, MaxQueryTimeoutSeconds, out var queryTimeout, out Error) ||
-                !ConfigurationReader.TryReadUInt32 (JSON, "serveStaleSeconds",    "dns", 0,   MaxServeStaleSeconds,   out var serveStale,   out Error))
+                !ConfigurationReader.TryReadUInt32 (JSON, "serveStaleSeconds",    "dns", 0,   MaxServeStaleSeconds,   out var serveStale,   out Error) ||
+                !ConfigurationReader.TryReadUInt32 (JSON, DNSPushName.MoveSpreadKey, "dns", 0, DNSPushName.MaxMoveSpreadSeconds, out var pushMoveSpread, out Error) ||
+                !DNSPushName.TryParseNames         (JSON, "dns",                         out var pushNames,      out Error))
             {
                 return false;
             }
@@ -334,7 +356,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                 overOCPP,
                                 serveStale.HasValue ? TimeSpan.FromSeconds(serveStale.Value) : null,
                                 ocppResolver,
-                                push
+                                push,
+                                pushAt,
+                                pushNames,
+                                pushMoveSpread.HasValue ? TimeSpan.FromSeconds(pushMoveSpread.Value) : null
                             ) {
                                 // Named, and null: "leave it to the server".
                                 // See RemovesRecursionDesired.
@@ -840,9 +865,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                          NTSServerSSH?    SSH,
                                          DNSOverOCPP?     OCPP,
                                          String?          Id   = null)
+
+            => ServerJSON(Server, Pins, SSH, OCPP, null, Id);
+
+        /// <summary>
+        /// One name server as the file keeps it, with what it is held to, how it is
+        /// asked over SSH or over an OCPP connection where it is, whether this node
+        /// subscribes there, and its id, where it has one.
+        /// </summary>
+        public static JObject ServerJSON(DNSServerConfig  Server,
+                                         ServerPins?      Pins,
+                                         NTSServerSSH?    SSH,
+                                         DNSOverOCPP?     OCPP,
+                                         DNSServerPush?   Push,
+                                         String?          Id   = null)
         {
 
             var json = ServerJSON(Server);
+
+            Push?.WriteInto(json);
 
             if (OCPP is not null)
                 json[DNSOverOCPP.Key] = OCPP.ToJSON();
@@ -881,7 +922,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             var json = new JObject();
 
             if (Enabled.            HasValue)  json.Add("enabled",              Enabled.            Value);
-            if (Servers is not null)           json.Add("servers",              new JArray(Servers.Select((server, index) => ServerJSON(server, Pins?.GetValueOrDefault(server), SSH?.GetValueOrDefault(server), OCPP?.GetValueOrDefault(server), ServerIds?.ElementAtOrDefault(index)))));
+            if (Servers is not null)           json.Add("servers",              new JArray(Servers.Select((server, index) => ServerJSON(server, Pins?.GetValueOrDefault(server), SSH?.GetValueOrDefault(server), OCPP?.GetValueOrDefault(server), PushAt?.GetValueOrDefault(server), ServerIds?.ElementAtOrDefault(index)))));
             if (QueryTimeout.       HasValue)  json.Add("queryTimeoutSeconds",  QueryTimeout.       Value.TotalSeconds);
             if (RecursionDesired.   HasValue)  json.Add("recursionDesired",     RecursionDesired.   Value);
             if (UseCache.           HasValue)  json.Add("useCache",             UseCache.           Value);
@@ -894,6 +935,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (Multicast is not null)         json.Add(MulticastDNSConfiguration.Key, Multicast.ToJSON());
             if (OCPPResolver is not null)      json.Add(DNSOCPPResolverConfiguration.Key, OCPPResolver.ToJSON());
             if (Push is not null)              json.Add(DNSPushConfiguration.Key, Push.ToJSON());
+            if (PushNames is not null)         json.Add(DNSPushName.NamesKey,      new JArray(PushNames.Select(name => name.ToString())));
+            if (PushMoveSpread.     HasValue)  json.Add(DNSPushName.MoveSpreadKey, (UInt32) PushMoveSpread.Value.TotalSeconds);
 
             return json;
 

@@ -184,10 +184,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (Wanted && loginNameServer is null)
             {
 
-                // DNS Push in the same channel, where "dns.push" says so.
+                // DNS Push in the same channel, where "dns.push" says so - the
+                // push proxy taking over the DNS client's watcher from the
+                // node's own subscriptions, which go on through the proxy.
                 var server = new HermodDNSServer(
                                  new ForwardingDNSRequestHandler(() => DNSClient),
-                                 NameServerOptionsForSSHLogins()
+                                 await WithoutOwnSubscriptionWatcherAsync(NameServerOptionsForSSHLogins)
                              );
 
                 TellOfDNSPush(server);
@@ -413,6 +415,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             try
             {
+
+                // The node's own subscriptions first: they are not made anew without
+                // the proxy, as the node stops.
+                await StopDNSSubscriptionsAsync();
 
                 if (loginNameServer is not null)
                     await StopServingNamesToSSHLogins();

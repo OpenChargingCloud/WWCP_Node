@@ -204,13 +204,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (push.UpstreamInEffect != DNSPushUpstream.None)
             {
 
+                // At the name servers whose entry says "push": true, or says
+                // nothing - "push": false keeps the proxy away from one as well.
                 var watcher = new DNSPushWatcher(dnsClient) {
                                   SubscribeAtNameServers  = push.UpstreamInEffect == DNSPushUpstream.Subscribe,
                                   Services                = push.UpstreamInEffect == DNSPushUpstream.Subscribe
                                                                 ? push.DiscoverInEffect
                                                                 : [],
-                                  SSHOptionsAsync         = PushServerSSHOptionsAsync
+                                  SSHOptionsAsync         = PushServerSSHOptionsAsync,
+                                  SubscribeAt             = ProxySubscribesAt,
+                                  PushPortOf              = PushPortOf
                               };
+
+                TellOfSubscriptions(watcher);
 
                 var proxy   = new DNSPushProxy(watcher);
 
@@ -303,6 +309,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (watcher is not null)
                 await watcher.DisposeAsync().ConfigureAwait(false);
+
+            // The node's own names on a watcher of its own again - unless it stops.
+            if (proxy is not null)
+                _ = ReconcileDNSSubscriptionsAsync();
 
         }
 

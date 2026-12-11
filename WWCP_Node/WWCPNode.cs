@@ -572,6 +572,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
             => DNSConfiguration.IdsOf(configuredDNSServers.Select((_, index) => dnsServerIdsGiven.ElementAtOrDefault(index)));
 
         /// <summary>
+        /// Every name server this node would ask, in the order of its list - switched
+        /// off, or asking only encrypted ones, as well.
+        /// </summary>
+        public IReadOnlyList<DNSServerConfig>  DNSServers
+            => configuredDNSServers;
+
+        /// <summary>
         /// Whether this node asks the servers of the legal group at all.
         /// </summary>
         public Boolean                NTSEnabled                   => LegalTime.Enabled;
@@ -1803,7 +1810,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                            var pins  = PinsOf(server);
                            var ssh   = NameServerSSHOf(server);
                            var ocpp  = NameServerOCPPOf(server);
-                           var json  = DNSConfiguration.ServerJSON(server, pins, ssh, ocpp, DNSServerIds.ElementAtOrDefault(index));
+                           var json  = DNSConfiguration.ServerJSON(server, pins, ssh, ocpp, DNSPushOf(server), DNSServerIds.ElementAtOrDefault(index));
+
+                           // DNS Push for the names this node dials: what its last
+                           // attempt came to, and how many subscriptions it holds
+                           // there (DNSServerController.PushStatus and
+                           // PushSubscriptions).
+                           json.Add("pushStatus",         DNSPushStatusOf(server).ToString());
+                           json.Add("pushSubscriptions",  DNSPushSubscriptionsAt(server));
 
                            // Over a connection of this node, what its last
                            // request came to - its OCPPStatus - and the
@@ -1867,7 +1881,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
                        new JProperty("maxCNAMEFollows",      dnsClient.MaxCNAMEFollows),
                        new JProperty("maxRetries",           dnsClient.MaxRetries),
                        new JProperty("encryptedOnly",        DNSEncryptedOnly),
-                       new JProperty("serveStaleSeconds",    (UInt32) dnsClient.ServeStale.TotalSeconds)
+                       new JProperty("serveStaleSeconds",    (UInt32) dnsClient.ServeStale.TotalSeconds),
+
+                       // DNS Push for the names this node dials: those subscribed to
+                       // besides, and within how long a target whose records were
+                       // removed is left (white paper "DNS Push for OCPP", section 7.2).
+                       new JProperty(DNSPushName.NamesKey,       new JArray(dnsPushNames.Select(name => name.ToString()))),
+                       new JProperty(DNSPushName.MoveSpreadKey,  (UInt32) DNSPushMoveSpread.TotalSeconds)
                    )),
 
                    // Names under ".local", asked for by Multicast DNS.
@@ -1879,6 +1899,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                    // Whether the logins it serves names to over SSH may subscribe to them.
                    new JProperty("push",              dnsPush.ToJSON()),
+
+                   // The names this node holds subscriptions for now (DNS Push), its
+                   // own and "pushNames" of "settings" together.
+                   new JProperty("pushSubscribed",    new JArray(DNSSubscribedNames.Select(name => name.ToString()))),
 
                    // What was decided when the client was made and is not on
                    // offer here; shown so that the page does not read as if
@@ -2012,6 +2036,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // not take them away.
                 if (sent.Servers is not null && sent.SSH is not null && json["servers"] is JArray sentServers)
                     sent = sent with { SSH = KeepingAdoptedPins(dnsSSH, sent.Servers, sent.SSH, sentServers) };
+
+                // And one sent without "push" and "pushPort" keeps whether this node
+                // subscribes there.
+                if (sent.Servers is not null && json["servers"] is JArray sentEntries)
+                    sent = sent with { PushAt = KeepingDNSPush(sent.Servers, sent.PushAt, sentEntries) };
 
                 // What the page showed each server held to, where it says - see
                 // ServerPins.TryAfterAPageSaved.
@@ -2390,6 +2419,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // DNS Push for the logins it serves names to over SSH.
             changed.AddRange(ApplyDNSPush(Configuration.Push));
+
+            // And for the names this node dials itself.
+            changed.AddRange(ApplyDNSSubscriptions(Configuration));
 
             if (changed.Count > 0)
                 Log.Notice($"DNS configuration changed: {String.Join(", ", changed)}{ChangeOrigin.By(Origin)}.", "dns", "config");
@@ -3419,6 +3451,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 StartCheckingTheClock(Group);
             }
 
+            // Its key exchange servers are names this node dials (DNS Push).
+            _ = ReconcileDNSSubscriptionsAsync();
+
             return changed;
 
         }
@@ -3885,6 +3920,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     // waiting for to learn a server's pin.
                     foreach (var group in ntsGroups.Append(LegalTime).Distinct())
                         await group.DisposeAsync();
+
+                    // Its own subscriptions, before the client they are made on.
+                    await StopDNSSubscriptionsAsync();
 
                     // After the servers and the groups, which resolve names
                     // with it - and only where this node made it.
