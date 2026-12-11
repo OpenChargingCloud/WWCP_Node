@@ -27,6 +27,7 @@ using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
 
+using cloud.charging.open.protocols.WWCP.SSH;
 using cloud.charging.open.protocols.WWCP.WebSockets;
 using cloud.charging.open.protocols.WWCP.NetworkingNode;
 using cloud.charging.open.protocols.WWCP.Node.Connections;
@@ -296,14 +297,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             var connection = Live.Connection;
 
-            // A WebSocket that this node dialled by itself, to a name: SSH comes later.
-            if (connection.Inbound || connection.IsSSH || connection.Use != ConnectionUse.OCPP || HostOf(connection) is not String host)
+            // A connection that this node dialled by itself, to a name: over a WebSocket,
+            // or over SSH, where the whole SSH connection moves (section 3.7).
+            if (connection.Inbound || connection.Use != ConnectionUse.OCPP || HostOf(connection) is not String host)
                 return;
 
             if (Connections.Peers.FirstOrDefault(peer => peer.Id == Live.PeerId) is not PeerEntry peer)
                 return;
 
-            if (Live.Client is not WebSocketClient client || !client.Connected || AddressOf(client) is not String connectedTo)
+            if (ConnectedAddressOf(Live) is not String connectedTo)
                 return;
 
             var settings  = peer.DNSChanges;
@@ -411,7 +413,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                          $" in {delay.TotalSeconds:F1} s (spread {spread.TotalSeconds:F0} s).",
                          "dns", "push", "connections");
 
-                _ = Task.Run(() => MoveLaterAsync(Live, track, delay, pending.Token));
+                _ = Task.Run(() => Live.Client is WWCPSshClient
+                                       ? MoveLaterOverSSHAsync(Live, track, delay, pending.Token)
+                                       : MoveLaterAsync       (Live, track, delay, pending.Token));
 
                 #endregion
 
@@ -1012,10 +1016,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private static String? DialledThroughOf(LiveEndpoint Live)
 
             => HostOf(Live.Connection) is String host
-                   ? Live.Client is WebSocketClient client && client.Connected && AddressOf(client) is String address
+                   ? ConnectedAddressOf(Live) is String address
                          ? $"{host}, {address}"
                          : host
                    : null;
+
+        /// <summary>
+        /// The address the client of a connection is connected to now - over a WebSocket
+        /// or over SSH -, or null where it is not connected.
+        /// </summary>
+        private static String? ConnectedAddressOf(LiveEndpoint Live)
+
+            => Live.Client switch {
+                   WebSocketClient  webSocket when webSocket.Connected  => AddressOf(webSocket),
+                   WWCPSshClient    ssh       when ssh.IsConnected      => AddressOf(ssh),
+                   _                                                    => null
+               };
 
         #endregion
 

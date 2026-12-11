@@ -152,6 +152,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         // connect - see HangsUpFromRevisionOf.
         private readonly Dictionary<String, Int64>                hangsUpFromRevisions   = [];
 
+        // Active atomic transaction state (all guarded by updateLock).
+        private          Boolean                                  inTransaction;
+        private          HashSet<String>?                         transactionConnectedNow;
+        private          Boolean                                  transactionAuthenticationsDirty;
+        private          Boolean                                  transactionConnectionsDirty;
+        private          Boolean                                  transactionPinSetSignersDirty;
+        private          List<Action>?                            transactionDeferredEvents;
+
         #endregion
 
         #region Properties
@@ -752,21 +760,39 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// next door are - and the mode goes on at creation, not afterwards.
         /// </remarks>
         private Boolean TrySaveAuthentications([NotNullWhen(false)] out String? Error)
+        {
 
-            => TrySave(AuthenticationsFileName,
-                       new JArray(authentications.Values.
-                                      OrderBy(entry => entry.CreatedAt).
-                                      Select (entry => entry.ToJSON(IncludeSecrets: true))),
-                       true,
-                       out Error);
+            if (inTransaction)
+            {
+                transactionAuthenticationsDirty = true;
+                Error = null;
+                return true;
+            }
+
+            return TrySave(AuthenticationsFileName,
+                           new JArray(authentications.Values.
+                                          OrderBy(entry => entry.CreatedAt).
+                                          Select (entry => entry.ToJSON(IncludeSecrets: true))),
+                           true,
+                           out Error);
+
+        }
 
         /// <summary>
         /// The peers and their endpoints - the connections - written out to
         /// peers.json. Called under the lock, once a change of them is made,
         /// and before it is said to be.
         /// </summary>
-        private Boolean TrySaveConnections([NotNullWhen(false)] out String? Error)
+        private Boolean TrySaveConnections([NotNullWhen(false)] out String?  Error,
+                                           TimeSpan?                         NotifyDelay   = null)
         {
+
+            if (inTransaction)
+            {
+                transactionConnectionsDirty = true;
+                Error = null;
+                return true;
+            }
 
             var json = new JObject(
                            new JProperty("peers", new JArray(
@@ -791,18 +817,36 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             // Told outside the lock, so that whoever follows may ask again.
             if (OnConnectionsChanged is Action changed)
-                Task.Run(changed);
+            {
+                if (NotifyDelay is TimeSpan wait && wait > TimeSpan.Zero)
+                    _ = Task.Run(async () => {
+                        await Task.Delay(wait).ConfigureAwait(false);
+                        changed();
+                    });
+                else
+                    Task.Run(changed);
+            }
 
             return true;
 
         }
 
         private Boolean TrySavePinSetSigners([NotNullWhen(false)] out String? Error)
+        {
 
-            => TrySave(PinSetSignersFileName,
-                       new JArray(pinSetSigners.Select(signer => signer.ToJSON())),
-                       false,
-                       out Error);
+            if (inTransaction)
+            {
+                transactionPinSetSignersDirty = true;
+                Error = null;
+                return true;
+            }
+
+            return TrySave(PinSetSignersFileName,
+                           new JArray(pinSetSigners.Select(signer => signer.ToJSON())),
+                           false,
+                           out Error);
+
+        }
 
         /// <summary>
         /// The connections were changed and saved: written down, changed, taken
@@ -833,6 +877,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                     protocols.WWCP.Node.Configuration.ServerPins?  Before,
                                     String?                                        Origin)
         {
+
+            if (inTransaction && transactionDeferredEvents is not null)
+            {
+                var snapshot = Connection.Copy();
+                transactionDeferredEvents.Add(() => TellServerPins(snapshot, Before, Origin));
+                return;
+            }
 
             if (OnServerPinsChanged is not Action<ConnectionEntry, protocols.WWCP.Node.Configuration.ServerPins?, String?> changed)
                 return;
@@ -870,6 +921,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                      String?          Before,
                                      String?          Origin)
         {
+
+            if (inTransaction && transactionDeferredEvents is not null)
+            {
+                var snapshot = Connection.Copy();
+                transactionDeferredEvents.Add(() => TellSshHostKeys(snapshot, Before, Origin));
+                return;
+            }
 
             if (OnSshHostKeysChanged is not Action<ConnectionEntry, String?, String?> changed)
                 return;
