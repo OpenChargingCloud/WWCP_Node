@@ -373,6 +373,25 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region WaitForRequestsInFlightAsync(Connection, Within, CancellationToken)
+
+        /// <summary>
+        /// Wait until the requests sent over the given connection before now have their
+        /// answers, or the given while is over: a connection that is left for another
+        /// is drained before it is closed (white paper "DNS Push in Operation", section
+        /// 3.4, step 5). Nothing to wait for, unless the protocol says otherwise.
+        /// </summary>
+        /// <param name="Connection">The connection that is left.</param>
+        /// <param name="Within">How long it is waited at most.</param>
+        /// <param name="CancellationToken">Ends the wait.</param>
+        public virtual Task WaitForRequestsInFlightAsync(ConnectionEntry    Connection,
+                                                         TimeSpan           Within,
+                                                         CancellationToken  CancellationToken)
+
+            => Task.CompletedTask;
+
+        #endregion
+
         #region ReportSecurityEvent(Connection, Type, TechInfo)
 
         /// <summary>

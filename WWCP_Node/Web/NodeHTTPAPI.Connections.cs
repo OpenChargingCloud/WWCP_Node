@@ -784,6 +784,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                         peer.Add(new JProperty("stations", stations.ToJSON()));
                     }
 
+            // What each peer's connection now was dialled through, and what became of
+            // the changes of it ("DNS Push in Operation", section 6.1).
+            foreach (var peer in json["peers"]?.OfType<JObject>() ?? [])
+                if (peer.Value<String>("id") is String peerId &&
+                    Node.DNSChangeStatusOfPeer(peerId) is DNSChangeStatus dnsChangeStatus)
+                {
+                    peer.Add(new JProperty("dnsChangeStatus", dnsChangeStatus.ToJSON()));
+                }
+
             // What this node made of the certificate the server of each
             // wss:// connection checked by its CA showed last: what its page
             // offers to hold it to, and says it came to.

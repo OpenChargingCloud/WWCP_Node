@@ -61,7 +61,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 connections = value;
                 // How a connection that is up is reached is read-only in it.
                 if (value is not null)
+                {
+
                     value.IsConnectedNow = IsConnectedNow;
+
+                    // The hosts of its OCPP connections are names this node dials (DNS
+                    // Push): subscribed to as they are now - the store has read its file
+                    // by now, before anything here followed it -, and as they change.
+                    // Here, and not where a store is made, so that a node that makes one
+                    // of its own (a charging station) subscribes to them as well.
+                    value.OnConnectionsChanged += () => _ = ReconcileDNSSubscriptionsAsync();
+                    _ = Task.Run(ReconcileDNSSubscriptionsAsync);
+
+                }
             }
         }
 

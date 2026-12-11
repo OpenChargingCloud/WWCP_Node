@@ -302,6 +302,52 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
+        #region TrySetDNSChanges(PeerId, Settings, out Error)
+
+        /// <summary>
+        /// Say how the connections of a peer follow the changes of what they were dialled
+        /// through (white paper "DNS Push in Operation", section 6.1).
+        /// </summary>
+        public Boolean TrySetDNSChanges(String?                           PeerId,
+                                        DNSChangeSettings                 Settings,
+                                        [NotNullWhen(false)] out String?  Error)
+        {
+
+            lock (updateLock)
+            {
+
+                if (PeerId is null || !peers.TryGetValue(PeerId, out var peer))
+                {
+                    Error = "There is no peer here under that identification.";
+                    return false;
+                }
+
+                if (peer.DNSChanges == Settings)
+                {
+                    Error = null;
+                    return true;
+                }
+
+                var before = peer.DNSChanges;
+
+                peer.DNSChanges = Settings;
+
+                if (!TrySaveConnections(out Error))
+                {
+                    peer.DNSChanges = before;
+                    return false;
+                }
+
+                Notice(LogLevel.Notice, $"Peer {peer.Id} '{peer.Description.FirstText()}' follows DNS changes: {Settings.ToJSON()?.ToString(Newtonsoft.Json.Formatting.None) ?? "as its kind does"}.");
+
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
         #region IsPersistent(Peer)
 
         /// <summary>

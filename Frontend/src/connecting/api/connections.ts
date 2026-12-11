@@ -232,6 +232,44 @@ export interface ConnectionPeer {
     rights?:           string | PeerOwnRights;
     /** What it may do, whatever form its rights are written in. */
     effectiveRights?:  PeerEffectiveRights;
+    /** How its connections follow DNS changes, as it is written: what is left out is the default. */
+    dnsChanges?:          PeerDNSChanges;
+    /** What its connections do on a change where it says nothing: the default of its kind. */
+    onDNSChangeDefault?:  string;
+    /** What its connection now was dialled through, and what became of the changes of it; left out where it has none. */
+    dnsChangeStatus?:     PeerDNSChangeStatus;
+}
+
+/**
+ * How the connections of a peer follow the changes of what they were dialled
+ * through ("dnsChanges", white paper "DNS Push in Operation", section 6.1):
+ * each left out is the default - of its kind, of the DNS client, 300 s, 3.
+ */
+export interface PeerDNSChanges {
+    /** "Ignore", "MoveOnRemoval", "MoveToBetter" or "Reconnect". */
+    onDNSChange?:      string;
+    /** Within how many seconds it moves, drawn per change. */
+    moveSpread?:       number;
+    /** How long a better target must stay before it moves to it. */
+    settle?:           number;
+    /** How often it moves within an hour at most; 0 never. */
+    maxMovesPerHour?:  number;
+}
+
+/** What a peer's connection was dialled through, and what became of the changes of it. */
+export interface PeerDNSChangeStatus {
+    /** What it does on a change, as written or by default. */
+    onDNSChange:         string;
+    /** False while a change concerns it. */
+    current:             boolean;
+    movesInTheLastHour:  number;
+    /** The name, then the address it connected to. */
+    dialledThrough?:     string;
+    /** When it moves, where a move is pending - ISO 8601. */
+    moveAt?:             string;
+    /** Why it moves, where a move is pending. */
+    pending?:            string;
+    lastMoveAt?:         string;
 }
 
 /** The rights of a peer as lists of its own. */
@@ -267,6 +305,8 @@ export interface PeerToSave {
     id:            string;
     role?:         string;
     rights?:       string | PeerOwnRights | null;
+    /** How its connections follow DNS changes; null, or an empty object, for the defaults. */
+    dnsChanges?:   PeerDNSChanges | null;
 }
 
 /**

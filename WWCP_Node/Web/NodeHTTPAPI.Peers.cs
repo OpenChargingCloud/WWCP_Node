@@ -78,6 +78,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
             var id = json.Value<String>("id");
 
+            // How its connections follow DNS changes, where it is sent: checked before
+            // anything else is changed.
+            DNSChangeSettings? dnsChanges = null;
+
+            if (json.ContainsKey(DNSChangeSettings.Key) &&
+                !DNSChangeSettings.TryParse(json[DNSChangeSettings.Key], out dnsChanges, out var wrongDNSChanges))
+            {
+                return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, wrongDNSChanges, false));
+            }
+
             if (!Node.Connections.TryUpdatePeer(id,
                                                 description,
                                                 json.Value<String>("kind"),
@@ -88,6 +98,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                                                 out var notSaved))
             {
                 return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved));
+            }
+
+            if (dnsChanges is not null &&
+                !Node.Connections.TrySetDNSChanges(id, dnsChanges, out var dnsError))
+            {
+                return Task.FromResult(NotChanged(Request, HTTPStatusCode.BadRequest, dnsError, true));
             }
 
             Log.Info($"'{user.Id}' changed the peer '{id}'.", "connections", "peers", "web");

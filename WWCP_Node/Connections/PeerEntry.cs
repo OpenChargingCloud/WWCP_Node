@@ -405,6 +405,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// </summary>
         public Boolean                MayTakeOver    { get; internal set; } = true;
 
+        /// <summary>
+        /// How its connections follow the changes of what they were dialled through
+        /// (white paper "DNS Push in Operation", section 6.1): what nobody said is the
+        /// default of its kind - see <see cref="DNSChangeSettings.DefaultModeOf(PeerKind)"/>.
+        /// </summary>
+        public DNSChangeSettings      DNSChanges     { get; internal set; } = DNSChangeSettings.Defaults;
+
         public DateTimeOffset         CreatedAt      { get; }
 
         /// <summary>
@@ -454,7 +461,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                            Identity  = Identity,
                            Rights    = Rights,
                            Enabled      = Enabled,
-                           MayTakeOver  = MayTakeOver
+                           MayTakeOver  = MayTakeOver,
+                           DNSChanges   = DNSChanges
                        };
 
             copy.endpointIds.AddRange(endpointIds);
@@ -605,6 +613,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 return false;
             }
 
+            if (!DNSChangeSettings.TryParse(JSON[DNSChangeSettings.Key], out var dnsChanges, out var wrongDNSChanges))
+            {
+                Error = $"Peer '{id}': {wrongDNSChanges}";
+                return false;
+            }
+
             var identity = JSON.Value<String>("identity")?.Trim();
 
             if (identity is not null && (identity.Length == 0 || identity.Length > MaxIdentityLength))
@@ -645,7 +659,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                        Rights         = rights,
                        DroppedRights  = dropped,
                        Enabled        = JSON.Value<Boolean?>("enabled")     ?? true,
-                       MayTakeOver    = JSON.Value<Boolean?>("mayTakeOver") ?? true
+                       MayTakeOver    = JSON.Value<Boolean?>("mayTakeOver") ?? true,
+                       DNSChanges     = dnsChanges
                    };
 
             return true;
@@ -681,6 +696,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             // enabled reads as it did before there was a word for it.
             if (!Enabled)              json.Add(new JProperty("enabled",   false));
             if (!MayTakeOver)          json.Add(new JProperty("mayTakeOver", false));
+
+            if (DNSChanges.ToJSON() is JObject dnsChanges)
+                json.Add(new JProperty(DNSChangeSettings.Key, dnsChanges));
 
             json.Add(new JProperty("createdAt",  CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
 
@@ -726,6 +744,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             json.Add(new JProperty("enabled",    Enabled));
             json.Add(new JProperty("mayTakeOver", MayTakeOver));
+
+            // What it says, and what it does where it says nothing.
+            json.Add(new JProperty(DNSChangeSettings.Key,  DNSChanges.ToJSON() ?? new JObject()));
+            json.Add(new JProperty("onDNSChangeDefault",   DNSChangeSettings.AsText(DNSChangeSettings.DefaultModeOf(Kind))));
+
             json.Add(new JProperty("createdAt",  CreatedAt.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")));
             json.Add(new JProperty("endpoints",  new JArray(endpointIds)));
 

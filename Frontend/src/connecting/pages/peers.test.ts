@@ -5,7 +5,9 @@
  * chooser; the rights given by a profile's name, as lists of its own and back
  * to the preset; a refusal said with why, what was typed kept; the rights
  * profiles of peers made and removed; "an" before a role of a vowel, and a long
- * entry that may break after its colon.
+ * entry that may break after its colon; how each peer follows DNS changes, with
+ * what its connection was dialled through and a pending move, written and
+ * given back to the defaults.
  *
  * Run with `npm test`.
  */
@@ -71,7 +73,14 @@ function aNode(): StationConnections {
         peers:                  []
     };
     held = node;
-    node.peers = [ aPeer('csms', 'Primary'), aPeer('watcher', 'Observer'), aPeer('heir', 'Successor') ].map(effective);
+    node.peers = [ aPeer('csms', 'Primary', {
+                       onDNSChangeDefault:  'MoveOnRemoval',
+                       dnsChangeStatus:     { onDNSChange: 'MoveOnRemoval', current: false, movesInTheLastHour: 1,
+                                              dialledThrough: 'csms.example, 192.0.2.10', pending: '192.0.2.10 was removed from csms.example',
+                                              moveAt: '2026-12-02T12:05:00Z' }
+                   }),
+                   aPeer('watcher', 'Observer', { onDNSChangeDefault: 'MoveOnRemoval' }),
+                   aPeer('heir', 'Successor') ].map(effective);
     return node;
 }
 
@@ -80,6 +89,13 @@ function node({ method, path, body }: Asked): unknown {
     if (path === '/configuration/peers/update') {
         const asked = body as PeerToSave;
         changed = asked;
+        // How it follows DNS changes, alone: its rights stay as they are.
+        if (asked.dnsChanges !== undefined) {
+            held = { ...held, peers: held.peers!.map(peer => peer.id === asked.id
+                                                                ? { ...peer, dnsChanges: asked.dnsChanges && Object.keys(asked.dnsChanges).length > 0 ? asked.dnsChanges : undefined }
+                                                                : peer) };
+            return held;
+        }
         // WWCPNode.CheckPeerRights
         if (typeof asked.rights === 'object' && asked.rights !== null && asked.rights.inbound.includes('Reset'))
             return refused(400, "Reset is the primary's alone, and the rights profile 'own' names it for what peer watcher 'peer watcher', an Observer, may ask.");
@@ -124,6 +140,7 @@ const rowOf     = (root: HTMLElement, id: string) => root.querySelector<HTMLElem
 const rightsOf  = (root: HTMLElement, id: string) => root.querySelector(`[data-rights="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
 const asksOf    = (root: HTMLElement, id: string) => root.querySelector(`[data-asks="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
 const rightsButtonOf = (root: HTMLElement, id: string) => rowOf(root, id)?.querySelector<HTMLButtonElement>('button.peer-rights');
+const dnsOf     = (root: HTMLElement, id: string) => root.querySelector(`[data-dns="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim();
 
 /** What an element holds, as markup to compare: no comments of lit. */
 const markupOf  = (element: Element) => element.innerHTML.replace(/<!--[\s\S]*?-->/g, '');
@@ -203,6 +220,43 @@ describe('the Peers tab of the Connections page', () => {
         assert.match(root.querySelector('#peer-rights-error')!.textContent!, /Reset is the primary's alone/);
         assert.equal(field(root, '#peer-rights-form', 'inbound').value, 'Reset', 'what was typed went');
         assert.match(rightsOf(root, 'watcher') ?? '', /the preset of its role/);
+
+    });
+
+    it('shows how each peer follows DNS changes, what its connection was dialled through and a pending move, and writes it', async () => {
+
+        const root = await opened();
+
+        assert.match(dnsOf(root, 'csms') ?? '', /MoveOnRemoval \(default\)/);
+        assert.match(dnsOf(root, 'csms') ?? '', /dialled through csms\.example, 192\.0\.2\.10/);
+        assert.match(dnsOf(root, 'csms') ?? '', /changed: 192\.0\.2\.10 was removed from csms\.example; moves at/);
+        assert.match(dnsOf(root, 'csms') ?? '', /1 move\(s\) within the hour/);
+        assert.equal(dnsOf(root, 'watcher'), 'MoveOnRemoval (default)');
+
+        rowOf(root, 'watcher')!.querySelector<HTMLButtonElement>('button.peer-dns')!.click();
+        await until(() => root.querySelector('#peer-dns-form') !== null, 'the form did not open');
+
+        field<HTMLSelectElement>(root, '#peer-dns-form', 'onDNSChange').value = 'Reconnect';
+        field(root, '#peer-dns-form', 'maxMovesPerHour').value = '1';
+        submit(root, '#peer-dns-form');
+
+        await until(() => dnsOf(root, 'watcher') === 'Reconnect', 'the setting was not written');
+        assert.deepEqual(changed, { id: 'watcher', dnsChanges: { onDNSChange: 'Reconnect', maxMovesPerHour: 1 } });
+        assert.equal(root.querySelector('#peer-dns-form'), null, 'the form stayed open');
+        assert.match(rightsOf(root, 'watcher') ?? '', /the preset of its role/, 'its rights went with it');
+
+        rowOf(root, 'watcher')!.querySelector<HTMLButtonElement>('button.peer-dns')!.click();
+        await until(() => root.querySelector('#peer-dns-form') !== null, 'the form did not open again');
+        // As the markup says it: happy-dom picks the first option where lit sets a later one selected.
+        assert.ok(root.querySelector('#peer-dns-form option[value="Reconnect"][selected]'), 'what is written is not picked');
+        assert.equal(field(root, '#peer-dns-form', 'maxMovesPerHour').value, '1');
+
+        field<HTMLSelectElement>(root, '#peer-dns-form', 'onDNSChange').value = '';
+        field(root, '#peer-dns-form', 'maxMovesPerHour').value = '';
+        submit(root, '#peer-dns-form');
+
+        await until(() => dnsOf(root, 'watcher') === 'MoveOnRemoval (default)', 'the defaults were not given back');
+        assert.deepEqual(changed, { id: 'watcher', dnsChanges: {} });
 
     });
 

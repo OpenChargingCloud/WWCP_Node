@@ -168,9 +168,6 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                         _ = ApplyConnectionChanges();
                                                 };
 
-            // The hosts of its OCPP connections are names this node dials (DNS Push).
-            Connections.OnConnectionsChanged += () => _ = ReconcileDNSSubscriptionsAsync();
-
             Connections.KnownCertificateIds  = () => Certificates.ByKind(CertificateKind.TLSIdentity).Select(entry => entry.Id);
             Connections.OnNotice            += (level, message) => Log.Log(level, message, [.. LogTags, "connections"]);
             Connections.OnSshHostKeysChanged += WhenSshHostKeysChanged;

@@ -1,4 +1,4 @@
-import { connectionsAPI as api, type ConnectionPeer, type PeerOwnRights, type PeerRightsProfile, type StationConnections, inEnglish, textOf } from '../api/connections';
+import { connectionsAPI as api, type ConnectionPeer, type PeerDNSChanges, type PeerOwnRights, type PeerRightsProfile, type StationConnections, inEnglish, textOf } from '../api/connections';
 import { auth } from '../auth';
 import { connectionsResource, nodeNoun } from '../settings';
 import { mayButNot } from '../../shell';
@@ -36,6 +36,20 @@ export function protocolOfPeer(peer: ConnectionPeer): string {
     return (peer.protocol ?? 'OCPP').split(' ')[0] ?? 'OCPP';
 }
 
+/** The values of onDNSChange (white paper "DNS Push in Operation", section 3.3). */
+export const onDNSChangeModes = [ 'Ignore', 'MoveOnRemoval', 'MoveToBetter', 'Reconnect' ] as const;
+
+/** What the connections of a peer do on a DNS change, in a few words: as written, or the default of its kind. */
+export function dnsChangesWritten(peer: ConnectionPeer): string {
+
+    const mode = peer.dnsChanges?.onDNSChange;
+
+    return mode !== undefined
+               ? mode
+               : `${peer.onDNSChangeDefault ?? 'MoveOnRemoval'} (default)`;
+
+}
+
 /** What the rights of a peer are, as they are written, in a few words. */
 export function rightsWritten(peer: ConnectionPeer): string {
 
@@ -69,6 +83,9 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
 
     /** The rights profile of peers being written - "protocol/id", '' for a new one -, or null while none is. */
     let profiling: string | null = null;
+
+    /** The peer whose DNS changes are being written, or null while none is. */
+    let following: string | null = null;
 
 
     function draw(): void {
@@ -107,6 +124,7 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
                                     <th>Rights</th>
                                     <th>May ask</th>
                                     <th>Is sent</th>
+                                    <th>DNS changes</th>
                                     <th></th>
                                 </tr>
                             </thead>
@@ -134,7 +152,13 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
                                             `}
                                         </td>
                                         <td data-sent="${peer.id}">${entriesOf(peer.effectiveRights?.outbound)}</td>
+                                        <td data-dns="${peer.id}">${dnsChangesOf(peer)}</td>
                                         <td class="right">
+                                            <button type="button" class="btn small peer-dns" data-id="${peer.id}"
+                                                    ?disabled=${!mayManage}
+                                                    @click=${() => { following = peer.id; draw(); }}>
+                                                DNS
+                                            </button>
                                             ${peer.role === 'Primary' ? nothing : html`
                                                 <button type="button" class="btn small peer-rights" data-id="${peer.id}"
                                                         ?disabled=${!mayManage}
@@ -154,11 +178,154 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
                       ? nothing
                       : keyed(writing, rightsForm(peers.find(peer => peer.id === writing)!, profiles))}
 
+                ${following === null || !peers.some(peer => peer.id === following)
+                      ? nothing
+                      : keyed(following, dnsChangesForm(peers.find(peer => peer.id === following)!))}
+
             </section>
 
             ${profilesCard(peers, profiles)}
 
         `);
+
+    }
+
+
+    /**
+     * What a peer's connections do on a DNS change, what its connection now was
+     * dialled through, and whether a change concerns it - with a pending move
+     * and when.
+     */
+    function dnsChangesOf(peer: ConnectionPeer): TemplateResult {
+
+        const status = peer.dnsChangeStatus;
+
+        return html`
+            ${dnsChangesWritten(peer)}
+            ${status?.dialledThrough === undefined ? nothing : html`
+                <div class="small muted" data-dialled-through="${peer.id}">dialled through <code>${status.dialledThrough}</code></div>
+            `}
+            ${status === undefined ? nothing : status.current
+                  ? html`<div class="small"><span class="badge">current</span></div>`
+                  : html`<div class="small warn" data-dns-pending="${peer.id}">
+                            changed${status.pending ? `: ${status.pending}` : ''}${status.moveAt ? `; moves at ${new Date(status.moveAt).toLocaleTimeString()}` : ''}
+                         </div>`}
+            ${status === undefined || status.movesInTheLastHour === 0 ? nothing : html`
+                <div class="small muted">${status.movesInTheLastHour} move(s) within the hour</div>
+            `}
+        `;
+
+    }
+
+
+    /** How the connections of a peer follow DNS changes: each field left empty is the default. */
+    function dnsChangesForm(peer: ConnectionPeer): TemplateResult {
+
+        const written = peer.dnsChanges ?? {};
+
+        return html`
+            <form id="peer-dns-form" class="form-stack" data-peer="${peer.id}" @submit=${saveDNSChanges}>
+
+                <h3>How the connections of '${textOf(peer.description) || peer.id}' follow DNS changes</h3>
+
+                <p class="hint">
+                    Where a name server pushes a change of the records a connection was dialled through, and the address
+                    it is connected to is gone, the connection moves to another address of its name: the new connection
+                    is up and accepted before the old one is closed. Where every address is gone, it stays. Each field
+                    left empty is the default.
+                </p>
+
+                <label>On a change
+                    <select name="onDNSChange">
+                        <option value="" ?selected=${written.onDNSChange === undefined}>Default of its kind (${peer.onDNSChangeDefault ?? 'MoveOnRemoval'})</option>
+                        ${onDNSChangeModes.map(mode => html`
+                            <option value="${mode}" ?selected=${written.onDNSChange === mode}>${mode}</option>
+                        `)}
+                    </select>
+                    <span class="hint">
+                        Ignore: the new records are used at the next dial. MoveOnRemoval: moved within the spread when its
+                        address is removed. MoveToBetter: as MoveOnRemoval, and to a better target once it stayed for the
+                        settle time - in effect where targets of SRV or HTTPS records are dialled. Reconnect: hung up, then
+                        dialled again, for a peer that refuses a second connection of the same identity.
+                    </span>
+                </label>
+
+                <label>Spread (seconds)
+                    <input type="number" name="moveSpread" min="0" max="86400" placeholder="the DNS client's" .defaultValue=${written.moveSpread?.toString() ?? ''} />
+                </label>
+
+                <label>Settle (seconds)
+                    <input type="number" name="settle" min="0" max="86400" placeholder="300" .defaultValue=${written.settle?.toString() ?? ''} />
+                </label>
+
+                <label>Moves per hour at most
+                    <input type="number" name="maxMovesPerHour" min="0" max="60" placeholder="3" .defaultValue=${written.maxMovesPerHour?.toString() ?? ''} />
+                    <span class="hint">0 never moves.</span>
+                </label>
+
+                <div class="form-actions">
+                    <button type="submit" class="btn primary">Save</button>
+                    <button type="button" id="peer-dns-cancel" class="btn" @click=${() => { following = null; draw(); }}>Cancel</button>
+                    <span id="peer-dns-error" class="form-error" role="alert"></span>
+                </div>
+
+            </form>
+        `;
+
+    }
+
+
+    function saveDNSChanges(event: SubmitEvent): void {
+        event.preventDefault();
+        void tellDNSChanges(event.currentTarget as HTMLFormElement);
+    }
+
+
+    async function tellDNSChanges(form: HTMLFormElement): Promise<void> {
+
+        const error  = content.querySelector<HTMLElement>('#peer-dns-error');
+        const id     = form.dataset.peer ?? '';
+
+        if (error)
+            error.textContent = '';
+
+        const dnsChanges: PeerDNSChanges = {};
+        const mode       = field(form, 'onDNSChange', false);
+        const number     = (name: string) => {
+                               const text = field(form, name, false).trim();
+                               return text.length > 0 ? Number(text) : undefined;
+                           };
+
+        if (mode.length > 0)
+            dnsChanges.onDNSChange = mode;
+
+        const moveSpread       = number('moveSpread');
+        const settle           = number('settle');
+        const maxMovesPerHour  = number('maxMovesPerHour');
+
+        if (moveSpread      !== undefined) dnsChanges.moveSpread       = moveSpread;
+        if (settle          !== undefined) dnsChanges.settle           = settle;
+        if (maxMovesPerHour !== undefined) dnsChanges.maxMovesPerHour  = maxMovesPerHour;
+
+        try
+        {
+
+            const saved = await api.peers.update({ id, dnsChanges });
+
+            if (released)
+                return;
+
+            following = null;
+
+            took(saved);
+            host.changed?.(saved);
+
+        }
+        catch (problem)
+        {
+            if (error && !released)
+                error.textContent = errorMessage(problem);
+        }
 
     }
 

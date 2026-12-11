@@ -507,7 +507,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
 
                 if (Proxy is not null)
-                    return new FeedSubscription(Proxy.FeedOf(Name.Name, Name.Type).Subscribe(_ => { }));
+                    return new FeedSubscription(Proxy.FeedOf(Name.Name, Name.Type).Subscribe(_ => DNSNameChanged(Name)));
 
                 if (subscriptionWatcher is not DNSPushWatcher watcher)
                     return null;
@@ -547,7 +547,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                      WWCPNode        Node)
             {
 
-                watch = Watcher.WatchAsync(Name.Name, Name.Type, CancellationToken: ending.Token);
+                // A change of it is a change of what a connection may have been dialled
+                // through ("DNS Push in Operation", section 3.1).
+                watch = Watcher.WatchAsync(Name.Name,
+                                           Name.Type,
+                                           OnChanges:          (_, _) => {
+                                                                   Node.DNSNameChanged(Name);
+                                                                   return Task.CompletedTask;
+                                                               },
+                                           CancellationToken:  ending.Token);
 
                 _ = watch.ContinueWith(failed => Node.Log.Warning($"DNS Push: {Name} could not be subscribed to: {failed.Exception?.GetBaseException().Message}", "dns", "push"),
                                        CancellationToken.None,
