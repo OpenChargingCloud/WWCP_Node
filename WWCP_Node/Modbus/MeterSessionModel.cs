@@ -84,15 +84,48 @@ namespace cloud.charging.open.protocols.WWCP.Node.Modbus
 
         /// <summary>
         /// The registers that follow the model's length: every point above has
-        /// to be inside them.
+        /// to be inside them. A meter whose model is this long knows a start
+        /// and a stop, and no reading at a change of the tariff.
         /// </summary>
         public const UInt16  Length                    = Document + DocumentRegisters;
+
+        // Appended after the document by the readings at a change of the
+        // tariff, so that nothing before them moved.
+
+        /// <summary>When a <see cref="TariffChange"/> is to take its reading: UTC seconds, two registers, high word first; 0 for at once.</summary>
+        public const UInt16  At                        = Length;
+
+        /// <summary>When the reading commanded for later is due, UTC seconds; 0 when none is.</summary>
+        public const UInt16  Pending                   = At + 2;
+
+        /// <summary>How many readings at a change of the tariff the session has.</summary>
+        public const UInt16  TariffChanges             = Pending + 2;
+
+        /// <summary>When the last of them was taken, UTC seconds; 0 when there is none.</summary>
+        public const UInt16  LastChangeTime            = TariffChanges + 2;
+
+        /// <summary>What the meter stood at then, in mWh, unsigned 64 bits, high word first.</summary>
+        public const UInt16  LastChangeValue           = LastChangeTime + 2;
+
+        /// <summary>
+        /// The length of a model that knows <see cref="TariffChange"/>: a
+        /// meter whose model is shorter answers it as no command.
+        /// </summary>
+        public const UInt16  LengthWithTariffChanges   = LastChangeValue + 4;
 
         /// <summary>The command that begins a session.</summary>
         public const UInt16  Start                     = 1;
 
         /// <summary>The command that ends it.</summary>
         public const UInt16  Stop                      = 2;
+
+        /// <summary>
+        /// The command that takes a reading at a change of the tariff, OCMF
+        /// "T", into the running session: at once, or at the moment written
+        /// to <see cref="At"/> first; with the tariff from then on in
+        /// <see cref="TariffText"/>, where one is written.
+        /// </summary>
+        public const UInt16  TariffChange              = 3;
 
         /// <summary>The states: none, running, stopped with its document there.</summary>
         public const UInt16  StateNone                 = 0;
