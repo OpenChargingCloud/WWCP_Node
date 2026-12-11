@@ -20,6 +20,8 @@
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 
+using cloud.charging.open.protocols.WWCP.Node.SecureShell;
+
 #endregion
 
 namespace cloud.charging.open.protocols.WWCP.Node.Connections
@@ -96,10 +98,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
 
     /// <summary>
+    /// How an ssh:// connection takes SSHFP records, as the page or the API
+    /// sends it: what is not said stays as it is.
+    /// </summary>
+    /// <param name="Level">"off", "any", "resolver" or "dnssec"; nothing to keep it.</param>
+    /// <param name="Updates">"keep", "follow" or "followAndReport"; nothing to keep it.</param>
+    /// <param name="SaysAdoptedPins">Whether the host keys adopted from SSHFP records are said: a page or a tool that knows nothing of them keeps them.</param>
+    /// <param name="AdoptedPins">The host keys adopted, where they are said; none to forget them.</param>
+    public sealed record SshFPSettings(String?                 Level,
+                                       String?                 Updates,
+                                       Boolean                 SaysAdoptedPins,
+                                       IReadOnlyList<String>?  AdoptedPins);
+
+
+    /// <summary>
     /// Whether to believe the host key the server of an ssh:// connection
-    /// shows: one of the keys pinned; or, where none is, the one learned on
-    /// first use and on probation; or, where trust on first use is configured
-    /// and nothing was learned yet, the first one shown.
+    /// shows: one of the keys pinned; or, where none is, one adopted from SSHFP
+    /// records before or named by records that count now; or, where they say
+    /// nothing, the one learned on first use and on probation; or, where trust
+    /// on first use is configured and nothing was learned yet, the first one
+    /// shown.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -132,6 +150,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         private          String?         certificateRefused;
         private          Boolean         certifiedLast;
         private readonly TimeProvider    clock;
+
+        private          IReadOnlyList<String>  adoptedPins;
+        private          SSHFPAnswer?           sshfpAnswer;
+        private          SSHFPJudgement?        sshfpLast;
+        private          SSHFPJudgement?        sshfpToAdopt;
+        private          String?                sshfpNoPassword;
 
         #endregion
 
@@ -213,7 +237,91 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// </summary>
         public Boolean                OnProbation
 
-            => !IsHeld && Learned is not null;
+            => !IsHeld && !HeldBySSHFP && Learned is not null;
+
+        /// <summary>
+        /// Which SSHFP answers may name the host key where no host key and no
+        /// CA is configured (white paper "SSH Host Key Fingerprints in the
+        /// DNS"); <see cref="SSHFPLevel.Off"/> where none may.
+        /// </summary>
+        public SSHFPLevel             SSHFP                { get; }
+
+        /// <summary>
+        /// What changed SSHFP records do to the host keys adopted from them.
+        /// </summary>
+        public SSHFPUpdates           SSHFPUpdates         { get; }
+
+        /// <summary>
+        /// The host keys adopted from SSHFP records, as SHA-256 fingerprints;
+        /// none where none was.
+        /// </summary>
+        public IReadOnlyList<String>  AdoptedPins
+        {
+            get
+            {
+                lock (lockObject)
+                    return adoptedPins;
+            }
+        }
+
+        /// <summary>
+        /// The SSHFP answer looked up before the next handshake, judged at
+        /// <see cref="SSHFP"/>; null where none was looked up. Set by the node
+        /// before it connects, and again after a drop, so that the client
+        /// coming back by itself judges by records not older than the drop.
+        /// </summary>
+        public SSHFPAnswer?           SSHFPAnswer
+        {
+            get
+            {
+                lock (lockObject)
+                    return sshfpAnswer;
+            }
+            set
+            {
+                lock (lockObject)
+                    sshfpAnswer = value;
+            }
+        }
+
+        /// <summary>
+        /// Whether the SSHFP records of the server are to be looked up before
+        /// it is connected to: where nothing is configured for it, its name
+        /// can have records, and nothing was adopted yet or updates are
+        /// followed.
+        /// </summary>
+        public Boolean                NeedsSSHFPLookup
+
+            => !IsHeld &&
+               SSHFPRules.HasRecords(Host) &&
+               SSHFPRules.NeedsLookup(SSHFP, SSHFPUpdates, false, AdoptedPins);
+
+        /// <summary>
+        /// What the SSHFP rules made of the host key shown last; null where
+        /// they had no say - pins or CAs are configured, or SSHFP is off.
+        /// </summary>
+        public SSHFPJudgement?        SSHFPJudged
+        {
+            get
+            {
+                lock (lockObject)
+                    return sshfpLast;
+            }
+        }
+
+        /// <summary>
+        /// Whether the server was believed last by the SSHFP rules: by a host
+        /// key adopted from SSHFP records, before or now. Nothing was learned
+        /// then, and nothing is on probation.
+        /// </summary>
+        public Boolean                HeldBySSHFP
+        {
+            get
+            {
+                lock (lockObject)
+                    return sshfpLast is { Believed: true };
+            }
+        }
 
         /// <summary>
         /// The SHA-256 fingerprint of the host key shown last - of the key a
@@ -372,6 +480,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// <param name="Awaiting">The fingerprint of a host key that waits for an admin to confirm it; null for none.</param>
         /// <param name="CAs">The SHA-256 fingerprints of the SSH CAs whose host certificates for the host are believed; none for none.</param>
         /// <param name="Clock">The clock a host certificate has to be valid by; the system's for none.</param>
+        /// <param name="SSHFP">Which SSHFP answers may name the host key where nothing is configured; off for none.</param>
+        /// <param name="SSHFPUpdates">What changed SSHFP records do to the host keys adopted from them.</param>
+        /// <param name="AdoptedPins">The host keys adopted from SSHFP records before; none for none.</param>
         public SshHostKeyTrust(IReadOnlyList<String>   Pins,
                                String?                 Learned,
                                SshTrustOnFirstUse      TrustOnFirstUse,
@@ -379,13 +490,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                Boolean                 PasswordMayBeSent,
                                String                  Host,
                                IPPort                  Port,
-                               String?                 Awaiting  = null,
-                               IReadOnlyList<String>?  CAs       = null,
-                               TimeProvider?           Clock     = null)
+                               String?                 Awaiting      = null,
+                               IReadOnlyList<String>?  CAs           = null,
+                               TimeProvider?           Clock         = null,
+                               SSHFPLevel              SSHFP         = SSHFPLevel.Off,
+                               SSHFPUpdates            SSHFPUpdates  = SSHFPExtensions.DefaultUpdates,
+                               IReadOnlyList<String>?  AdoptedPins   = null)
         {
 
             this.CAs              = CAs ?? [];
             this.clock            = Clock ?? TimeProvider.System;
+            this.SSHFP            = SSHFP;
+            this.SSHFPUpdates     = SSHFPUpdates;
+            this.adoptedPins      = AdoptedPins ?? [];
 
             var held              = Pins.Count > 0 || this.CAs.Count > 0;
 
@@ -433,6 +550,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 isAwaiting          = false;
                 certificateRefused  = null;
                 certifiedLast       = false;
+                sshfpLast           = null;
+                sshfpNoPassword     = null;
+
+                // Pins and CAs somebody configured always win; where there are
+                // none, SSHFP records come before what is learned on first use
+                // (Achim, 2026-12-10). Of a certificate, the key it certifies.
+                var sshfp = !IsHeld && SSHFP != SSHFPLevel.Off
+                                ? SSHFPRules.Judge(SshFingerprint.Sha256(KeyOf(HostKeyBlob)), SSHFP, SSHFPUpdates, false, adoptedPins, sshfpAnswer)
+                                : null;
+
+                sshfpLast     = sshfp;
+
+                // Only what the handshake judged last: an attempt that failed
+                // after another one adopted a key leaves nothing to write.
+                sshfpToAdopt  = sshfp is { Changed: true } ? sshfp : null;
 
                 if (IsHeld)
                 {
@@ -457,6 +589,45 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                         mismatched  = true;
                         tolerated   = $"its server showed the host key {new SshPublicKey(HostKeyBlob).Algorithm} {SshFingerprint.Sha256(HostKeyBlob)}, " +
                                       $"which is none of those pinned ({Pinned}), and it was believed all the same, as OnPinMismatch says " +
+                                      $"'{OnPinMismatch}'; a host key pin is the only check of the server, so it may be anybody";
+                    }
+
+                }
+
+                // What the SSHFP rules believe - a key adopted before, or one
+                // records that count name - is believed as a pinned one: nothing
+                // is learned, nothing waits. What they refuse is a mismatch, as
+                // of a pinned key, and trust on first use is never tried then.
+                // A key they adopt now is written down once the login worked.
+                else if (sshfp is not null && sshfp.Outcome != SSHFPOutcome.NoAnswer)
+                {
+
+                    believed = sshfp.Believed;
+
+                    // A password is never sent to a server that nothing but an
+                    // answer counting at Any vouches for: whoever answered for
+                    // the name would get it (white paper, section 4).
+                    if (believed && sshfp.Changed && sshfp.CountedAt == SSHFPLevel.Any && PasswordMayBeSent)
+                    {
+                        believed         = false;
+                        sshfpToAdopt     = null;
+                        sshfpNoPassword  = $"{sshfp.Why}; but those records count only at Any, and a password is never sent to a server " +
+                                            "that nothing more vouches for: pin its host key, or let the records count at Resolver or DNSSEC";
+                    }
+
+                    else if (believed)
+                    {
+
+                        learned   = null;
+                        awaiting  = null;
+                    }
+
+                    else if (OnPinMismatch != SshOnPinMismatch.Refuse && !PasswordMayBeSent)
+                    {
+                        believed    = true;
+                        mismatched  = true;
+                        tolerated   = $"its server showed the host key {new SshPublicKey(HostKeyBlob).Algorithm} {SshFingerprint.Sha256(KeyOf(HostKeyBlob))}, " +
+                                      $"which the SSHFP rules do not believe ({sshfp.Why}), and it was believed all the same, as OnPinMismatch says " +
                                       $"'{OnPinMismatch}'; a host key pin is the only check of the server, so it may be anybody";
                     }
 
@@ -535,6 +706,38 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 this.policy    = Pins.Count > 0 ? HostKeyPolicy.Pin([.. Pins]) : null;
                 this.learned   = null;
                 this.awaiting  = null;
+
+                // Held to what was signed from now on: the SSHFP rules have no
+                // say, and what they adopted stays as it is (Q4).
+                this.sshfpLast     = null;
+                this.sshfpToAdopt  = null;
+            }
+        }
+
+        #endregion
+
+        #region TakeSSHFPAdoption()
+
+        /// <summary>
+        /// The host key the SSHFP rules adopted in the last handshake - first
+        /// or in place of those adopted before -, to be written down now that
+        /// the login worked; null where they adopted none. From now on it is
+        /// the one adopted, so that the next handshake finds it there.
+        /// </summary>
+        public SSHFPJudgement? TakeSSHFPAdoption()
+        {
+            lock (lockObject)
+            {
+
+                var judgement = sshfpToAdopt;
+
+                sshfpToAdopt = null;
+
+                if (judgement is not null)
+                    adoptedPins = judgement.AdoptedPins;
+
+                return judgement;
+
             }
         }
 
@@ -634,6 +837,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                 ? $"; OnPinMismatch says '{OnPinMismatch}', but a password is never sent to a server that is not believed"
                                 : "");
 
+                if (sshfpNoPassword is not null)
+                    return sshfpNoPassword;
+
+                // The reason names the key shown already.
+                if (sshfpLast is { Outcome: SSHFPOutcome.Mismatch } sshfp)
+                    return sshfp.Why +
+                           (OnPinMismatch != SshOnPinMismatch.Refuse && PasswordMayBeSent
+                                ? $"; OnPinMismatch says '{OnPinMismatch}', but a password is never sent to a server that is not believed"
+                                : "");
+
                 if (learned is not null)
                     return $"its server showed {shown}, which is not the one learned on its first connection ({learned}), " +
                             "still on probation";
@@ -643,6 +856,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                             "then";
 
                 return $"its server showed {shown}, and nothing says which one to believe: no host key is pinned, " +
+                       (sshfpLast is { Outcome: SSHFPOutcome.NoAnswer } none
+                            ? $"{none.Why}, "
+                            : "") +
                         "and trust on first use is off";
 
             }

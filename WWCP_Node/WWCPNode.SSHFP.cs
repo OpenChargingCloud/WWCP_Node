@@ -95,6 +95,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 host.EndsWith(".local", StringComparison.OrdinalIgnoreCase))
                 return SSHFPAnswer.None(host, $"{host} is a name of Multicast DNS, which cannot be signed");
 
+            if (!SSHFPRules.HasRecords(host))
+                return SSHFPAnswer.None(host, $"{host} is a name of this machine, which no name server answers for");
+
             if (!DomainName.TryParse(host, out var domainName, out _) || domainName is null)
                 return SSHFPAnswer.None(host, $"'{host}' is no name to look up");
 

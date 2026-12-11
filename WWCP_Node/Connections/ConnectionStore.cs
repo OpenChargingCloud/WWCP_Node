@@ -32,6 +32,7 @@ using cloud.charging.open.protocols.WWCP.Node.Logging;
 
 using cloud.charging.open.protocols.WWCP.Node.KeyPins;
 using cloud.charging.open.protocols.WWCP.Node.Logins;
+using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
@@ -1835,7 +1836,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                         String?                           RemoteNodeId       = null,
                                         String?                           OCPIVersion        = null,
                                         String?                           OpenADRBinding     = null,
-                                        String?                           VEN                = null)
+                                        String?                           VEN                = null,
+                                        SshFPSettings?                    SshFP              = null)
 
             => TryAddConnection(
                    Description,
@@ -1861,7 +1863,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                    RemoteNodeId,
                    OCPIVersion,
                    OpenADRBinding,
-                   VEN
+                   VEN,
+                   SshFP
                );
 
 
@@ -1907,7 +1910,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                         String?                           RemoteNodeId       = null,
                                         String?                           OCPIVersion        = null,
                                         String?                           OpenADRBinding     = null,
-                                        String?                           VEN                = null)
+                                        String?                           VEN                = null,
+                                        SshFPSettings?                    SshFP              = null)
         {
 
             Id        = null;
@@ -1937,6 +1941,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             if (!ConnectionEntry.ValidateSshTrust(SshTrust?.TrustOnFirstUse, SshTrust?.OnPinMismatch, SshTrust?.ProbationSeconds,
                                                   out var trustOnFirstUse, out var onPinMismatch, out var probationTime, out Error))
+                return false;
+
+            if (!ConnectionEntry.ValidateSshFP(SshFP, SSHFPExtensions.DefaultLevel, SSHFPExtensions.DefaultUpdates, [],
+                                               out var sshfpLevel, out var sshfpUpdates, out var sshfpPins, out Error))
                 return false;
 
             if (!ConnectionEntry.ValidateServerKeyPins(url, ServerKeyPins, out var serverKeyPins, out Error))
@@ -2011,6 +2019,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                 SshTrustOnFirstUse         = url.Scheme == URIScheme.ssh ? trustOnFirstUse : SshTrustOnFirstUse.None,
                                 SshOnPinMismatch           = url.Scheme == URIScheme.ssh ? onPinMismatch   : SshOnPinMismatch.Refuse,
                                 SshProbationTime           = probationTime,
+                                SshFPLevel                 = sshfpLevel,
+                                SshFPUpdates               = sshfpUpdates,
+                                SshFPHostKeyPins           = url.Scheme == URIScheme.ssh ? sshfpPins : [],
                                 ServerKeyPins              = serverKeyPins,
                                 RawPublicKeys              = rawPublicKeys,
                                 TrustOnFirstUse            = keyTrustOnFirstUse,
@@ -2092,12 +2103,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                            String?                          OCPIVersion            = null,
                                            String?                          OpenADRBinding         = null,
                                            String?                          VEN                    = null,
-                                           String?                          Origin                 = null)
+                                           String?                          Origin                 = null,
+                                           SshFPSettings?                   SshFP                  = null)
 
             => TryUpdateConnection(Id, Description, URL, ConnectionType, AutoConnect, AuthenticationId, CertificateId,
                                    out Error, out _, OCPPVersion, SshHostKey, SshHostKeyAsShown, SshTrust,
                                    ServerKeyPins, ServerKeyPinsAsShown, KeyPinTrust, Pins, HTTPVersion, Encoding, SignatureFormats, Identities,
-                                   Inbound, RemoteNodeId, OCPIVersion, OpenADRBinding, VEN, Origin);
+                                   Inbound, RemoteNodeId, OCPIVersion, OpenADRBinding, VEN, Origin, SshFP);
 
         /// <summary>
         /// Change one connection - and say whether a refusal was the file's
@@ -2147,7 +2159,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                                            String?                          OCPIVersion            = null,
                                            String?                          OpenADRBinding         = null,
                                            String?                          VEN                    = null,
-                                           String?                          Origin                 = null)
+                                           String?                          Origin                 = null,
+                                           SshFPSettings?                   SshFP                  = null)
         {
 
             // Asked before the lock: see ConnectedNow.
@@ -2227,6 +2240,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
                 if (!CheckReferences(AuthenticationId, CertificateId, Identities, url.Scheme == URIScheme.ssh,
                                      out var authenticationId, out var identities, out Error))
+                    return false;
+
+                if (!ConnectionEntry.ValidateSshFP(SshFP, entry.SshFPLevel, entry.SshFPUpdates, entry.SshFPHostKeyPins,
+                                                   out var sshfpLevel, out var sshfpUpdates, out var sshfpPins, out Error))
                     return false;
 
                 // A host key kept goes with a connection that is no longer
@@ -2402,6 +2419,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                     entry.SshHostKeysVersion  = 0;
 
                 entry.SshHostKey          = hostKey;
+
+                // Kept where the change does not say. A host key adopted from
+                // SSHFP records was shown by the server at that host and port:
+                // it goes with a server elsewhere, and with an ssh:// connection
+                // that is no longer one (SSHFP has no port, so another port is
+                // another server under the same records).
+                entry.SshFPLevel          = sshfpLevel;
+                entry.SshFPUpdates        = sshfpUpdates;
+                entry.SshFPHostKeyPins    = url.Scheme != URIScheme.ssh
+                                                ? []
+                                                : SshFP is { SaysAdoptedPins: true } || SameSshServer(was.URL, url)
+                                                      ? sshfpPins
+                                                      : [];
 
                 if (url.Scheme != URIScheme.ssh)
                 {
@@ -2685,6 +2715,85 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             }
 
         }
+
+        #endregion
+
+        #region TryAdoptSshFPHostKeyPins(Id, URL, Before, Now, out Error)
+
+        /// <summary>
+        /// Write down the host keys an ssh:// connection adopted from SSHFP
+        /// records in a login that worked - first, or in place of those
+        /// adopted before. Nothing where the connection changed meanwhile: it
+        /// goes elsewhere, is held to host keys or CAs somebody configured, no
+        /// longer looks SSHFP records up, or adopted others since.
+        /// </summary>
+        /// <remarks>
+        /// What it learned on first use and what waited for an admin go: the
+        /// DNS names its server now. It is no other server, so the connection
+        /// goes on as it is.
+        /// </remarks>
+        /// <param name="Id">The connection.</param>
+        /// <param name="URL">Where it went when it was connected to.</param>
+        /// <param name="Before">The host keys adopted before, as the handshake found them.</param>
+        /// <param name="Now">The host keys adopted from now on.</param>
+        /// <param name="Error">Why they were not written down - nothing where they were not to be.</param>
+        /// <returns>Whether they were written down.</returns>
+        public Boolean TryAdoptSshFPHostKeyPins(String                 Id,
+                                                URL                    URL,
+                                                IReadOnlyList<String>  Before,
+                                                IReadOnlyList<String>  Now,
+                                                out String?            Error)
+        {
+
+            Error = null;
+
+            lock (updateLock)
+            {
+
+                if (!connections.TryGetValue(Id, out var entry)                         ||
+                    entry.URL != URL                                                    ||
+                    entry.URL.Scheme != URIScheme.ssh                                   ||
+                    entry.SshHostKey is not null                                        ||
+                    entry.SshFPLevel == SSHFPLevel.Off                                  ||
+                    !entry.SshFPHostKeyPins.SequenceEqual(Before, StringComparer.Ordinal))
+                {
+                    return false;
+                }
+
+                var was = entry.Copy();
+
+                entry.SshFPHostKeyPins    = Now;
+                entry.SshLearnedHostKey   = null;
+                entry.SshLearnedAt        = null;
+                entry.SshAwaitingHostKey  = null;
+                entry.SshAwaitingSince    = null;
+
+                if (!TrySaveConnections(out Error))
+                {
+                    connections[Id] = was;
+                    return false;
+                }
+
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) SameSshServer(Was, Now)
+
+        /// <summary>
+        /// Whether two ssh:// URLs go to the same server: the same host and
+        /// the same port.
+        /// </summary>
+        private static Boolean SameSshServer(URL Was, URL Now)
+
+            => Was.Scheme == URIScheme.ssh &&
+               Now.Scheme == URIScheme.ssh &&
+               String.Equals(Was.Host.ToString().TrimEnd('.'), Now.Host.ToString().TrimEnd('.'), StringComparison.OrdinalIgnoreCase) &&
+               (Was.Port ?? IPPort.SSH) == (Now.Port ?? IPPort.SSH);
 
         #endregion
 
@@ -3716,6 +3825,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                Was.SshTrustOnFirstUse  != Now.SshTrustOnFirstUse  ||
                Was.SshOnPinMismatch    != Now.SshOnPinMismatch    ||
                Was.SshProbationTime    != Now.SshProbationTime    ||
+
+               // How SSHFP records are taken, and the host keys adopted from
+               // them where somebody edits them: adopting one is no edit, and
+               // connects nothing again - see TryAdoptSshFPHostKeyPins.
+               Was.SshFPLevel          != Now.SshFPLevel          ||
+               Was.SshFPUpdates        != Now.SshFPUpdates        ||
+               !Was.SshFPHostKeyPins.SequenceEqual(Now.SshFPHostKeyPins) ||
+
 
                // The key pins someone edits. Learning one and taking a signed
                // pin set are no edit and connect nothing again: a rejected pin set

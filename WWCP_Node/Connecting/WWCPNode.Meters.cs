@@ -401,6 +401,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return null;
             }
 
+            await SSHFPBeforeConnecting(Connection, trust, CancellationToken);
+
             Log.Info($"Connecting to {Where} as an energy meter over Modbus over SSH, signing in with {says}; {WhatItBelieves(trust)}.", "modbus", "connections", "ssh");
 
             // Where it went when it was connected to: a host key is written
@@ -455,6 +457,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                       login with { DNSClient = login.DNSClient ?? NameResolver },
                                       CancellationToken
                                   );
+
+                AdoptSSHFPHostKey(Connection, Connection.URL, trust);
 
                 var channel  = await sshClient.OpenSubsystem(ModbusWireNames.SshSubsystem, CancellationToken);
                 var client   = sshClient;

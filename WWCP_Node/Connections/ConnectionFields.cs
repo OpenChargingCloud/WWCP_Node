@@ -102,6 +102,36 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         #endregion
 
 
+        #region SshFPOf(JSON)
+
+        /// <summary>
+        /// How an ssh:// connection takes SSHFP records: "sshfp",
+        /// "sshfpUpdates" and "sshfpHostKeyPins"; null where nothing of it is
+        /// said. "sshfpHostKeyPins" said as null or [] forgets them.
+        /// </summary>
+        public static SshFPSettings? SshFPOf(JObject JSON)
+        {
+
+            var pins = JSON.Property("sshfpHostKeyPins");
+
+            if (JSON["sshfp"] is null && JSON["sshfpUpdates"] is null && pins is null)
+                return null;
+
+            return new SshFPSettings(JSON.Value<String>("sshfp"),
+                                     JSON.Value<String>("sshfpUpdates"),
+                                     pins is not null,
+                                     pins?.Value switch {
+                                         JArray array                    => [.. array.Select(pin => pin.Type == JTokenType.String ? pin.Value<String>()! : pin.ToString())],
+                                         JValue { Type: JTokenType.Null } => [],
+                                         JToken token                    => [ token.ToString() ],
+                                         _                               => []
+                                     });
+
+        }
+
+        #endregion
+
+
         #region (private static) SecondsOf(Probation)
 
         // A number, a number written as a text, nothing - and -1 for what

@@ -409,6 +409,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return null;
             }
 
+            await SSHFPBeforeConnecting(Connection, trust, CancellationToken);
+
             Log.Info($"Connecting to {Where} as a PKI over SSH ({PKIWireNames.SshSubsystem}), signing in with {says}; {WhatItBelieves(trust)}.", "pki", "connections", "ssh");
 
             sshTrusts[Connection.Id] = trust;
@@ -424,6 +426,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                       login with { DNSClient = login.DNSClient ?? NameResolver },
                                       CancellationToken
                                   );
+
+                AdoptSSHFPHostKey(Connection, Connection.URL, trust);
 
                 var subsystem  = await sshClient.OpenSubsystem(PKIWireNames.SshSubsystem, CancellationToken);
                 var client     = sshClient;

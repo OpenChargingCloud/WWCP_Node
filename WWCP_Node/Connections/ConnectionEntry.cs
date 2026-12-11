@@ -2092,6 +2092,53 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
+        #region (static) ValidateSshFP(Settings, Level, Updates, AdoptedPins, out ...Level, out ...Updates, out ...AdoptedPins, out Error)
+
+        /// <summary>
+        /// How an ssh:// connection takes SSHFP records from now on: what the
+        /// settings say, and what they do not say as it was - or the one
+        /// sentence that says what is wrong with them.
+        /// </summary>
+        public static Boolean ValidateSshFP(SshFPSettings?                    Settings,
+                                            SSHFPLevel                        Level,
+                                            SSHFPUpdates                      Updates,
+                                            IReadOnlyList<String>             AdoptedPins,
+                                            out SSHFPLevel                    NewLevel,
+                                            out SSHFPUpdates                  NewUpdates,
+                                            out IReadOnlyList<String>         NewAdoptedPins,
+                                            [NotNullWhen(false)] out String?  Error)
+        {
+
+            NewLevel        = Level;
+            NewUpdates      = Updates;
+            NewAdoptedPins  = AdoptedPins;
+            Error           = null;
+
+            if (Settings is null)
+                return true;
+
+            if (Settings.Level is String level && !SSHFPExtensions.TryParse(level, out NewLevel))
+            {
+                Error = $"'{level}' says nothing of SSHFP records: it is \"off\", \"any\", \"resolver\" or \"dnssec\".";
+                return false;
+            }
+
+            if (Settings.Updates is String updates && !SSHFPExtensions.TryParse(updates, out NewUpdates))
+            {
+                Error = $"'{updates}' says nothing of changed SSHFP records: it is \"keep\", \"follow\" or \"followAndReport\".";
+                return false;
+            }
+
+            if (Settings.SaysAdoptedPins &&
+                !SSHFPRules.TryParsePins(Settings.AdoptedPins, "sshfpHostKeyPins", out NewAdoptedPins, out Error))
+                return false;
+
+            return true;
+
+        }
+
+        #endregion
+
         #region (static) ValidateServerKeyPins(URL, Text, out Pins, out Error)
 
         /// <summary>

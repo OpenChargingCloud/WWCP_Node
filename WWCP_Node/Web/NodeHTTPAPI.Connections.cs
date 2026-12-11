@@ -365,7 +365,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                                                        json.Value<String>(ConnectionEntry.RemoteNodeIdKey),
                                                        OCPIVersion:     json.Value<String>(ConnectionEntry.OCPIVersionKey),
                                                        OpenADRBinding:  json.Value<String>(ConnectionEntry.OpenADRBindingKey),
-                                                       VEN:             json.Value<String>(ConnectionEntry.VENKey)))
+                                                       VEN:             json.Value<String>(ConnectionEntry.VENKey),
+                                                       SshFP:           ConnectionFields.SshFPOf(json)))
             {
                 return NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved);
             }
@@ -437,7 +438,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                                                           OCPIVersion:     json.Value<String>(ConnectionEntry.OCPIVersionKey),
                                                           OpenADRBinding:  json.Value<String>(ConnectionEntry.OpenADRBindingKey),
                                                           VEN:             json.Value<String>(ConnectionEntry.VENKey),
-                                                          Origin:          ChangeOrigin.Web(user.Id.ToString())))
+                                                          Origin:          ChangeOrigin.Web(user.Id.ToString()),
+                                                          SshFP:           ConnectionFields.SshFPOf(json)))
             {
                 return NotChanged(Request, HTTPStatusCode.BadRequest, error, notSaved);
             }

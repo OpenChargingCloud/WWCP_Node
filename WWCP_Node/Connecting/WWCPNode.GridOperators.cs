@@ -468,6 +468,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return null;
             }
 
+            await SSHFPBeforeConnecting(Connection, trust, CancellationToken);
+
             var subsystem = OpenADRWireNames.SshSubsystemOf(Connection.OpenADRBinding);
 
             Log.Info($"Connecting to {Where} as a grid operator over OpenADR over SSH ({subsystem}), signing in with {says}; {WhatItBelieves(trust)}.", "openadr", "connections", "ssh");
@@ -485,6 +487,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                       login with { DNSClient = login.DNSClient ?? NameResolver },
                                       CancellationToken
                                   );
+
+                AdoptSSHFPHostKey(Connection, Connection.URL, trust);
 
                 var channel  = await sshClient.OpenSubsystem(subsystem, CancellationToken);
                 var client   = sshClient;
@@ -689,6 +693,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return null;
             }
 
+            await SSHFPBeforeConnecting(Connection, trust, CancellationToken);
+
             var subsystem = OpenADRWireNames.SshSubsystemOf(Connection.OpenADRBinding);
 
             Log.Info($"Connecting to {Where} as a grid operator over OpenADR over SSH ({subsystem}), signing in with {says}; {WhatItBelieves(trust)}.", "openadr", "connections", "ssh");
@@ -707,6 +713,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                       login with { DNSClient = login.DNSClient ?? NameResolver },
                                       CancellationToken
                                   );
+
+                AdoptSSHFPHostKey(Connection, Connection.URL, trust);
 
                 var ssh    = sshClient;
                 var ended  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

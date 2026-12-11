@@ -46,6 +46,7 @@ using cloud.charging.open.protocols.WWCP.Node.Connections;
 using cloud.charging.open.protocols.WWCP.Node.KeyPins;
 
 using cloud.charging.open.protocols.WWCP.Node.Certificates;
+using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 
 #endregion
 
@@ -953,6 +954,93 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (protected static) SshFPMayName(Connection)
+
+        /// <summary>
+        /// Whether SSHFP records may name the host key of an ssh:// connection's
+        /// server: it looks them up, and either adopted a key from them before
+        /// or is dialled by a name that can have records - not an address, and
+        /// not a name of Multicast DNS.
+        /// </summary>
+        protected static Boolean SshFPMayName(ConnectionEntry Connection)
+
+            => Connection.SshFPLevel != SSHFPLevel.Off &&
+               (Connection.SshFPHostKeyPins.Count > 0 || SSHFPRules.HasRecords(Connection.URL.Host.ToString()));
+
+        #endregion
+
+        #region (protected) SSHFPBeforeConnecting(Connection, Trust, CancellationToken)
+
+        /// <summary>
+        /// Look up the SSHFP records of an ssh:// connection's server before it
+        /// is connected to, where its trust asks for them - see
+        /// <see cref="SshHostKeyTrust.NeedsSSHFPLookup"/> -, and hand the
+        /// answer to its trust. A lookup that fails is an answer that does
+        /// not count, never a connection that fails.
+        /// </summary>
+        protected async Task SSHFPBeforeConnecting(ConnectionEntry    Connection,
+                                                   SshHostKeyTrust    Trust,
+                                                   CancellationToken  CancellationToken)
+        {
+
+            if (!Trust.NeedsSSHFPLookup)
+                return;
+
+            try
+            {
+                Trust.SSHFPAnswer = await LookUpSSHFPAsync(Trust.Host, Trust.SSHFP, null, CancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception e)
+            {
+                Trust.SSHFPAnswer = SSHFPAnswer.None(Trust.Host, $"its SSHFP records could not be looked up: {e.Message}");
+            }
+
+            if (Trust.SSHFPAnswer is { Bogus: true } bogus)
+                Log.Warning($"'{Connection.Description.FirstText()}': {bogus.Why}.", TagsOf(Connection, "connections", "ssh", "sshfp", "security"));
+
+        }
+
+        #endregion
+
+        #region (protected) AdoptSSHFPHostKey(Connection, ConnectedURL, Trust)
+
+        /// <summary>
+        /// Write down the host key the SSHFP rules adopted in the handshake of
+        /// a login that worked - first, or in place of those adopted before -,
+        /// and say so: in the metrological log, and to whoever listens.
+        /// </summary>
+        /// <param name="Connection">The connection.</param>
+        /// <param name="ConnectedURL">Where it went when it was connected to: nothing is written for wherever it was changed to since.</param>
+        /// <param name="Trust">Its trust.</param>
+        protected void AdoptSSHFPHostKey(ConnectionEntry  Connection,
+                                         URL              ConnectedURL,
+                                         SshHostKeyTrust  Trust)
+        {
+
+            if (Trust.TakeSSHFPAdoption() is not SSHFPJudgement judgement)
+                return;
+
+            if (Connections.TryAdoptSshFPHostKeyPins(Connection.Id, ConnectedURL, judgement.Before, judgement.AdoptedPins, out var notWritten))
+                SSHFPPinsAdopted(SSHFPClient.Connection,
+                                 Connection.Id,
+                                 Trust.Host,
+                                 judgement,
+                                 $"The connection '{Connection.Description.FirstText()}' ({ConnectedURL})",
+                                 TagsOf(Connection, "connections", "ssh"));
+
+            else if (notWritten is not null)
+                Log.Warning($"'{Connection.Description.FirstText()}' is held to the host key {String.Join(", ", judgement.AdoptedPins)} from SSHFP " +
+                            $"records, and it could not be written down: {notWritten}.",
+                            TagsOf(Connection, "connections", "ssh", "sshfp", "security"));
+
+        }
+
+        #endregion
+
         #region (private) SshLoginOf(Connection, Key, out Login, out Trust, out Says, out Error)
 
         /// <summary>
@@ -1003,13 +1091,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return false;
             }
 
+            // SSHFP records may name the host key of a server dialled by a
+            // name, where nothing is configured for it (white paper "SSH Host
+            // Key Fingerprints in the DNS"): looked up before it is connected.
             if (!ForTest                                                   &&
                 Connection.SshHostKey         is null                      &&
                 Connection.SshLearnedHostKey  is null                      &&
-                Connection.EffectiveSshTrustOnFirstUse == SshTrustOnFirstUse.None)
+                Connection.EffectiveSshTrustOnFirstUse == SshTrustOnFirstUse.None &&
+                !SshFPMayName(Connection))
             {
-                Error = "it pins no host key and does not trust on first use, so nothing says which server to believe: pin its host key - " +
-                        "the connection test shows it - or let it learn the first one, on probation";
+                Error = "it pins no host key and does not trust on first use, and no SSHFP records can name one, so nothing says which server " +
+                        "to believe: pin its host key - the connection test shows it -, let it look up the SSHFP records of a server dialled " +
+                        "by its name, or let it learn the first one, on probation";
                 return false;
             }
 
@@ -1088,7 +1181,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                          Connection.URL.Port ?? IPPort.Parse(22),
                          Awaiting:  ForTest ? null : Connection.SshAwaitingHostKey,
                          CAs:       Connection.SshHostCAs,
-                         Clock:     TimeProvider
+                         Clock:     TimeProvider,
+                         // A test believes the first host key shown: it looks
+                         // up nothing, and writes nothing down.
+                         SSHFP:         ForTest ? SSHFPLevel.Off : Connection.SshFPLevel,
+                         SSHFPUpdates:  Connection.SshFPUpdates,
+                         AdoptedPins:   Connection.SshFPHostKeyPins
                      );
 
             // A host certificate is evidence of whom the station talks to: the
@@ -1306,6 +1404,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return;
             }
 
+            await SSHFPBeforeConnecting(Connection, trust, CancellationToken);
+
             // Where it went when it was connected to: a first host key is written
             // down for this one, and not for wherever it was changed to since.
             var connectedURL = Connection.URL;
@@ -1502,6 +1602,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                      (Trust.OnPinMismatch != SshOnPinMismatch.Refuse && !Trust.PasswordMayBeSent
                           ? $", and another one is believed all the same ({Trust.OnPinMismatch})"
                           : "")
+                   : Trust.AdoptedPins.Count > 0 && Trust.SSHFP != SSHFPLevel.Off
+                         ? $"its server must show the host key adopted from SSHFP records ({String.Join(", ", Trust.AdoptedPins)})" +
+                           (Trust.SSHFPUpdates != SSHFPUpdates.Keep ? ", or another one its SSHFP records name now" : "")
+                   : Trust.NeedsSSHFPLookup && Trust.SSHFPAnswer is SSHFPAnswer answer && answer.CountsFor(Trust.SSHFP)
+                         ? $"its server must show a host key its SSHFP records name ({String.Join(", ", answer.Fingerprints)})"
                    : Trust.Learned is String learned
                          ? $"its server must show the host key learned on its first connection ({learned}), which is on probation"
                          : "no host key is pinned, so the first one its server shows is learned, on probation until a signed pin set confirms it";
@@ -1595,6 +1700,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 probations.Remove(connection);
 
+                // The client comes back by itself: by SSHFP records not older
+                // than the drop, where it follows them.
+                if (!IsLetGo(Client))
+                    _ = SSHFPBeforeConnecting(Connection, Trust, CancellationToken.None);
+
                 if (!IsLetGo(Client))
                     Fail(Connection, ConnectionStatus.Lost,
                          $"'{Connection.Description.FirstText()}' was lost ({close.Code?.ToString() ?? "without a word"}" +
@@ -1655,6 +1765,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 else if (nextAttemptIn is TimeSpan delay)
                 {
+                    _ = SSHFPBeforeConnecting(Connection, Trust, CancellationToken.None);
                     Log.Debug($"'{Connection.Description.FirstText()}': trying again in {delay.TotalSeconds:F1} s (attempt {attempt + 1}).", TagsOf(Connection, "connections"));
                     NextAttempt(Connection, attempt + 1, delay);
                 }
@@ -1689,6 +1800,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                   WWCPSshClient         Client,
                                   SshMessageConnection? Current)
         {
+
+            // A host key the SSHFP rules adopted is pinned, and nothing is
+            // learned then.
+            AdoptSSHFPHostKey(Connection, ConnectedURL, Trust);
 
             if (!Trust.OnProbation || Trust.Learned is not String learned)
                 return;

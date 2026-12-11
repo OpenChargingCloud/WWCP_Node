@@ -519,6 +519,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return new MeterQueryAnswer("ssh", "New", "NotApplicable", SignedInAs: SignIn.ToString(),
                                             Error: $"The connection '{Connection.Id}' cannot sign in: {wrong}.");
 
+            await SSHFPBeforeConnecting(Connection, trust, CancellationToken);
+
             var hadPassword = login.Password is not null || login.KeyboardInteractive is not null || login.SessionBoundTOTP is not null;
             var keys        = login.Credentials ?? [];
 
@@ -591,6 +593,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                       login with { DNSClient = login.DNSClient ?? NameResolver, ConnectTimeout = Timeout },
                                       timeout.Token
                                   );
+
+                AdoptSSHFPHostKey(Connection, Connection.URL, trust);
 
                 var channel  = await sshClient.OpenSubsystem(ModbusWireNames.SshSubsystem, timeout.Token);
                 var modbus   = ModbusTCPClient.Over(channel.AsStream());
