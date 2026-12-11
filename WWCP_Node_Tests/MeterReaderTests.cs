@@ -194,7 +194,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                     [ CertificateUsages.Meter ], out _, out var error, out _),
                            Is.True, error);
 
-        private MeterReader Reader(WWCPNode Node, MeterEndpoint Endpoint, ServerPins? Pins = null)
+        private MeterReader Reader(WWCPNode Node, MeterEndpoint Endpoint, ServerPins? Pins = null, TimeSpan? ReadInterval = null, TimeSpan? StaleAfter = null)
 
             => new ("grid-1",
                     Endpoint,
@@ -203,8 +203,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                     (certificate, chain, errors) => Node.JudgeMeter(Endpoint, Pins, certificate, chain, errors),
                     Node.Log,
                     Node.TimeProvider,
-                    ReadInterval:   TimeSpan.FromMilliseconds(100),
-                    RetryInterval:  TimeSpan.FromMilliseconds(200));
+                    ReadInterval:   ReadInterval ?? TimeSpan.FromMilliseconds(100),
+                    RetryInterval:  TimeSpan.FromMilliseconds(200),
+                    StaleAfter:     StaleAfter);
 
         private static async Task<String?> StateWithin(MeterReader Reader, String State, TimeSpan Within)
         {
@@ -264,6 +265,96 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Assert.That(MeterSettings.TryParse(Newtonsoft.Json.Linq.JObject.Parse("""{ "host": "10.0.0.5", "identities": "abc" }"""), "meters[1]", out _, out error), Is.False);
             Assert.That(error, Does.Contain("meters[1].identities"));
+
+        }
+
+        #endregion
+
+        #region APurposeAndAReadingTimeout_AreReadAndWritten()
+
+        /// <summary>
+        /// What a meter is read for and how long a reading of it counts (white
+        /// paper "Secure Modbus", section 9.7.3): read in any case, written
+        /// only where they are not the default, and refused where they are
+        /// none.
+        /// </summary>
+        [Test]
+        public void APurposeAndAReadingTimeout_AreReadAndWritten()
+        {
+
+            var entry = Newtonsoft.Json.Linq.JObject.Parse("""{ "id": "grid-1", "host": "10.0.0.5", "purpose": "GRIDconnection", "readingTimeout": 30 }""");
+
+            Assert.That(MeterSettings.TryParse(entry, "meters[0]", out var settings, out var error), Is.True, error);
+
+            Assert.Multiple(() => {
+                Assert.That(settings!.Purpose,       Is.EqualTo(MeterPurpose.GridConnection));
+                Assert.That(settings.ReadingTimeout, Is.EqualTo(TimeSpan.FromSeconds(30)));
+            });
+
+            var written = new Newtonsoft.Json.Linq.JObject();
+            settings!.WriteInto(written);
+
+            Assert.Multiple(() => {
+                Assert.That(written["purpose"]?.ToString(),         Is.EqualTo("gridConnection"));
+                Assert.That(written["readingTimeout"]?.ToString(),  Is.EqualTo("30"));
+                Assert.That(settings.SameReadingAs(settings with { Purpose = MeterPurpose.Generation }),       Is.True,  "a change of the purpose alone changes how it is read");
+                Assert.That(settings.SameReadingAs(settings with { ReadingTimeout = TimeSpan.FromSeconds(5) }), Is.False, "a reader keeps how long a reading counts");
+            });
+
+            var plain = new Newtonsoft.Json.Linq.JObject();
+            (settings with { Purpose = MeterPurpose.Other, ReadingTimeout = null }).WriteInto(plain);
+
+            Assert.That(plain.ContainsKey("purpose") || plain.ContainsKey("readingTimeout"), Is.False, "the defaults were written");
+
+            foreach (var (wrong, key) in new[] { ("""{ "host": "10.0.0.5", "purpose": "load" }""",        "meters[2].purpose"),
+                                                 ("""{ "host": "10.0.0.5", "purpose": 1 }""",             "meters[2].purpose"),
+                                                 ("""{ "host": "10.0.0.5", "readingTimeout": 0 }""",      "meters[2].readingTimeout"),
+                                                 ("""{ "host": "10.0.0.5", "readingTimeout": 3601 }""",   "meters[2].readingTimeout"),
+                                                 ("""{ "host": "10.0.0.5", "readingTimeout": "30" }""",   "meters[2].readingTimeout") })
+            {
+                Assert.That(MeterSettings.TryParse(Newtonsoft.Json.Linq.JObject.Parse(wrong), "meters[2]", out _, out error), Is.False, wrong);
+                Assert.That(error, Does.Contain(key));
+            }
+
+        }
+
+        #endregion
+
+        #region AReadingThatNoLongerCounts_MakesTheMeterUnreachable()
+
+        /// <summary>
+        /// A meter whose last reading is older than it counts is unreachable,
+        /// with no reading - whatever its reading loop is waiting for (section
+        /// 9.7.3) - and reading again once it is read again.
+        /// </summary>
+        [Test]
+        public async Task AReadingThatNoLongerCounts_MakesTheMeterUnreachable()
+        {
+
+            var node = Node();
+
+            ImportRoot(node);
+            ImportIdentity(node, SunSpecRoles.ReadOnly);
+
+            // Read every 3 seconds, a reading counting for 400 ms: between two
+            // readings the meter is unreachable.
+            await using var reader = Reader(node, new MeterEndpoint("127.0.0.1", port), ReadInterval: TimeSpan.FromSeconds(3), StaleAfter: TimeSpan.FromMilliseconds(400));
+
+            Assert.That(reader.StaleAfter, Is.EqualTo(TimeSpan.FromMilliseconds(400)));
+
+            reader.Start();
+
+            Assert.That(await StateWithin(reader, "reading",     TimeSpan.FromSeconds(15)), Is.EqualTo("reading"));
+            Assert.That(await StateWithin(reader, "unreachable", TimeSpan.FromSeconds(2)),  Is.EqualTo("unreachable"));
+
+            Assert.Multiple(() => {
+                Assert.That(reader.State,    Is.EqualTo("unreachable"));
+                Assert.That(reader.Reading,  Is.Null, "a reading that no longer counts was given");
+            });
+
+            Assert.That(await StateWithin(reader, "reading",     TimeSpan.FromSeconds(6)),  Is.EqualTo("reading"), "read again, it did not count again");
+
+            await node.DisposeAsync();
 
         }
 

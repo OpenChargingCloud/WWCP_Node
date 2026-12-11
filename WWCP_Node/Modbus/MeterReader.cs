@@ -207,8 +207,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Modbus
         public TimeSpan       RetryInterval     { get; }
 
         /// <summary>
+        /// How long its last reading counts without a new one: as configured,
+        /// or three readings' worth and a timeout (white paper "Secure Modbus",
+        /// section 9.7.3).
+        /// </summary>
+        public TimeSpan       StaleAfter        { get; }
+
+        /// <summary>
         /// What it said when it was last read, as long as that was recently
-        /// enough to still be true - three readings' worth; null otherwise.
+        /// enough to still be true - within <see cref="StaleAfter"/>; null
+        /// otherwise.
         /// </summary>
         public MeterReading?  Reading
         {
@@ -219,12 +227,35 @@ namespace cloud.charging.open.protocols.WWCP.Node.Modbus
 
                 return current.Reading is MeterReading reading &&
                        current.State == "reading"              &&
-                       timeProvider.GetUtcNow() - reading.At <= 3 * ReadInterval + DefaultTimeout
+                       !IsStale(reading)
                            ? reading
                            : null;
 
             }
         }
+
+        /// <summary>
+        /// How the meter stands: what its reading loop says, except that a
+        /// meter being read whose last reading no longer counts is
+        /// "unreachable" - it does not answer, whatever the loop is waiting
+        /// for.
+        /// </summary>
+        public String         State
+        {
+            get
+            {
+
+                var current = state;
+
+                return current.State == "reading" && (current.Reading is not MeterReading reading || IsStale(reading))
+                           ? "unreachable"
+                           : current.State;
+
+            }
+        }
+
+        private Boolean IsStale(MeterReading Reading)
+            => timeProvider.GetUtcNow() - Reading.At > StaleAfter;
 
         #endregion
 
@@ -244,6 +275,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Modbus
         /// <param name="RetryInterval">How long after a failure it is tried again.</param>
         /// <param name="DNSClient">The DNS client a meter's host name is resolved with: the node's. Without one, only an IP address or "localhost" is reached - the resolver of the operating system is never asked.</param>
         /// <param name="OverConnection">How a request goes over a connection of the node to an energy meter, for a meter read over a WebSocket or over SSH.</param>
+        /// <param name="StaleAfter">How long its last reading counts without a new one; null for three read intervals and a timeout.</param>
         public MeterReader(String                                                               Id,
                          MeterEndpoint                                                        Endpoint,
                          String                                                               About,
@@ -254,7 +286,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Modbus
                          TimeSpan?                                                            ReadInterval   = null,
                          TimeSpan?                                                            RetryInterval  = null,
                          IDNSClient?                                                          DNSClient      = null,
-                         ExchangeOverConnection?                                              OverConnection = null)
+                         ExchangeOverConnection?                                              OverConnection = null,
+                         TimeSpan?                                                            StaleAfter     = null)
         {
 
             this.dnsClient      = DNSClient;
@@ -269,6 +302,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Modbus
             this.timeProvider   = TimeProvider;
             this.ReadInterval   = ReadInterval  ?? DefaultReadInterval;
             this.RetryInterval  = RetryInterval ?? DefaultRetryInterval;
+            this.StaleAfter     = StaleAfter    ?? 3 * this.ReadInterval + DefaultTimeout;
             this.state          = new MeterState("connecting", TimeProvider.GetUtcNow(), null, null, null);
 
         }
@@ -317,7 +351,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Modbus
 
             return new JObject(
                        new JProperty("endpoint",    Endpoint.ToJSON()),
-                       new JProperty("state",       current.State),
+                       new JProperty("state",       current.State == "reading" && (current.Reading is not MeterReading last || IsStale(last))
+                                                        ? "unreachable"
+                                                        : current.State),
                        new JProperty("since",       current.Since.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")),
                        new JProperty("error",       current.Error),
                        new JProperty("connection",  current.Connection),
