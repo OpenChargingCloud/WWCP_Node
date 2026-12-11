@@ -189,7 +189,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // node's own subscriptions, which go on through the proxy.
                 var server = new HermodDNSServer(
                                  new ForwardingDNSRequestHandler(() => DNSClient),
-                                 await WithoutOwnSubscriptionWatcherAsync(NameServerOptionsForSSHLogins)
+                                 await WithoutOwnSubscriptionWatcherAsync(DNSPushServerOptions)
                              );
 
                 TellOfDNSPush(server);
@@ -203,7 +203,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 catch (ArgumentException)
                 {
 
-                    await StopDNSPushUpstream();
+                    if (ocppPushNameServer is null)
+                        await StopDNSPushUpstream();
 
                     // A kind that answers DNS-over-SSH itself - a name server - has it already.
                     var said = $"Names are not passed on for the SSH logins (ssh.dns): this {Kind.Name} serves {HermodDNSServer.SSHSubsystemName} itself.";
@@ -270,7 +271,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 }
             }
 
-            await StopDNSPushUpstream();
+            // The connections below may still subscribe through it.
+            if (ocppPushNameServer is null)
+                await StopDNSPushUpstream();
 
         }
 
@@ -419,6 +422,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // The node's own subscriptions first: they are not made anew without
                 // the proxy, as the node stops.
                 await StopDNSSubscriptionsAsync();
+
+                if (ocppPushNameServer is not null)
+                    await StopServingDNSPushOverOCPPAsync();
 
                 if (loginNameServer is not null)
                     await StopServingNamesToSSHLogins();

@@ -81,9 +81,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
         /// <summary>
         /// "push" and "pushPort" of one entry of "dns.servers"; null where it says
-        /// neither. Over TLS and SSH alone, and "pushPort" over TLS alone: over SSH the
-        /// subscription goes in the channel the queries go in, and DNS Push over OCPP
-        /// is not built yet.
+        /// neither. Over TLS, SSH and OCPP alone, and "pushPort" over TLS alone: over
+        /// SSH the subscription goes in the channel the queries go in, over OCPP in
+        /// SubscribeDNS on the connection the queries go over.
         /// </summary>
         /// <param name="JSON">The entry.</param>
         /// <param name="Path">Where it is, for the error, e.g. "dns.servers[2]".</param>
@@ -108,9 +108,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (push is null && pushPort is null)
                 return true;
 
-            if (push == true && Server.Transport is not (DNSTransport.TLS or DNSTransport.SSH))
+            if (push == true && Server.Transport is not (DNSTransport.TLS or DNSTransport.SSH or DNSTransport.Delegated))
             {
-                Error = $"'{Path}.{PushKey}': a node subscribes at a name server over TLS or SSH, and this one is asked over {TransportOf(Server)}.";
+                Error = $"'{Path}.{PushKey}': a node subscribes at a name server over TLS, SSH or OCPP, and this one is asked over {TransportOf(Server)}.";
                 return false;
             }
 

@@ -167,7 +167,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             => dnsOCPP.TryGetValue(Server, out var ocpp)
                    ? ocpp.ServerConfig((queries, timeout, context, cancellationToken) => AskOverConnectionAsync(ocpp, queries, timeout, context, cancellationToken),
-                                       Server.QueryTimeout)
+                                       Server.QueryTimeout,
+                                       DSOOf(ocpp))
                    : Server;
 
         #endregion

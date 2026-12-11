@@ -182,13 +182,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         /// </summary>
         /// <param name="Send">How its batches are sent; null for one that is only compared, never asked.</param>
         /// <param name="QueryTimeout">How long one query to it may take.</param>
-        public DNSServerConfig ServerConfig(DNSBatchSender?  Send          = null,
-                                            TimeSpan?        QueryTimeout  = null)
+        /// <param name="DSO">The DSO session over its connection, which carries its subscriptions (white paper "DNS Push for OCPP", section 4.3); null for none.</param>
+        public DNSServerConfig ServerConfig(DNSBatchSender?   Send          = null,
+                                            TimeSpan?         QueryTimeout  = null,
+                                            DNSDelegatedDSO?  DSO           = null)
 
             => DNSServerConfig.Delegated(
                    Name,
                    Send ?? Unbound,
-                   QueryTimeout
+                   QueryTimeout,
+                   DSO: DSO
                );
 
         /// <summary>

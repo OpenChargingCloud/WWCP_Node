@@ -2266,6 +2266,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
         protected void SendWhatWaits(ConnectionEntry Connection)
         {
 
+            // Its DSO sessions as well: what they subscribed to is subscribed
+            // to again (white paper "DNS Push for OCPP", section 4.3).
+            DNSPushConnectionReady(Connection);
+
             Task sending;
 
             try
@@ -2347,6 +2351,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         protected void Fail(ConnectionEntry Connection, ConnectionStatus Status, String What)
         {
+
+            DNSPushConnectionDown(Connection);
 
             // An answer that meant no, dialled again after a while: said so,
             // and when.

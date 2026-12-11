@@ -161,29 +161,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         {
 
             Zone  = null;
-            Error = null;
 
-            if (ZoneName is null)
+            if (!TryReadRecords(out var origin, out var records, out Error))
+                return false;
+
+            if (origin is null)
                 return true;
-
-            if (!DomainName.TryParse(ZoneName.TrimEnd('.') + ".", out var origin, out var nameError))
-            {
-                Error = $"'{Path}.zone.name' is no domain name: {nameError}";
-                return false;
-            }
-
-            var records = new List<IDNSResourceRecord>();
-
-            if (ZoneRecords is { Count: > 0 } &&
-                !DNSZoneFile.TryParse(String.Join("\n", ZoneRecords),
-                                      out records,
-                                      out var recordsError,
-                                      origin,
-                                      TimeSpan.FromSeconds(300)))
-            {
-                Error = $"'{Path}.zone.records' cannot be read: {recordsError}";
-                return false;
-            }
 
             var zone = new InMemoryDNSZone();
 
@@ -204,6 +187,48 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             zone.Add(records);
 
             Zone = zone;
+            return true;
+
+        }
+
+        #endregion
+
+        #region TryReadRecords(out Origin, out Records, out Error)
+
+        /// <summary>
+        /// The name of the zone and its records as they are written, without the SOA
+        /// a zone gets where it has none; a null name where it has no zone.
+        /// </summary>
+        public Boolean TryReadRecords(out DomainName?                   Origin,
+                                      out List<IDNSResourceRecord>      Records,
+                                      [NotNullWhen(false)] out String?  Error)
+        {
+
+            Origin   = null;
+            Records  = [];
+            Error    = null;
+
+            if (ZoneName is null)
+                return true;
+
+            if (!DomainName.TryParse(ZoneName.TrimEnd('.') + ".", out var origin, out var nameError))
+            {
+                Error = $"'{Path}.zone.name' is no domain name: {nameError}";
+                return false;
+            }
+
+            if (ZoneRecords is { Count: > 0 } &&
+                !DNSZoneFile.TryParse(String.Join("\n", ZoneRecords),
+                                      out Records,
+                                      out var recordsError,
+                                      origin,
+                                      TimeSpan.FromSeconds(300)))
+            {
+                Error = $"'{Path}.zone.records' cannot be read: {recordsError}";
+                return false;
+            }
+
+            Origin = origin;
             return true;
 
         }

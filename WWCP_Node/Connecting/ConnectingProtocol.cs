@@ -504,6 +504,31 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region SubscribeDNSAsync(Connection, Messages, CancellationToken)
+
+        /// <summary>
+        /// Send DSO messages - SUBSCRIBE, UNSUBSCRIBE, RECONFIRM - to the node at the
+        /// other end of the given connection, one this node dialled, and give back
+        /// the answers: one DSO response for every SUBSCRIBE, in its order (white
+        /// paper "DNS Push for OCPP", section 4.3). What that node pushes comes back
+        /// in a message of its own - see <see cref="WWCPNode.ReceivePushDNSAsync"/>.
+        /// </summary>
+        /// <remarks>
+        /// Not implemented: a protocol that carries no DNS Push, and the name server
+        /// over it is one that knows none.
+        /// </remarks>
+        /// <param name="Connection">The connection, which this node dialled.</param>
+        /// <param name="Messages">The DSO messages: 1 to 16.</param>
+        /// <param name="CancellationToken">A cancellation token.</param>
+        public virtual Task<DNSOverConnectionAnswer> SubscribeDNSAsync(ConnectionEntry        Connection,
+                                                                       IReadOnlyList<Byte[]>  Messages,
+                                                                       CancellationToken      CancellationToken)
+
+            => Task.FromResult(DNSOverConnectionAnswer.Failed(DNSOverConnectionStatus.NotImplemented,
+                                                              $"The connection '{Connection.Id}' carries no DNS Push."));
+
+        #endregion
+
     }
 
 }

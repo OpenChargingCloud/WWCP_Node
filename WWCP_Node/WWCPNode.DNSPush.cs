@@ -139,7 +139,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  : ""));
 
             // Not waited for: the section is applied under no lock of the SSH logins.
-            if (loginNameServer is not null)
+            if (loginNameServer is not null || ocppPushNameServer is not null)
                 _ = ServeNamesToSSHLoginsAnew();
 
             return changed;
@@ -152,7 +152,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         /// <summary>
         /// Make the name server of the SSH logins anew, with "dns.push" as it is now.
-        /// Channels open keep the server they had until they end.
+        /// Channels open keep the server they had until they end. The DSO sessions
+        /// of the connections below end with a Retry Delay, and their name server is
+        /// made anew with the first that subscribes again.
         /// </summary>
         private async Task ServeNamesToSSHLoginsAnew()
         {
@@ -161,6 +163,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             try
             {
+
+                if (ocppPushNameServer is not null)
+                    await StopServingDNSPushOverOCPPAsync();
 
                 if (loginNameServer is null)
                     return;
@@ -183,15 +188,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) NameServerOptionsForSSHLogins()
+        #region (private) DNSPushServerOptions()
 
         /// <summary>
-        /// The options of the name server of the SSH logins: DNS Push as "dns.push"
-        /// says, with a push proxy and its watcher made for it where it is on and
-        /// "upstream" is not "none". Its listeners are none of this: it is never
-        /// started, it serves SSH channels alone.
+        /// The options of a name server that serves DNS Push to the nodes below - in
+        /// the channel of the SSH logins, or in the DSO sessions over their OCPP
+        /// connections: DNS Push as "dns.push" says, with the one push proxy both
+        /// share, made with its watcher where there is none yet, it is on and
+        /// "upstream" is not "none". Their listeners are none of this: neither is
+        /// ever started.
         /// </summary>
-        private DNSServerOptions NameServerOptionsForSSHLogins()
+        private DNSServerOptions DNSPushServerOptions()
         {
 
             var push = dnsPush;
@@ -201,7 +208,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                            EnableDNSPush = false
                        };
 
-            if (push.UpstreamInEffect != DNSPushUpstream.None)
+            if (push.UpstreamInEffect != DNSPushUpstream.None && dnsPushProxy is null)
             {
 
                 // At the name servers whose entry says "push": true, or says

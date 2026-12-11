@@ -301,6 +301,37 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (private static) TryChangeOCPPZone(Zone, Before, Now)
+
+        /// <summary>
+        /// Change the given zone from the records it was given before to those it is
+        /// given now: what is no longer there taken away, every name that is set anew.
+        /// </summary>
+        private static Boolean TryChangeOCPPZone(InMemoryDNSZone               Zone,
+                                                 DNSOCPPResolverConfiguration  Before,
+                                                 DNSOCPPResolverConfiguration  Now)
+        {
+
+            if (!Before.TryReadRecords(out _, out var was, out _) ||
+                !Now.   TryReadRecords(out _, out var is_, out _))
+            {
+                return false;
+            }
+
+            var kept = is_.Select(record => (record.DomainName, record.Type, record.Class)).ToHashSet();
+
+            foreach (var (name, type, @class) in was.Select(record => (record.DomainName, record.Type, record.Class)).Distinct().Where(key => !kept.Contains(key)))
+                Zone.Remove(name, type, @class);
+
+            if (is_.Count > 0)
+                Zone.Set(is_);
+
+            return true;
+
+        }
+
+        #endregion
+
         #region (private) OCPPZoneHandler()
 
         private IDNSRequestHandler? OCPPZoneHandler()
@@ -335,9 +366,23 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (zoneChanged)
             {
 
-                // Read when it was parsed: a zone that cannot be read never
-                // gets here.
-                dnsOCPPZone = Configuration.TryBuildZone(out var zone, out _) ? zone : null;
+                // The same zone with other records: changed where it is, so that
+                // what was subscribed to in it is pushed at once (white paper "DNS
+                // Push for OCPP", section 5.1). Another zone, or none: made anew -
+                // read when it was parsed, a zone that cannot be read never gets here.
+                if (!(dnsOCPPZone is InMemoryDNSZone same &&
+                      String.Equals(Configuration.ZoneName, dnsOCPPResolver.ZoneName, StringComparison.OrdinalIgnoreCase) &&
+                      TryChangeOCPPZone(same, dnsOCPPResolver, Configuration)))
+                {
+
+                    dnsOCPPZone = Configuration.TryBuildZone(out var zone, out _) ? zone : null;
+
+                    // The DSO sessions of the nodes below were on the old one: they
+                    // subscribe again, after a Retry Delay, at a name server made anew.
+                    if (ocppPushNameServer is not null)
+                        _ = ServeDNSPushOverOCPPAnew();
+
+                }
 
                 changed.Add(Configuration.ZoneName is null
                                 ? "no zone of its own for them"

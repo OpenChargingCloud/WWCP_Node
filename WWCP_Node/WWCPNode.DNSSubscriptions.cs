@@ -278,8 +278,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         /// <summary>
         /// Whether the push proxy subscribes upwards at the given name server: where its
-        /// entry does not say, at every name server over TLS and SSH, as before "push"
-        /// was a word of an entry.
+        /// entry does not say, at every name server that takes subscriptions - over TLS,
+        /// SSH and OCPP -, as before "push" was a word of an entry (white paper "DNS Push
+        /// for OCPP", section 5.3).
         /// </summary>
         private Boolean ProxySubscribesAt(DNSServerConfig Server)
 
