@@ -2851,6 +2851,70 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
+        #region TryChangeSshFP(Id, Settings, out Error)
+
+        /// <summary>
+        /// Change how a connection over SSH takes SSHFP records - what a signed
+        /// pin set of SSHClientController says (white paper "SSH Host Key
+        /// Fingerprints in the DNS", section 9): what is not said stays, and
+        /// the host keys adopted from them are only cleared, so that the next
+        /// connection adopts anew.
+        /// </summary>
+        public Boolean TryChangeSshFP(String                            Id,
+                                      SshFPSettings                     Settings,
+                                      [NotNullWhen(false)] out String?  Error)
+        {
+
+            lock (updateLock)
+            {
+
+                if (!connections.TryGetValue(Id, out var entry) || !entry.IsSSH)
+                {
+                    Error = $"There is no connection over SSH '{Id}' here.";
+                    return false;
+                }
+
+                if (Settings.SaysAdoptedPins && Settings.AdoptedPins is { Count: > 0 })
+                {
+                    Error = "The host keys adopted from SSHFP records are written by this node from the records alone: they are only cleared.";
+                    return false;
+                }
+
+                if (!ConnectionEntry.ValidateSshFP(Settings,
+                                                   entry.SshFPLevel,
+                                                   entry.SshFPUpdates,
+                                                   entry.SshFPHostKeyPins,
+                                                   out var level,
+                                                   out var updates,
+                                                   out var adoptedPins,
+                                                   out Error))
+                    return false;
+
+                var was = entry.Copy();
+
+                entry.SshFPLevel        = level;
+                entry.SshFPUpdates      = updates;
+                entry.SshFPHostKeyPins  = adoptedPins;
+
+                if (!TrySaveConnections(out Error))
+                {
+                    connections[Id] = was;
+                    return false;
+                }
+
+                Notice(LogLevel.Notice,
+                       $"'{entry.Description.FirstText()}' takes SSHFP records as a signed pin set said: {level.AsText()}, updates {updates.AsText()}" +
+                       (Settings.SaysAdoptedPins && was.SshFPHostKeyPins.Count > 0 ? ", the host keys adopted from them cleared." : "."));
+
+                Error = null;
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
         #region TryForgetLearnedHostKey(Id, HostKey)
 
         /// <summary>

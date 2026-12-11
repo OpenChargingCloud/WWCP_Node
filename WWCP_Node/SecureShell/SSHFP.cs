@@ -370,8 +370,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         /// <summary>
         /// Whether a server dialled by the given name or address can have SSHFP
         /// records: a name has; an address has not, nor a name of Multicast
-        /// DNS, which cannot be signed, nor "localhost" and the names below it,
-        /// which no name server answers for (RFC 6761, section 6.3).
+        /// DNS, which cannot be signed, nor "localhost", "invalid" and the
+        /// names below them, which no name server answers for (RFC 6761,
+        /// sections 6.3 and 6.4).
         /// </summary>
         /// <param name="Host">The name or address the server is dialled by.</param>
         public static Boolean HasRecords(String Host)
@@ -384,7 +385,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
                    !host.Equals  ("local",       StringComparison.OrdinalIgnoreCase)  &&
                    !host.EndsWith(".local",      StringComparison.OrdinalIgnoreCase)  &&
                    !host.Equals  ("localhost",   StringComparison.OrdinalIgnoreCase)  &&
-                   !host.EndsWith(".localhost",  StringComparison.OrdinalIgnoreCase);
+                   !host.EndsWith(".localhost",  StringComparison.OrdinalIgnoreCase)  &&
+                   !host.Equals  ("invalid",     StringComparison.OrdinalIgnoreCase)  &&
+                   !host.EndsWith(".invalid",    StringComparison.OrdinalIgnoreCase);
 
         }
 

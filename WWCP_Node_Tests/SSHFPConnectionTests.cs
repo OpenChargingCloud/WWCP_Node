@@ -448,7 +448,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// A connection that pins nothing and does not trust on first use is
         /// dialled where SSHFP records can name its server's key: by a name,
-        /// and not by an address or "localhost", nor where SSHFP is off.
+        /// and not by an address, "localhost" or a name under "invalid", nor
+        /// where SSHFP is off.
         /// </summary>
         [Test]
         public async Task AConnectionHeldToNothingButSSHFP_IsDialledOnlyByAName()
@@ -459,6 +460,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var byName     = await reader.WhyNoLogin(TheMeter(reader, $"{Host}:2222",      null));
             var byAddress  = await reader.WhyNoLogin(TheMeter(reader, "192.0.2.10:2222",   null));
             var local      = await reader.WhyNoLogin(TheMeter(reader, "localhost:2225",    null));
+            var invalid    = await reader.WhyNoLogin(TheMeter(reader, "meter.invalid:2226", null));
             var off        = await reader.WhyNoLogin(TheMeter(reader, $"{Host}:2223",      new SshFPSettings("off", null, false, null)));
             var adopted    = await reader.WhyNoLogin(TheMeter(reader, "192.0.2.10:2224",   new SshFPSettings(null, null, true, [ print1 ])));
 
@@ -466,6 +468,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(byName,     Is.Null);
                 Assert.That(byAddress,  Does.Contain("no SSHFP records can name one"));
                 Assert.That(local,      Does.Contain("no SSHFP records can name one"), "no name server answers for localhost");
+                Assert.That(invalid,    Does.Contain("no SSHFP records can name one"), "no name server answers for invalid");
                 Assert.That(off,        Does.Contain("no SSHFP records can name one"));
                 Assert.That(adopted,    Is.Null, "a key adopted before is pinned");
             });
