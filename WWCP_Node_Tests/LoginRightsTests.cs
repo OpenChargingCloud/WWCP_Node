@@ -416,7 +416,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                              SecWebSocketProtocols:  [ "ocpi2.2.1" ]
                          );
 
-            var (_, response) = await client.Connect(MaxNumberOfRetries: 0);
+            var (_, response) = await client.Connect(MaxNumberOfRetries: 0, HTTPRequestBuilder: Handshakes.Patiently);
 
             try
             {

@@ -305,7 +305,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                              SecWebSocketProtocols:  [ Subprotocol ]
                          );
 
-            var (_, response) = await client.Connect(MaxNumberOfRetries: 0);
+            var (_, response) = await client.Connect(MaxNumberOfRetries: 0, HTTPRequestBuilder: Handshakes.Patiently);
 
             return (client, response);
 

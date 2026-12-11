@@ -317,7 +317,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             try
             {
-                var (_, response) = await client.Connect(MaxNumberOfRetries: 0);
+                var (_, response) = await client.Connect(MaxNumberOfRetries: 0, HTTPRequestBuilder: Handshakes.Patiently);
                 return response.HTTPStatusCode;
             }
             finally

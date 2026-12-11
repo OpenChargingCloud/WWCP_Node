@@ -249,7 +249,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var own         = ClientOf("cs1", new WebSocketClientReconnectPolicy(InitialDelay:       TimeSpan.FromMilliseconds(100),
                                                                                  MaxDelay:           TimeSpan.FromMilliseconds(200),
                                                                                  SupersededBackOff:  TimeSpan.FromSeconds(30)));
-            var (_, first)  = await own.Connect();
+            var (_, first)  = await own.Connect(HTTPRequestBuilder: Handshakes.Patiently);
 
             Assert.That(first.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
 
@@ -257,7 +257,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             node.Follows(entry, own, Connected: true);
 
-            var (_, other)  = await ClientOf("cs1", null).Connect();
+            var (_, other)  = await ClientOf("cs1", null).Connect(HTTPRequestBuilder: Handshakes.Patiently);
 
             Assert.That(other.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
 
@@ -300,13 +300,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             node            = new TestNode(directory);
 
             var other       = ClientOf("cs2", null);
-            var (_, first)  = await other.Connect();
+            var (_, first)  = await other.Connect(HTTPRequestBuilder: Handshakes.Patiently);
 
             Assert.That(first.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
 
             var own         = ClientOf("cs2", new WebSocketClientReconnectPolicy(InitialDelay: TimeSpan.FromMilliseconds(100),
                                                                                  MaxDelay:     TimeSpan.FromMilliseconds(200)));
-            var (_, refused) = await own.Connect();
+            var (_, refused) = await own.Connect(HTTPRequestBuilder: Handshakes.Patiently);
 
             Assert.That(refused.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.Conflict));
 

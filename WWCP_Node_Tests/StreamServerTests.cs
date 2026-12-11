@@ -262,7 +262,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                              null
                          );
 
-            var (_, response) = await client.Connect();
+            var (_, response) = await client.Connect(HTTPRequestBuilder: Handshakes.Patiently);
 
             return (client, response);
 
