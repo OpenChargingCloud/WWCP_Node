@@ -41,6 +41,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             AddHandler(HTTPPath.Root + "v1/configuration/ssh",  GetSSHConfiguration,  HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/ssh",  PutSSHConfiguration,  HTTPMethod.PUT);
 
+            RegisterSSHPeerRoutes();
+
         }
 
         #endregion

@@ -469,6 +469,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
                    : null;
 
         /// <summary>
+        /// The public key this node signs in with under the given login at the
+        /// given file server, as a line of an authorized_keys file, where it
+        /// was made already - read, never made: a page looked at makes no key.
+        /// Null where there is none yet, or that is no login of that file
+        /// server.
+        /// </summary>
+        public String? FileTransferPublicKeyIfMade(String ServerId, User_Id Login)
+            => FileServerOf(ServerId) is SSHFileServer server                    &&
+               LoginsOf(server).Contains(Login)          &&
+               FileTransferKey(server, Login, Make: false) is ISshHostKey key
+                   ? SshPublicKey.FromHostKey(key, $"{Login}@{server.Id}").ToAuthorizedKeyLine()
+                   : null;
+
+        /// <summary>
         /// Whether somebody confirmed that the given file server holds the
         /// public half of the key for the given login: before that, the key is
         /// not used, as the server would refuse the login anyway.

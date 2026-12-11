@@ -28,7 +28,7 @@ export interface SSHBlockContext {
 }
 
 /** The entries of a field of fingerprints: separated by commas, semicolons, spaces or line breaks. */
-function entriesOf(text: string): string[] {
+export function entriesOf(text: string): string[] {
     return text.split(/[\s,;]+/).filter(entry => entry !== '');
 }
 
