@@ -140,14 +140,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 Track.Gate.Release();
             }
 
+            // Whether it moved: dialled again counts, as that is within the budget of moves.
+            var moved = false;
+
             try
             {
 
                 if (mode == OnDNSChange.Reconnect)
+                {
                     await DialAgainOverSSHAsync(Live, Track, old, host, oldTarget).ConfigureAwait(false);
+                    moved = true;
+                }
 
                 else
-                    await MoveOverSSHAsync(Live, Track, old, host, oldTarget).ConfigureAwait(false);
+                    moved = await MoveOverSSHAsync(Live, Track, old, host, oldTarget).ConfigureAwait(false);
 
             }
             catch (Exception e)
@@ -159,9 +165,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 Track.Moving = false;
             }
 
-            // Where it went may be gone meanwhile as well.
-            if (LiveOf(connection) is LiveEndpoint now)
+            // Where it went may be gone meanwhile as well. A move that failed is tried again
+            // at the next change, not at once - over and over, as fast as the name resolves -,
+            // a change that came while it was tried included.
+            if (await LookAgainAfterMoveAsync(Track, moved).ConfigureAwait(false) &&
+                LiveOf(connection) is LiveEndpoint now)
+            {
                 await ReconsiderAsync(now).ConfigureAwait(false);
+            }
 
         }
 
@@ -179,11 +190,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// that is refused, not believed or fails its checks is let go of, the old one
         /// stays, and DNSChangeMoveFailed is said once per target.
         /// </summary>
-        private async Task MoveOverSSHAsync(LiveEndpoint    Live,
-                                            DNSChangeTrack  Track,
-                                            WWCPSshClient   Old,
-                                            String          Host,
-                                            String          OldTarget)
+        private async Task<Boolean> MoveOverSSHAsync(LiveEndpoint    Live,
+                                                     DNSChangeTrack  Track,
+                                                     WWCPSshClient   Old,
+                                                     String          Host,
+                                                     String          OldTarget)
         {
 
             var connection  = Live.Connection;
@@ -217,7 +228,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 else
                     Log.Info($"DNS Push: '{name}' did not move: {why}.", "dns", "push", "connections");
 
-                return;
+                return false;
 
             }
 
@@ -276,6 +287,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                            "DNSPushMovedTarget",
                            $"{Host}: {OldTarget} -> {newTarget}; {OldTarget} was removed",
                            $"DNS Push: '{name}' moved from {OldTarget} to {newTarget}: {OldTarget} was removed from {Host}; its SSH connection moved with every channel on it.");
+
+            return true;
 
         }
 

@@ -137,6 +137,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             public DateTimeOffset?                MoveAt;
             public String?                        Pending;
             public Boolean                        Moving;
+            public Boolean                        ChangedWhileMoving;
             public Boolean                        NoTargetSaid;
             public DateTimeOffset?                BudgetSaidAt;
             public Boolean                        IgnoredSaid;
@@ -391,8 +392,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 }
 
-                if (track.PendingMove is not null || track.Moving)
+                if (track.PendingMove is not null)
                     return;
+
+                // Looked at again once the move that is tried now is through.
+                if (track.Moving)
+                {
+                    track.ChangedWhileMoving = true;
+                    return;
+                }
 
                 if (!WithinBudget(connection, track, settings))
                     return;
@@ -504,14 +512,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 Track.Gate.Release();
             }
 
+            // Whether it moved: dialled again counts, as that is within the budget of moves.
+            var moved = false;
+
             try
             {
 
                 if (mode == OnDNSChange.Reconnect)
+                {
                     await DialAgainAsync(Live, Track, old, host, oldTarget).ConfigureAwait(false);
+                    moved = true;
+                }
 
                 else
-                    await MoveAsync(Live, Track, old, host, oldTarget, left).ConfigureAwait(false);
+                    moved = await MoveAsync(Live, Track, old, host, oldTarget, left).ConfigureAwait(false);
 
             }
             catch (Exception e)
@@ -523,9 +537,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 Track.Moving = false;
             }
 
-            // Where it went may be gone meanwhile as well.
-            if (LiveOf(connection) is LiveEndpoint now)
+            // Where it went may be gone meanwhile as well. A move that failed is tried again
+            // at the next change, not at once - over and over, as fast as the name resolves -,
+            // a change that came while it was tried included.
+            if (await LookAgainAfterMoveAsync(Track, moved).ConfigureAwait(false) &&
+                LiveOf(connection) is LiveEndpoint now)
+            {
                 await ReconsiderAsync(now).ConfigureAwait(false);
+            }
 
         }
 
@@ -541,14 +560,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// Away; subscribe again over the new one; and say so - DNSPushMovedTarget. No
         /// BootNotification: a move is not a restart. A new connection that is refused
         /// or fails its checks is let go, the old one stays, and DNSChangeMoveFailed is
-        /// said once per target.
+        /// said once per target. Whether it moved.
         /// </summary>
-        private async Task MoveAsync(LiveEndpoint           Live,
-                                     DNSChangeTrack         Track,
-                                     WebSocketClient        Old,
-                                     String                 Host,
-                                     String                 OldTarget,
-                                     IReadOnlyList<String>  Left)
+        private async Task<Boolean> MoveAsync(LiveEndpoint           Live,
+                                              DNSChangeTrack         Track,
+                                              WebSocketClient        Old,
+                                              String                 Host,
+                                              String                 OldTarget,
+                                              IReadOnlyList<String>  Left)
         {
 
             var connection  = Live.Connection;
@@ -608,7 +627,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 else
                     Log.Info($"DNS Push: '{name}' did not move: {why}.", "dns", "push", "connections");
 
-                return;
+                return false;
 
             }
 
@@ -663,6 +682,37 @@ namespace cloud.charging.open.protocols.WWCP.Node
                            "DNSPushMovedTarget",
                            $"{Host}: {OldTarget} -> {newTarget}; {OldTarget} was removed",
                            $"DNS Push: '{name}' moved from {OldTarget} to {newTarget}: {OldTarget} was removed from {Host}.");
+
+            return true;
+
+        }
+
+        #endregion
+
+
+        #region (private) LookAgainAfterMoveAsync(Track, Moved)
+
+        /// <summary>
+        /// Whether a connection is looked at again after a move was tried: where it moved,
+        /// as where it went may be gone meanwhile; where it did not, only where its name
+        /// changed while the move was tried - else at the next change (section 3.3).
+        /// </summary>
+        private static async Task<Boolean> LookAgainAfterMoveAsync(DNSChangeTrack  Track,
+                                                                   Boolean         Moved)
+        {
+
+            await Track.Gate.WaitAsync().ConfigureAwait(false);
+
+            try
+            {
+                var changed = Track.ChangedWhileMoving;
+                Track.ChangedWhileMoving = false;
+                return Moved || changed;
+            }
+            finally
+            {
+                Track.Gate.Release();
+            }
 
         }
 

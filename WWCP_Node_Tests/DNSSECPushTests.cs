@@ -212,6 +212,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             await Eventually(() => !failed.IsEmpty, "the move to 127.0.0.2");
 
+            // A move that failed is tried again at the next change, not at once.
+            await Task.Delay(TimeSpan.FromSeconds(1));
+
             Assert.Multiple(() => {
                 Assert.That(node.Dials,             Is.EquivalentTo(new[] { connection }));
                 Assert.That(failed.First(),         Does.StartWith("csms.example.org: 127.0.0.2 was written down by the test"));
@@ -340,6 +343,42 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.Multiple(() => {
                 Assert.That(failed.First(),  Does.StartWith("csms.example.org: 127.0.0.2 was written down by the test"));
                 Assert.That(bogus,           Is.Empty);
+            });
+
+        }
+
+        #endregion
+
+        #region AMoveThatFailed_IsTriedAgainAtTheNextChange_NotAtOnce
+
+        /// <summary>
+        /// A move that failed leaves the connection where it is, and is tried again at the
+        /// next change of its name (section 3.3) - not at once, over and over, as fast as the
+        /// name resolves. Validated or not: this name is outside the validated zones.
+        /// </summary>
+        [Test]
+        public async Task AMoveThatFailed_IsTriedAgainAtTheNextChange_NotAtOnce()
+        {
+
+            var (zone, node, connection, failed, bogus) = await AConnectedNode(ValidateZones: [ "other.example" ]);
+
+            zone.Set(Addresses("127.0.0.2"));
+
+            await Eventually(() => !failed.IsEmpty, "the move to 127.0.0.2");
+            await Task.Delay(TimeSpan.FromSeconds(1));
+
+            Assert.That(node.Dials, Is.EquivalentTo(new[] { connection }), "one dial for one change");
+
+            zone.Set(Addresses("127.0.0.2", "127.0.0.3"));
+
+            await Eventually(() => node.Dials.Count >= 2, "the move tried again at the next change");
+            await Task.Delay(TimeSpan.FromSeconds(1));
+
+            Assert.Multiple(() => {
+                Assert.That(node.Dials,     Is.EquivalentTo(new[] { connection, connection }), "one dial more for the next change");
+                Assert.That(failed,         Has.Count.EqualTo(2), "DNSChangeMoveFailed once per target");
+                Assert.That(failed.Last(),  Does.StartWith("csms.example.org: ").And.Contain("127.0.0.3").And.Contain("was written down by the test"));
+                Assert.That(bogus,          Is.Empty);
             });
 
         }
