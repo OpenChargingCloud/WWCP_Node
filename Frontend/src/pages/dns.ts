@@ -1,4 +1,4 @@
-import { nodeAPI, type DNSConfiguration, type DNSPushInventory, type DNSQueryResult, type DNSServer, type DNSUpdate, type MulticastDNS } from '../api/client';
+import { nodeAPI, type DNSConfiguration, type DNSPushInventory, type DNSQueryResult, type DNSSECSettings, type DNSServer, type DNSUpdate, type MulticastDNS } from '../api/client';
 import { auth } from '../auth';
 import { config } from '../config';
 import { must } from '../html';
@@ -212,6 +212,12 @@ export const dnsPage: Page = {
                     ${inventory !== null ? html`
                         <section class="card" id="dns-push">
                             ${pushView(inventory)}
+                        </section>
+                    ` : nothing}
+
+                    ${configuration.dnssec !== undefined ? html`
+                        <section class="card" id="dnssec">
+                            ${dnssecView(configuration.dnssec, configuration.dnssecStatus ?? 'Off')}
                         </section>
                     ` : nothing}
 
@@ -775,12 +781,12 @@ export const dnsPage: Page = {
          * @param at    where to say how it went: under the settings, or under
          *              the name servers, for what was pressed there.
          */
-        async function save(update: DNSUpdate, form?: HTMLFormElement, at: 'form' | 'servers' | 'multicast' = 'form'): Promise<void> {
+        async function save(update: DNSUpdate, form?: HTMLFormElement, at: 'form' | 'servers' | 'multicast' | 'dnssec' = 'form'): Promise<void> {
 
             const note = must<HTMLElement>(content, `#${at}-note`);
 
             // What a save before said is over, wherever it was said.
-            for (const said of [ '#form-note', '#form-error', '#servers-note', '#servers-error', '#multicast-note', '#multicast-error' ])
+            for (const said of [ '#form-note', '#form-error', '#servers-note', '#servers-error', '#multicast-note', '#multicast-error', '#dnssec-note', '#dnssec-error' ])
                 content.querySelector<HTMLElement>(said)?.replaceChildren();
 
             try
@@ -844,7 +850,7 @@ export const dnsPage: Page = {
                               <div class="table-scroll">
                                   <table class="records" id="push-subscriptions">
                                       <thead>
-                                          <tr><th>Name</th><th>Type</th><th>At</th><th>State</th><th>Since</th><th>Pushes</th><th>Last push</th><th>Used by</th></tr>
+                                          <tr><th>Name</th><th>Type</th><th>At</th><th>State</th><th>Since</th><th>Pushes</th><th>Last push</th><th>Used by</th><th>DNSSEC</th></tr>
                                       </thead>
                                       <tbody>
                                           ${subscriptions.map(subscription => html`
@@ -857,6 +863,7 @@ export const dnsPage: Page = {
                                                   <td>${subscription.pushes ?? 0}</td>
                                                   <td>${when(subscription.lastPush)}</td>
                                                   <td>${(subscription.usedBy ?? []).join(', ') || '-'}</td>
+                                                  <td>${subscription.dnssec ?? '-'}</td>
                                               </tr>
                                           `)}
                                       </tbody>
@@ -934,6 +941,80 @@ export const dnsPage: Page = {
          * on the interfaces ticked - none ticked is all of them -, this node's
          * own name answered there, and what it is doing. Off unless switched on.
          */
+        /**
+         * DNSSEC for pushed changes ("DNS Push in Operation", chapter 4): a push for a
+         * name of these zones is no reason to move by itself - the node asks again with
+         * the DO bit, and moves only where the answer validates, and only to its
+         * addresses. The root's trust anchors are always there; these are a CPO's own,
+         * for private zones, and are set here or in the file, never over OCPP.
+         */
+        function dnssecView(dnssec: DNSSECSettings, status: string): TemplateResult {
+
+            const said = status === 'Off'      ? 'off - no zone is validated'
+                       : status === 'NoTime'   ? 'waiting for the clock: no signature is judged before the time servers have set it, and nothing of these zones moves'
+                       : status === 'Validating' ? 'validating'
+                       : status;
+
+            return html`
+
+                <h2><i class="fa-solid fa-signature"></i> DNSSEC for pushed changes</h2>
+
+                <p class="hint">
+                    A pushed change of a name in these zones moves no connection by itself: this ${config.nodeName}
+                    asks its name servers again with the DO bit, and moves only where the answer validates - and
+                    only to its addresses. A change that does not validate is reported, and the connection stays.
+                </p>
+
+                <div class="kv-list" id="dnssec-state">
+                    <div class="kv"><span class="k">Status</span><span class="v">${said}</span></div>
+                </div>
+
+                <form id="dnssec-form" class="form-stack" @submit=${onSaveDNSSEC}>
+
+                    <label>
+                        <span>Zones validated</span>
+                        <textarea name="validateZones" rows="3" spellcheck="false" ?disabled=${!mayChange}
+                                  .defaultValue=${dnssec.validateZones.join('\n')}
+                                  placeholder="csms.cpo.example"></textarea>
+                        <span class="hint">One zone a line, at most 16: the endpoint zone of the CSMS, and those of the records this ${config.nodeName} trusts for security.</span>
+                    </label>
+
+                    <label>
+                        <span>Trust anchors of its own</span>
+                        <textarea name="trustAnchors" rows="3" spellcheck="false" ?disabled=${!mayChange}
+                                  .defaultValue=${dnssec.trustAnchors.join('\n')}
+                                  placeholder="cpo.example. IN DS 12345 13 2 0123..."></textarea>
+                        <span class="hint">One DS record a line, for zones signed under an anchor of the CPO's own. The root's keys are always trusted.</span>
+                    </label>
+
+                    <div class="form-actions">
+                        <button type="submit" class="btn primary" ?disabled=${!mayChange}>Save</button>
+                        <span id="dnssec-note"  class="form-notice" role="status"></span>
+                        <span id="dnssec-error" class="form-error"  role="alert"></span>
+                    </div>
+
+                </form>
+            `;
+
+        }
+
+        async function onSaveDNSSEC(event: SubmitEvent): Promise<void> {
+
+            event.preventDefault();
+
+            const form   = event.target as HTMLFormElement;
+            const data   = new FormData(form);
+            const lines  = (name: string) => String(data.get(name) ?? '').split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0);
+
+            await save({
+                dnssec: {
+                    validateZones:  lines('validateZones'),
+                    trustAnchors:   lines('trustAnchors')
+                }
+            }, form, 'dnssec');
+
+        }
+
         function multicastView(multicast: MulticastDNS): TemplateResult {
 
             const available  = multicast.available ?? [];
@@ -1366,6 +1447,7 @@ export const dnsPage: Page = {
         const release = unsaved.heldBy(
                             () => typedSinceDrawn(content.querySelector('#dns-form')) ||
                                   typedSinceDrawn(content.querySelector('#multicast-form')) ||
+                                  typedSinceDrawn(content.querySelector('#dnssec-form')) ||
                                   JSON.stringify(servers.map(entryOf)) !== JSON.stringify((current?.servers ?? []).map(entryOf))
                         );
 

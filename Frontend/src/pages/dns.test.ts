@@ -54,6 +54,8 @@ function node({ method, path, body }: Asked): unknown {
         // A node takes what it takes: no more than five retries.
         if (update.maxRetries !== undefined)
             update.maxRetries = Math.min(update.maxRetries, 5);
+        if (update.dnssec !== undefined && held.dnssec !== undefined)
+            held = { ...held, dnssec: { ...held.dnssec, ...update.dnssec }, dnssecStatus: (update.dnssec.validateZones ?? held.dnssec.validateZones).length > 0 ? 'NoTime' : 'Off' };
         if (update.multicast !== undefined && held.multicast !== undefined)
             held = { ...held, multicast: { ...held.multicast, ...update.multicast,
                                            responder: { ...held.multicast.responder, ...(update.multicast.responder ?? {}),
@@ -484,6 +486,48 @@ describe('the DNS page', () => {
         assert.deepEqual(cells('push-proxied').slice(0, 5),
                          [ 'csms.example.org', 'A', 'Subscribed', 'dns-1', '4' ], 'not what the proxy holds for others');
         assert.equal(root.querySelectorAll('#dns-push input, #dns-push button').length, 0, 'the inventory is to be read, not changed');
+
+    });
+
+    it('saves the zones validated and the trust anchors, a line each, and shows what the node took', async () => {
+
+        const root = await opened(() => {
+            held = { ...held, dnssec: { validateZones: [], trustAnchors: [] }, dnssecStatus: 'Off' };
+        });
+
+        assert.match(root.querySelector('#dnssec-state')?.textContent ?? '', /off - no zone is validated/);
+
+        const form = root.querySelector<HTMLFormElement>('#dnssec-form')!;
+        form.querySelector<HTMLTextAreaElement>('[name="validateZones"]')!.value = ' csms.cpo.example \n\ncpo.example\n';
+        form.querySelector<HTMLTextAreaElement>('[name="trustAnchors"]')!.value  = 'cpo.example. IN DS 12345 13 2 ABCD';
+
+        form.requestSubmit();
+
+        await until(() => /Saved/.test(root.querySelector('#dnssec-note')?.textContent ?? ''), 'DNSSEC was not saved');
+
+        assert.deepEqual(told, [ { dnssec: { validateZones: [ 'csms.cpo.example', 'cpo.example' ], trustAnchors: [ 'cpo.example. IN DS 12345 13 2 ABCD' ] } } ],
+                         'not a line each was saved');
+        assert.match(root.querySelector('#dnssec-state')?.textContent ?? '', /waiting for the clock/, 'not what the node said of its status');
+        assert.equal(root.querySelector<HTMLTextAreaElement>('#dnssec-form [name="validateZones"]')!.value, 'csms.cpo.example\ncpo.example');
+
+    });
+
+    it('says what a subscription of a validated zone validates as', async () => {
+
+        const root = await opened(() => {
+            inventory = {
+                subscriptions: [ { name: 'csms.cpo.example', type: 'A', server: 0, serverId: 'dns-1', transport: 'SSH', state: 'Subscribed', pushes: 1, dnssec: 'Bogus' },
+                                 { name: 'other.example',    type: 'A', server: 0, serverId: 'dns-1', transport: 'SSH', state: 'Subscribed', pushes: 1 } ],
+                connections:   [],
+                proxied:       []
+            };
+        });
+
+        await until(() => root.querySelector('#push-subscriptions') !== null, 'no subscriptions');
+
+        const rows = [ ...root.querySelectorAll('#push-subscriptions tbody tr') ].map(row => row.querySelectorAll('td')[8]?.textContent?.trim());
+
+        assert.deepEqual(rows, [ 'Bogus', '-' ]);
 
     });
 

@@ -434,6 +434,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return await NotTaken("took the connection without agreeing on CBOR").ConfigureAwait(false);
             }
 
+            // Dialled by a validated name: only to an address of its Secure answer
+            // ("DNS Push in Operation", section 4.3).
+            if (!IsValidatedTarget(HostOf(Connection), target))
+                return await NotTaken("is not among the addresses of " + HostOf(Connection) + " that validated with DNSSEC").ConfigureAwait(false);
+
             // The new SSH connection is the peer's from now on: whatever opens a channel to
             // the host next opens it there.
             if (newPeer is not null)

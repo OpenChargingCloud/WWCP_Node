@@ -267,6 +267,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 }
 
+                if (DNSSECOfPushName(pushName) is String dnssec)
+                    json.Add(new JProperty("dnssec", dnssec));
+
                 if (IncludeRecords && watch is not null)
                     json.Add(new JProperty("records", RecordsJSON(watch.Records)));
 
@@ -635,8 +638,32 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                     if (records.Any(record => Matches(RDataOf(record), Test.Expect)))
                     {
-                        await CompleteDNSPushTestAsync(Test, "Received", nameServer, servers, ids, subscribedAt, TimeProvider.GetUtcNow(), records, null);
+
+                        var receivedAt = TimeProvider.GetUtcNow();
+
+                        // Of a validated zone: asked again with the DO bit, and Bogus where
+                        // what arrived does not validate ("DNS Push in Operation", 4.2, 5.3).
+                        if (ValidatesDNSSEC(Test.Name.Name.FullName))
+                        {
+
+                            var answer = await ValidatedAsync(DomainName.Parse(Test.Name.Name.FullName), [ Test.Name.Type ]).ConfigureAwait(false);
+
+                            dnssecOfPushNames[Test.Name] = answer.Result;
+
+                            if (answer.Result is DNSSECValidationResult.Secure or DNSSECValidationResult.Insecure)
+                                await CompleteDNSPushTestAsync(Test, "Received", nameServer, servers, ids, subscribedAt, receivedAt, records, null, answer.Result.ToString());
+
+                            else
+                                await CompleteDNSPushTestAsync(Test, "Bogus", nameServer, servers, ids, subscribedAt, receivedAt, records,
+                                                               $"{Test.Expect} arrived, but did not validate: {answer.Why}", answer.Result.ToString());
+
+                            return;
+
+                        }
+
+                        await CompleteDNSPushTestAsync(Test, "Received", nameServer, servers, ids, subscribedAt, receivedAt, records, null);
                         return;
+
                     }
 
                     if (watch.Mode == DNSPushWatchModes.Ended)
@@ -717,7 +744,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                     DateTimeOffset?                     SubscribedAt,
                                                     DateTimeOffset?                     ReceivedAt,
                                                     IReadOnlyList<IDNSResourceRecord>?  Records,
-                                                    String?                             Error)
+                                                    String?                             Error,
+                                                    String?                             DNSSEC  = null)
         {
 
             var completed = NotificationOf(Test, "Completed", Outcome, NameServer, Servers, Ids);
@@ -730,6 +758,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (Records is not null)
                 completed.Add(new JProperty("records",      RecordsJSON(Records)));
+
+            if (DNSSEC is not null)
+                completed.Add(new JProperty("dnssec",       DNSSEC));
 
             if (Error is not null)
                 completed.Add(new JProperty("error",        Error));

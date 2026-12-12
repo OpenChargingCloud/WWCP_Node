@@ -514,6 +514,14 @@ export interface DNSConfiguration {
     settings:   DNSSettings;
     /** Names under ".local", asked for by Multicast DNS, and this node's own name answered there. */
     multicast?: MulticastDNS;
+    /**
+     * The zones whose pushed changes are validated with DNSSEC before a connection
+     * moves, and the trust anchors of the node's own beside the root's ("DNS Push in
+     * Operation", sections 4.7 and 6.2).
+     */
+    dnssec?: DNSSECSettings;
+    /** Off, Validating, NoTime (the clock is not set by its time servers yet) or NoTrustAnchor. */
+    dnssecStatus?: string;
     /** What was decided when the client was made, and is not on offer. */
     fixed:      Record<string, unknown>;
     /** The OCPP connections this node dials, which a name server over OCPP may name. */
@@ -527,6 +535,12 @@ export interface DNSConfiguration {
         maxServeStale?:   number;
     };
     file:       string;
+}
+
+/** "dns.dnssec": the zones validated before a move, and the trust anchors as DS records. */
+export interface DNSSECSettings {
+    validateZones:  string[];
+    trustAnchors:   string[];
 }
 
 /** A network interface of the machine Multicast DNS may use. */
@@ -588,6 +602,7 @@ export type SentDNSServer = DNSServerEntry | (Omit<DNSServerEntry, 'address' | '
 
 export interface DNSUpdate {
     multicast?:            MulticastDNSUpdate;
+    dnssec?:               Partial<DNSSECSettings>;
     enabled?:              boolean;
     /** null: out of the file, and back to the servers the node was started with. */
     servers?:              SentDNSServer[] | null;
@@ -627,6 +642,8 @@ export interface DNSPushSubscription {
     pushes?:     number;
     /** The connections dialled through this name. */
     usedBy?:     string[];
+    /** Secure, Insecure, Bogus or Indeterminate - where its zone is validated. */
+    dnssec?:     string;
 }
 
 /** A connection dialled by name, and how it follows a change of it. */

@@ -240,6 +240,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private void DNSNameChanged(DNSPushName Name)
         {
 
+            // What it validates as now, where its zone is validated (section 5.2).
+            ValidatePushNameLater(Name);
+
             if (Name.Type is not (DNSResourceRecordTypes.A or DNSResourceRecordTypes.AAAA or DNSResourceRecordTypes.HTTPS))
                 return;
 
@@ -558,6 +561,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
             Old.ReconnectPolicy = null;
 
             var dial        = await DialToMoveAsync(connection, Old, CancellationToken.None).ConfigureAwait(false);
+
+            // Dialled by a validated name: only to an address of its Secure answer
+            // ("DNS Push in Operation", section 4.3).
+            if (dial.Client is WebSocketClient dialled && !IsValidatedTarget(Host, AddressOf(dialled)))
+            {
+                await LetGoOfMoveClient(connection, dialled, Old).ConfigureAwait(false);
+                dial = new DNSMoveDial(null, dial.StatusCode, AddressOf(dialled), "is not among the addresses of " + Host + " that validated with DNSSEC");
+            }
 
             if (dial.Client is not WebSocketClient moved)
             {
@@ -1043,6 +1054,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// null where it could not be asked.
         /// </summary>
         private async Task<IReadOnlyList<String>?> AddressesOfAsync(ConnectionEntry Connection)
+
+            // A name of a zone this node validates: asked again with the DO bit
+            // ("DNS Push in Operation", sections 4.2 and 4.3).
+            => HostOf(Connection) is String host && ValidatesDNSSEC(host)
+                   ? await ValidatedAddressesOfAsync(Connection, host).ConfigureAwait(false)
+                   : await UnvalidatedAddressesOfAsync(Connection).ConfigureAwait(false);
+
+        /// <summary>
+        /// The addresses of the name a connection is dialled through as the node's DNS
+        /// client answers now, unvalidated.
+        /// </summary>
+        private async Task<IReadOnlyList<String>?> UnvalidatedAddressesOfAsync(ConnectionEntry Connection)
         {
 
             try

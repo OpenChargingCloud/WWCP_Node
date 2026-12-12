@@ -1907,6 +1907,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                        new JProperty(DNSPushName.MoveSpreadKey,  (UInt32) DNSPushMoveSpread.TotalSeconds)
                    )),
 
+                   // The zones whose pushed changes are validated before a connection
+                   // moves, the trust anchors of its own, and whether it can validate
+                   // ("DNS Push in Operation", sections 4.7 and 6.2).
+                   new JProperty(DNSSECConfiguration.Key, DNSSECJSON()),
+                   new JProperty("dnssecStatus",      DNSSECStatus),
+
                    // Names under ".local", asked for by Multicast DNS.
                    new JProperty("multicast",         MulticastDNSJSON()),
 
@@ -2089,6 +2095,27 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     }
 
                     configuration = configuration with { Push = push };
+
+                }
+
+                // "dns.dnssec" alike: a page that sends the zones keeps the trust anchors.
+                if (configuration.DNSSEC is not null)
+                {
+
+                    if (!ConfigFile.TryPreviewSection(DNSConfiguration.SectionName, configuration.ToJSON(), configuration.RemovedKeys, out var section, out Error))
+                    {
+                        NotSaved = true;
+                        return false;
+                    }
+
+                    if (section[DNSSECConfiguration.Key] is not JToken mergedDNSSEC ||
+                        !DNSSECConfiguration.TryParse(mergedDNSSEC, out var dnssec, out Error))
+                    {
+                        Error ??= "'dns.dnssec' is lost on the way into the file.";
+                        return false;
+                    }
+
+                    configuration = configuration with { DNSSEC = dnssec };
 
                 }
 
@@ -2439,6 +2466,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // And for the names this node dials itself.
             changed.AddRange(ApplyDNSSubscriptions(Configuration));
+
+            // The zones whose pushed changes are validated before a connection moves.
+            changed.AddRange(ApplyDNSSEC(Configuration.DNSSEC));
 
             if (changed.Count > 0)
                 Log.Notice($"DNS configuration changed: {String.Join(", ", changed)}{ChangeOrigin.By(Origin)}.", "dns", "config");
