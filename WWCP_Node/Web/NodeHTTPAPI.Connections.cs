@@ -793,6 +793,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                     peer.Add(new JProperty("dnsChangeStatus", dnsChangeStatus.ToJSON()));
                 }
 
+            // What the node has to say of each peer beside: a station, where a
+            // back end told copies of its transactions said otherwise of a
+            // token than their owner (Node-Connections-Concept.md, 3.6.10).
+            foreach (var peer in json["peers"]?.OfType<JObject>() ?? [])
+                if (peer.Value<String>("id") is String peerId &&
+                    Node.PeerNotesOf(peerId) is { Count: > 0 } notes)
+                {
+                    peer.Add(new JProperty("notes", new JArray(notes.Select(note => note.ToJSON()))));
+                }
+
             // What this node made of the certificate the server of each
             // wss:// connection checked by its CA showed last: what its page
             // offers to hold it to, and says it came to.

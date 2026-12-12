@@ -238,6 +238,23 @@ export interface ConnectionPeer {
     onDNSChangeDefault?:  string;
     /** What its connection now was dialled through, and what became of the changes of it; left out where it has none. */
     dnsChangeStatus?:     PeerDNSChangeStatus;
+    /** What the node has to say of it beside: a station, where it was told copies of transactions and said otherwise of a token than their owner. Left out where nothing. */
+    notes?:               PeerNote[];
+}
+
+/**
+ * Something a node has to say of one of its peers beside its role and rights,
+ * shown under it (Node-Connections-Concept.md, section 3.6.10, point 9).
+ */
+export interface PeerNote {
+    /** What it is about: "tokenStatusDifferences". */
+    kind:     string;
+    /** What the page says, in a sentence. */
+    text:     string;
+    /** The lines below it, the newest first. */
+    details:  string[];
+    /** Where the API says all of it, below its version: "/transactions/...". */
+    link?:    string;
 }
 
 /**

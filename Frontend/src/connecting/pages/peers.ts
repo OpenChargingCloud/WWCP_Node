@@ -1,4 +1,5 @@
 import { connectionsAPI as api, type ConnectionPeer, type PeerDNSChanges, type PeerOwnRights, type PeerRightsProfile, type StationConnections, inEnglish, textOf } from '../api/connections';
+import { apiURL } from '../../api/client';
 import { auth } from '../auth';
 import { connectionsResource, nodeNoun } from '../settings';
 import { mayButNot } from '../../shell';
@@ -168,6 +169,7 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
                                             `}
                                         </td>
                                     </tr>
+                                    ${notesOf(peer)}
                                 `)}
                             </tbody>
                         </table>
@@ -187,6 +189,37 @@ export function peersPanel(content: HTMLElement, host: PeersHost = {}): PeersPan
             ${profilesCard(peers, profiles)}
 
         `);
+
+    }
+
+
+    /**
+     * What the node has to say of a peer beside, in a row of its own under it:
+     * nothing where it says nothing.
+     */
+    function notesOf(peer: ConnectionPeer): TemplateResult | typeof nothing {
+
+        const notes = peer.notes ?? [];
+
+        return notes.length === 0 ? nothing : html`
+            <tr class="peer-notes" data-notes="${peer.id}">
+                <td colspan="8">
+                    ${notes.map(note => html`
+                        <div class="small warn" data-note="${note.kind}">
+                            <i class="fa-solid fa-circle-info"></i> ${note.text}
+                            ${note.link === undefined ? nothing : html`
+                                <a href=${apiURL(note.link)} target="_blank" rel="noopener">all of it</a>
+                            `}
+                        </div>
+                        ${note.details.length === 0 ? nothing : html`
+                            <ul class="small muted">
+                                ${note.details.map(detail => html`<li>${detail}</li>`)}
+                            </ul>
+                        `}
+                    `)}
+                </td>
+            </tr>
+        `;
 
     }
 

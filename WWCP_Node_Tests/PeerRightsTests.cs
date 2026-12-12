@@ -128,6 +128,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             public AProtocolWithItsCatalogue Protocol { get; }
 
+            /// <summary>What the node has to say of a peer beside, by its id: nothing unless set.</summary>
+            public Func<String, IReadOnlyList<PeerNote>>? Notes { get; set; }
+
+            public override IReadOnlyList<PeerNote> PeerNotesOf(String PeerId)
+                => Notes?.Invoke(PeerId) ?? base.PeerNotesOf(PeerId);
+
             /// <param name="BuildsItsOwnStore">As a charging station and a local controller do: its connection store made by itself, and not by UseConnections.</param>
             public ANode(String   Directory,
                          IPPort?  HTTPPort            = null,
@@ -773,6 +779,64 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(node.MayHandle      (dialled, ConnectionUse.OCPI, "GetThings", null, MessageDirection.In), Is.True);
                 Assert.That(node.WhyMayNotHandle(dialled, ConnectionUse.OCPI, "Reset",     null, MessageDirection.In), Does.Contain("primary's alone"));
                 Assert.That(node.WhyMayNotHandle(dialled, ConnectionUse.OCPI, "SetThings", null, MessageDirection.In), Does.Contain("things:edit"));
+            });
+
+        }
+
+        #endregion
+
+        #region TheAPI_SaysWhatTheNodeSaysOfAPeer_UnderIt()
+
+        /// <summary>
+        /// What a kind of node has to say of a peer beside its role and rights
+        /// - a station, where a back end told copies of its transactions said
+        /// otherwise of a token than their owner (Node-Connections-Concept.md,
+        /// 3.6.10) - is handed to the pages under "notes" of that peer, and
+        /// of no other: a node that says nothing hands none.
+        /// </summary>
+        [Test]
+        public async Task TheAPI_SaysWhatTheNodeSaysOfAPeer_UnderIt()
+        {
+
+            ANode? made = null;
+
+            node = await TestPorts.StartedOnFreshPorts(() => {
+                       made = new ANode(directory, TestPorts.Free());
+                       _ = new AnAPI(made);
+                       return made;
+                   });
+
+            var noted   = Peer("A noted one");
+            var another = Peer("Another one");
+
+            using var http = new HttpClient { BaseAddress = new Uri(node.WebInterfaceURL.ToString()), Timeout = TimeSpan.FromSeconds(20) };
+
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
+                                                           "Basic",
+                                                           Convert.ToBase64String(Encoding.UTF8.GetBytes($"root:{node.GeneratedPassword}"))
+                                                       );
+
+            JObject PeerIn(JObject JSON, String Id)
+                => JSON["peers"]!.OfType<JObject>().Single(json => json.Value<String>("id") == Id);
+
+            var silent = JObject.Parse(await http.GetStringAsync("api/v1/configuration/connections"));
+
+            made!.Notes = id => id == noted
+                                    ? [ new PeerNote("tokenStatusDifferences", "Once, it said otherwise.", [ "a line" ], "/transactions/tokenStatusDifferences?peer=x"),
+                                        new PeerNote("another", "And this.", []) ]
+                                    : [];
+
+            var said = JObject.Parse(await http.GetStringAsync("api/v1/configuration/connections"));
+
+            Assert.Multiple(() => {
+
+                Assert.That(PeerIn(silent, noted)["notes"],    Is.Null, "a node that says nothing hands notes");
+
+                Assert.That(PeerIn(said, noted)["notes"]!.ToString(Newtonsoft.Json.Formatting.None),
+                            Is.EqualTo("""[{"kind":"tokenStatusDifferences","text":"Once, it said otherwise.","details":["a line"],"link":"/transactions/tokenStatusDifferences?peer=x"},{"kind":"another","text":"And this.","details":[]}]"""));
+
+                Assert.That(PeerIn(said, another)["notes"],    Is.Null, "what is said of one peer is handed for another");
+
             });
 
         }

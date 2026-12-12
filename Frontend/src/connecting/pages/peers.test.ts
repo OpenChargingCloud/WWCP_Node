@@ -7,7 +7,8 @@
  * profiles of peers made and removed; "an" before a role of a vowel, and a long
  * entry that may break after its colon; how each peer follows DNS changes, with
  * what its connection was dialled through and a pending move, written and
- * given back to the defaults.
+ * given back to the defaults; what the node has to say of a peer beside, under
+ * it.
  *
  * Run with `npm test`.
  */
@@ -79,7 +80,14 @@ function aNode(): StationConnections {
                                               dialledThrough: 'csms.example, 192.0.2.10', pending: '192.0.2.10 was removed from csms.example',
                                               moveAt: '2026-12-02T12:05:00Z' }
                    }),
-                   aPeer('watcher', 'Observer', { onDNSChangeDefault: 'MoveOnRemoval' }),
+                   aPeer('watcher', 'Observer', {
+                       onDNSChangeDefault:  'MoveOnRemoval',
+                       notes:               [ { kind:    'tokenStatusDifferences',
+                                                text:    '2 times in the last 30 days, it said otherwise of a token than the owner of the transaction. That changed nothing.',
+                                                details: [ '2026-12-02 11:00:00 UTC, EVSE 1, token AABBCCDD: Invalid, where \'csms\' said Accepted',
+                                                           '2026-12-01 09:00:00 UTC, EVSE 2, token <b>11223344</b>: Blocked, where \'csms\' said Accepted' ],
+                                                link:    '/transactions/tokenStatusDifferences?peer=watcher' } ]
+                   }),
                    aPeer('heir', 'Successor') ].map(effective);
     return node;
 }
@@ -257,6 +265,26 @@ describe('the Peers tab of the Connections page', () => {
 
         await until(() => dnsOf(root, 'watcher') === 'MoveOnRemoval (default)', 'the defaults were not given back');
         assert.deepEqual(changed, { id: 'watcher', dnsChanges: {} });
+
+    });
+
+    it('says what the node has to say of a peer under it - where a back end told copies said otherwise of a token -, and nothing under the others', async () => {
+
+        const root  = await opened();
+        const notes = root.querySelector<HTMLElement>('#peers tr[data-notes="watcher"]');
+
+        assert.ok(notes, 'nothing is said under the peer');
+        assert.equal(rowOf(root, 'watcher')!.nextElementSibling, notes, 'what is said is not under its peer');
+        assert.match(notes.textContent?.replace(/\s+/g, ' ') ?? '', /2 times in the last 30 days, it said otherwise of a token than the owner of the transaction\. That changed nothing\./);
+        assert.deepEqual([ ...notes.querySelectorAll('li') ].map(item => item.textContent),
+                         [ '2026-12-02 11:00:00 UTC, EVSE 1, token AABBCCDD: Invalid, where \'csms\' said Accepted',
+                           '2026-12-01 09:00:00 UTC, EVSE 2, token <b>11223344</b>: Blocked, where \'csms\' said Accepted' ]);
+        assert.equal(notes.querySelector('b'), null, 'a line of the node is taken as markup');
+        assert.equal(notes.querySelector('a')?.getAttribute('href'), '/api/v1/transactions/tokenStatusDifferences?peer=watcher');
+        assert.equal(notes.querySelector('td')?.getAttribute('colspan'), String(rowOf(root, 'watcher')!.children.length), 'it does not span the row');
+
+        assert.equal(root.querySelector('#peers tr[data-notes="csms"]'), null);
+        assert.equal(root.querySelector('#peers tr[data-notes="heir"]'), null);
 
     });
 
