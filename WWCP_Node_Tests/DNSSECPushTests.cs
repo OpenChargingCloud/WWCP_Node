@@ -152,6 +152,57 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region (class) HeldZone
+
+        /// <summary>
+        /// A zone that holds back its answer to the first DNSKEY question asked once it is
+        /// armed, until it is let go - pushed as the zone it wraps.
+        /// </summary>
+        private sealed class HeldZone(InMemoryDNSZone Zone) : IDNSZoneStore,
+                                                              IDNSZoneChangeNotifier
+        {
+
+            private Int32 armed;
+
+            public TaskCompletionSource  Held      { get; } = new (TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource  LetGo     { get; } = new (TaskCreationOptions.RunContinuationsAsynchronously);
+            public TaskCompletionSource  Answered  { get; } = new (TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public void Arm()
+                => Interlocked.Exchange(ref armed, 1);
+
+            public Int64 Revision
+                => Zone.Revision;
+
+            public DNSZoneSubscription Subscribe(Action<DNSZoneChangeSet>             OnChange,
+                                                 Func<IDNSResourceRecord, Boolean>?  Filter   = null)
+
+                => Zone.Subscribe(OnChange, Filter);
+
+            public async Task<DNSZoneLookupResult> Lookup(DNSQuestion        Question,
+                                                          Boolean            DNSSECOK            = false,
+                                                          CancellationToken  CancellationToken   = default)
+            {
+
+                if (Question.QueryType != DNSResourceRecordTypes.DNSKEY || Interlocked.Exchange(ref armed, 0) == 0)
+                    return await Zone.Lookup(Question, DNSSECOK, CancellationToken);
+
+                Held.TrySetResult();
+
+                await LetGo.Task.WaitAsync(CancellationToken);
+
+                var result = await Zone.Lookup(Question, DNSSECOK, CancellationToken);
+
+                Answered.TrySetResult();
+
+                return result;
+
+            }
+
+        }
+
+        #endregion
+
         #region Setup / TearDown
 
         [SetUp]
@@ -397,16 +448,61 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var (zone, node, connection, failed, bogus) = await AConnectedNode();
 
-            JToken? Of(JObject Inventory)
-                => Inventory["subscriptions"]!.FirstOrDefault(subscription => subscription.Value<String>("name") == "csms.example.org");
+            String? Seen()
+                => DNSSECInTheInventory(node);
 
             SignedChange(zone, Addresses("127.0.0.1", "127.0.0.2", "127.0.0.4"));
 
-            await Eventually(() => Of(node.DNSSubscriptions())?.Value<String>("dnssec") == "Secure", "Secure in the inventory");
+            await Eventually(() => Seen() == "Secure", "Secure in the inventory", Seen);
 
             zone.Set(Addresses("127.0.0.1"));
 
-            await Eventually(() => Of(node.DNSSubscriptions())?.Value<String>("dnssec") == "Bogus", "Bogus in the inventory");
+            await Eventually(() => Seen() == "Bogus", "Bogus in the inventory", Seen);
+
+        }
+
+        #endregion
+
+        #region AnOlderValidation_ThatEndsLater_IsNotWrittenOverANewerOne
+
+        /// <summary>
+        /// Section 5.2: validations run side by side, one per change, and the one started
+        /// last need not end last. The answer to the DNSKEY question of the first change's
+        /// validation is held back until the second change validated Bogus; what the first
+        /// then finds, Secure, is older, and the inventory stays at Bogus. Seen on a CI
+        /// runner as an inventory that kept saying Secure after an unsigned change. The
+        /// connection is dialled by another name, so that no move asks a DNSKEY first.
+        /// </summary>
+        [Test]
+        public async Task AnOlderValidation_ThatEndsLater_IsNotWrittenOverANewerOne()
+        {
+
+            HeldZone? held = null;
+
+            var (zone, node, connection, failed, bogus) = await AConnectedNode(Store:           signed => held = new HeldZone(signed),
+                                                                               ConnectionHost:  "elsewhere.example.org");
+
+            String? Seen()
+                => DNSSECInTheInventory(node);
+
+            held!.Arm();
+
+            SignedChange(zone, Addresses("127.0.0.1", "127.0.0.2", "127.0.0.4"));
+
+            await held.Held.Task.WaitAsync(Patience);
+
+            zone.Set(Addresses("127.0.0.1"));
+
+            await Eventually(() => Seen() == "Bogus", "Bogus in the inventory", Seen);
+
+            held.LetGo.TrySetResult();
+
+            await held.Answered.Task.WaitAsync(Patience);
+
+            // The older validation ends with the answer it was held back from.
+            await Task.Delay(TimeSpan.FromSeconds(1));
+
+            Assert.That(Seen(), Is.EqualTo("Bogus"), "the newer validation's answer, after the older one ended");
 
         }
 
@@ -541,15 +637,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// connection up at 127.0.0.1.
         /// </summary>
         private async Task<(InMemoryDNSZone Zone, ANode Node, String Connection, ConcurrentQueue<String> Failed, ConcurrentQueue<String> Bogus)>
-            AConnectedNode(Boolean   ClockIsSet     = true,
-                           String[]? ValidateZones  = null)
+            AConnectedNode(Boolean                                  ClockIsSet      = true,
+                           String[]?                                ValidateZones   = null,
+                           Func<InMemoryDNSZone, IDNSZoneStore>?    Store           = null,
+                           String                                   ConnectionHost  = "csms.example.org")
         {
 
             state = Unsigned();
 
             var zone = new InMemoryDNSZone().Add(state.ToArray()).Sign([ key! ]);
 
-            var dns  = new DNSServer(new AuthoritativeDNSRequestHandler(zone),
+            var dns  = new DNSServer(new AuthoritativeDNSRequestHandler(Store?.Invoke(zone) ?? zone),
                                      new DNSServerOptions {
                                          EnableUDPUnicast    = false,
                                          EnableUDPMulticast  = false,
@@ -612,7 +710,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             disposing.Insert(0, csms);
 
             Assert.That(node.Connections.TryAddConnection(I18NString.Create("The CSMS"),
-                                                          URL.Parse($"ws://csms.example.org:{csms.IPPort}/cs0001"),
+                                                          URL.Parse($"ws://{ConnectionHost}:{csms.IPPort}/cs0001"),
                                                           "CSMS",
                                                           false,
                                                           null,
@@ -634,8 +732,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         }
 
-        private static async Task Eventually(Func<Boolean>  Holds,
-                                             String         What)
+        /// <summary>
+        /// What the inventory says csms.example.org validated as.
+        /// </summary>
+        private static String? DNSSECInTheInventory(ANode Node)
+
+            => Node.DNSSubscriptions()["subscriptions"]!.
+                    FirstOrDefault(subscription => subscription.Value<String>("name") == "csms.example.org")?.
+                    Value<String>("dnssec");
+
+        private static async Task Eventually(Func<Boolean>    Holds,
+                                             String           What,
+                                             Func<String?>?   Seen   = null)
         {
 
             var since = Stopwatch.GetTimestamp();
@@ -644,7 +752,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             {
 
                 if (Stopwatch.GetElapsedTime(since) > Patience)
-                    Assert.Fail($"{What} did not happen within {Patience.TotalSeconds:F0} s.");
+                    Assert.Fail($"{What} did not happen within {Patience.TotalSeconds:F0} s{(Seen is not null ? $"; it says {Seen() ?? "nothing"}" : "")}.");
 
                 await Task.Delay(10);
 

@@ -122,6 +122,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         private readonly ConcurrentDictionary<DNSPushName, DNSSECValidationResult>  dnssecOfPushNames  = new ();
 
+        /// <summary>
+        /// How many validations were started per push name and per host: what one finds is
+        /// written only where none was started after it. Validations run side by side, one
+        /// per change, and the one started last need not end last; written as they end, an
+        /// older Secure came in after a newer Bogus and stayed, until the next change.
+        /// </summary>
+        private readonly ConcurrentDictionary<String, Int64>                  dnssecGenerations      = new (StringComparer.OrdinalIgnoreCase);
+
         #endregion
 
         #region Properties
@@ -396,6 +404,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             DNSSECAnswer answer;
 
+            var key         = $"host {Host}";
+            var generation  = NextDNSSECGeneration(key);
+
             try
             {
                 answer = await ValidatedAsync(DomainName.Parse(Host), [ DNSResourceRecordTypes.A, DNSResourceRecordTypes.AAAA ]).ConfigureAwait(false);
@@ -416,7 +427,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                             Distinct().
                                             ToArray();
 
-                    dnssecSecureAddresses[Host] = addresses;
+                    WhereLatest(key, generation, () => dnssecSecureAddresses[Host] = addresses);
 
                     if (dnssecBogusSaid.TryRemove(Host, out _))
                         Log.Info($"DNSSEC: {Host} validates again ({answer.AnsweredBy}): {(addresses.Length > 0 ? String.Join(", ", addresses) : "no address")}.", "dns", "dnssec", "push");
@@ -428,7 +439,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 case DNSSECValidationResult.Insecure:
 
                     // Proven unsigned by the chain: a name like any other.
-                    dnssecSecureAddresses.TryRemove(Host, out _);
+                    WhereLatest(key, generation, () => dnssecSecureAddresses.TryRemove(Host, out _));
                     dnssecBogusSaid.      TryRemove(Host, out _);
 
                     Log.Debug($"DNSSEC: {Host} is in a zone this {Kind.Name} validates, and is proven unsigned: its pushed changes are taken as they are.", "dns", "dnssec", "push");
@@ -437,7 +448,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 default:
 
-                    dnssecSecureAddresses.TryRemove(Host, out _);
+                    WhereLatest(key, generation, () => dnssecSecureAddresses.TryRemove(Host, out _));
 
                     if (dnssecBogusSaid.TryAdd(Host, 0))
                         DNSChangeEvent(Connection,
@@ -454,6 +465,30 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             }
 
+        }
+
+        #endregion
+
+        #region (private) NextDNSSECGeneration(Key) / WhereLatest(Key, Generation, Write)
+
+        /// <summary>
+        /// A validation started for the given push name or host: its number.
+        /// </summary>
+        private Int64 NextDNSSECGeneration(String Key)
+
+            => dnssecGenerations.AddOrUpdate(Key, 1, (_, generation) => generation + 1);
+
+        /// <summary>
+        /// Write what a validation found, where none was started after it: a newer one
+        /// writes what it finds itself, and an older one is not written over it.
+        /// </summary>
+        private void WhereLatest(String Key, Int64 Generation, Action Write)
+        {
+            lock (dnssecGenerations)
+            {
+                if (dnssecGenerations.TryGetValue(Key, out var latest) && latest == Generation)
+                    Write();
+            }
         }
 
         #endregion
@@ -496,18 +531,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!ValidatesDNSSEC(Name.Name.FullName))
                 return;
 
+            var key         = $"push {Name.Name.FullName}/{Name.Type}";
+            var generation  = NextDNSSECGeneration(key);
+
             _ = Task.Run(async () => {
+
+                DNSSECValidationResult result;
 
                 try
                 {
-                    var answer = await ValidatedAsync(DomainName.Parse(Name.Name.FullName), [ Name.Type ]).ConfigureAwait(false);
-                    dnssecOfPushNames[Name] = answer.Result;
+                    result = (await ValidatedAsync(DomainName.Parse(Name.Name.FullName), [ Name.Type ]).ConfigureAwait(false)).Result;
                 }
                 catch (Exception e)
                 {
-                    dnssecOfPushNames[Name] = DNSSECValidationResult.Indeterminate;
+                    result = DNSSECValidationResult.Indeterminate;
                     Log.Debug($"DNSSEC: {Name} could not be validated: {e.Message}", "dns", "dnssec", "push");
                 }
+
+                WhereLatest(key, generation, () => dnssecOfPushNames[Name] = result);
 
             });
 
