@@ -41,6 +41,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             AddHandler(HTTPPath.Root + "v1/configuration/dns",        GetDNSConfiguration,   HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/dns",        PutDNSConfiguration,   HTTPMethod.PUT);
             AddHandler(HTTPPath.Root + "v1/configuration/dns/query",  PostDNSQuery,          HTTPMethod.POST);
+            AddHandler(HTTPPath.Root + "v1/configuration/dns/subscriptions",  GetDNSSubscriptions,  HTTPMethod.GET);
+            AddHandler(HTTPPath.Root + "v1/configuration/dns/pushTest",       GetDNSPushTest,       HTTPMethod.GET);
+            AddHandler(HTTPPath.Root + "v1/configuration/dns/pushTest",       PostDNSPushTest,      HTTPMethod.POST);
 
             AddHandler(HTTPPath.Root + "v1/configuration/nts",        GetNTSConfiguration,   HTTPMethod.GET);
             AddHandler(HTTPPath.Root + "v1/configuration/nts",        PutNTSConfiguration,   HTTPMethod.PUT);
@@ -164,6 +167,124 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
                        Request,
                        HTTPStatusCode.OK,
                        await Node.ResolveAsync(name, recordTypes, server, Request.CancellationToken)
+                   );
+
+        }
+
+        #endregion
+
+        #region (private) GetDNSSubscriptions(Request) / GetDNSPushTest(Request) / PostDNSPushTest(Request)
+
+        /// <summary>
+        /// GET /api/v1/configuration/dns/subscriptions[?server=&lt;n&gt;&amp;name=&lt;name&gt;&amp;records=true]:
+        /// what this node holds at its name servers, the connections dialled through a
+        /// name, and what it holds upstream for others - GetDNSSubscriptions of the white
+        /// paper "DNS Push in Operation", section 5.2. The server is its place in the
+        /// list, counted from 0.
+        /// </summary>
+        private Task<HTTPResponse> GetDNSSubscriptions(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Read(NodeResources.DNS), false, out _, out var refused))
+                return Task.FromResult(refused);
+
+            var server = Request.QueryString.GetInt32("server");
+
+            if (server is < 0)
+                return Task.FromResult(ErrorJSON(Request, HTTPStatusCode.BadRequest,
+                                                 "'server' must be the place of a name server in the list, counted from 0."));
+
+            return Task.FromResult(
+                       JSONResponse(Request,
+                                    HTTPStatusCode.OK,
+                                    Node.DNSSubscriptions(server,
+                                                          Request.QueryString.GetString("name"),
+                                                          String.Equals(Request.QueryString.GetString("records"), "true", StringComparison.OrdinalIgnoreCase)))
+                   );
+
+        }
+
+        /// <summary>
+        /// GET /api/v1/configuration/dns/pushTest: the last test of DNS Push - running, or
+        /// what it came to -; {} where there was none.
+        /// </summary>
+        private Task<HTTPResponse> GetDNSPushTest(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Read(NodeResources.DNS), false, out _, out var refused))
+                return Task.FromResult(refused);
+
+            return Task.FromResult(
+                       JSONResponse(Request, HTTPStatusCode.OK, Node.DNSPushTestState ?? new JObject())
+                   );
+
+        }
+
+        /// <summary>
+        /// POST /api/v1/configuration/dns/pushTest with {"name", "expect"} and an optional
+        /// {"type", "server", "timeout"}: subscribe to a probe name and wait for the
+        /// expected record - TestDNSPush, section 5.3. Answered at once, {"accepted": true,
+        /// "requestId"} or why not; what it comes to is read with the GET.
+        /// </summary>
+        private async Task<HTTPResponse> PostDNSPushTest(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Run(NodeResources.DNS), true, out var user, out var refused))
+                return refused;
+
+            if (!TryParseJSONObject(Request, out var json, out var errorResponse))
+                return errorResponse;
+
+            var name    = json.Value<String>("name")?.Trim();
+            var expect  = json.Value<String>("expect");
+
+            if (String.IsNullOrEmpty(name))
+                return ErrorJSON(Request, HTTPStatusCode.BadRequest, "A probe 'name' is required.");
+
+            if (expect is null)
+                return ErrorJSON(Request, HTTPStatusCode.BadRequest, "The record to 'expect' is required.");
+
+            Int32? server = null;
+
+            if (json["server"] is JToken serverToken && serverToken.Type != JTokenType.Null)
+            {
+
+                if (serverToken.Type != JTokenType.Integer ||
+                    serverToken.Value<Int64>() is < 0 or > Int32.MaxValue)
+                {
+                    return ErrorJSON(Request, HTTPStatusCode.BadRequest,
+                                     "'server' must be the place of a name server in the list, counted from 0.");
+                }
+
+                server = serverToken.Value<Int32>();
+
+            }
+
+            TimeSpan? timeout = null;
+
+            if (json["timeout"] is JToken timeoutToken && timeoutToken.Type != JTokenType.Null)
+            {
+
+                if (timeoutToken.Type != JTokenType.Integer ||
+                    timeoutToken.Value<Int64>() is < 1 or > 600)
+                {
+                    return ErrorJSON(Request, HTTPStatusCode.BadRequest, "'timeout' is 1 to 600 seconds.");
+                }
+
+                timeout = TimeSpan.FromSeconds(timeoutToken.Value<Int64>());
+
+            }
+
+            return JSONResponse(
+                       Request,
+                       HTTPStatusCode.OK,
+                       await Node.StartDNSPushTestAsync(Random.Shared.Next(1, Int32.MaxValue),
+                                                        name,
+                                                        expect,
+                                                        json.Value<String>("type"),
+                                                        server,
+                                                        timeout,
+                                                        $"'{user.Id}' over the web interface")
                    );
 
         }

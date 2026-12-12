@@ -468,8 +468,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 }
 
-                // Nothing to watch, and no proxy: the DNS client is free again.
-                if (wanted.Count == 0 && subscriptionWatcher is not null)
+                // Nothing to watch, no proxy and no test: the DNS client is free again.
+                if (wanted.Count == 0 && subscriptionWatcher is not null && dnsPushTest is null)
                 {
 
                     var watcher = subscriptionWatcher;
@@ -507,7 +507,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
 
                 if (Proxy is not null)
-                    return new FeedSubscription(Proxy.FeedOf(Name.Name, Name.Type).Subscribe(_ => DNSNameChanged(Name)));
+                    return new FeedSubscription(Proxy.FeedOf(Name.Name, Name.Type).Subscribe(_ => {
+                                                    NoteDNSPush(Name, IsPushedThrough(Proxy, Name));
+                                                    DNSNameChanged(Name);
+                                                }));
 
                 if (subscriptionWatcher is not DNSPushWatcher watcher)
                     return null;
@@ -551,7 +554,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // through ("DNS Push in Operation", section 3.1).
                 watch = Watcher.WatchAsync(Name.Name,
                                            Name.Type,
-                                           OnChanges:          (_, _) => {
+                                           OnChanges:          (watch, _) => {
+                                                                   Node.NoteDNSPush(Name, watch.Mode == DNSPushWatchModes.Pushed);
                                                                    Node.DNSNameChanged(Name);
                                                                    return Task.CompletedTask;
                                                                },
@@ -601,6 +605,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 {
                     ending.Add(subscribedNames[name]);
                     subscribedNames.Remove(name);
+                    dnsPushTracks.TryRemove(name, out _);
                 }
 
             }
@@ -658,6 +663,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 var pushName = new DNSPushName(name, type);
                 var key      = $"{NameOf(nameServer)}|{pushName}";
+
+                // Where, what, and since when: GetDNSSubscriptions ("DNS Push in
+                // Operation", section 5.2).
+                NoteDNSPushAnswered(timestamp, nameServer, pushName, result);
 
                 if (result == DNSPushAttemptResults.Refused)
                 {

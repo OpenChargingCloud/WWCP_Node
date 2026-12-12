@@ -609,6 +609,66 @@ export interface DNSRecord {
     value:       string;
 }
 
+/**
+ * One subscription of the node's at a name server ("DNS Push in Operation",
+ * section 5.2): where it is held, since when, and how often it was pushed.
+ */
+export interface DNSPushSubscription {
+    name:        string;
+    type:        string;
+    /** The name server by its place in the list, counted from 0 - none for a push server that is not in it. */
+    server?:     number;
+    serverId?:   string;
+    transport?:  string;
+    /** Subscribed, Pending, Refused, NotSupported, RetryLater or Ended. */
+    state:       string;
+    since?:      string;
+    lastPush?:   string;
+    pushes?:     number;
+    /** The connections dialled through this name. */
+    usedBy?:     string[];
+}
+
+/** A connection dialled by name, and how it follows a change of it. */
+export interface DNSFollowingConnection {
+    connectionId:    string;
+    peerId:          string;
+    onDNSChange:     string;
+    /** The chain of its last dial: the name, then the record and the address. */
+    dialledThrough:  string[];
+    /** False while a change concerns it. */
+    current:         boolean;
+    pendingMove?:    string;
+    lastMove?:       string;
+    movesThisHour:   number;
+}
+
+/** A name a push proxy holds upstream for those who subscribe at it. */
+export interface DNSProxiedSubscription {
+    name:         string;
+    type:         string;
+    /** Subscribed, Polling or Unreachable. */
+    upstream:     string;
+    subscribers:  number;
+    serverId?:    string;
+    lastChange?:  string;
+}
+
+/**
+ * The node's DNS Push subscriptions, as GetDNSSubscriptions has them - or why
+ * it holds none ("refused": Disabled).
+ */
+export interface DNSPushInventory {
+    refused?:        string;
+    error?:          string;
+    subscriptions?:  DNSPushSubscription[];
+    connections?:    DNSFollowingConnection[];
+    /** Only of a node with a push proxy. */
+    proxied?:        DNSProxiedSubscription[];
+    /** How many more subscriptions there are than were listed. */
+    more?:           number;
+}
+
 /** What a test query brought back. */
 export interface DNSQueryResult {
     name:           string;
@@ -2188,7 +2248,9 @@ export function nodeAPI<T extends NodeTypes = NodeTypes>() {
              */
             query: (name: string, recordTypes: string[], seconds: number, server?: number) =>
                        request<DNSQueryResult>('POST', '/configuration/dns/query', { name, recordTypes, server },
-                                               afterAsking([ seconds ]))
+                                               afterAsking([ seconds ])),
+            /** What the node holds at its name servers, and what it holds for others. */
+            subscriptions: ()            => request<DNSPushInventory>('GET', '/configuration/dns/subscriptions')
         },
 
         /** The local time the node shows: on a display and on these pages. */

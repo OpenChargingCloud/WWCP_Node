@@ -11,7 +11,7 @@ import { chromeTakesTheFocus }           from '../../test/dom.ts';
 import { strict as assert }  from 'node:assert';
 import { describe, it }      from 'node:test';
 
-import type { DNSConfiguration, DNSUpdate } from '../api/client.ts';
+import type { DNSConfiguration, DNSPushInventory, DNSUpdate } from '../api/client.ts';
 
 const { dnsPage } = await import('./dns.ts');
 
@@ -19,6 +19,9 @@ const { dnsPage } = await import('./dns.ts');
 /** What the stand-in node has, and what it was told. */
 let held: DNSConfiguration;
 const told: DNSUpdate[] = [];
+
+/** What the stand-in node holds at its name servers, where it says; nothing known - 404 - where not. */
+let inventory: DNSPushInventory | undefined;
 
 /** Why the stand-in node would not go back to the servers it was started with, where it would not. */
 let refusing: string | null = null;
@@ -66,6 +69,9 @@ function node({ method, path, body }: Asked): unknown {
     if (path === '/configuration/dns')
         return held;
 
+    if (path === '/configuration/dns/subscriptions' && method === 'GET')
+        return inventory;
+
     return undefined;
 
 }
@@ -82,6 +88,7 @@ async function opened(given?: (configuration: DNSConfiguration) => void): Promis
     held        = aConfiguration();
     told.length = 0;
     refusing    = null;
+    inventory   = undefined;
 
     given?.(held);
 
@@ -451,6 +458,54 @@ describe('the DNS page', () => {
         const root = await opened();
 
         assert.equal(root.querySelector('#multicast'), null);
+
+    });
+
+    it('shows what the node holds at its name servers, the connections dialled by name and what it holds for others', async () => {
+
+        const root = await opened(() => {
+            inventory = {
+                subscriptions: [ { name: 'csms.example.org', type: 'A', server: 0, serverId: 'dns-1', transport: 'SSH', state: 'Subscribed',
+                                   since: '2026-12-12T08:00:00.000Z', lastPush: '2026-12-12T08:05:00.000Z', pushes: 3, usedBy: [ 'csms-1' ] } ],
+                connections:   [ { connectionId: 'csms-1', peerId: 'csms', onDNSChange: 'MoveOnRemoval',
+                                   dialledThrough: [ 'csms.example.org A 192.0.2.10' ], current: false, movesThisHour: 1 } ],
+                proxied:       [ { name: 'csms.example.org', type: 'A', upstream: 'Subscribed', subscribers: 4, serverId: 'dns-1' } ]
+            };
+        });
+
+        await until(() => root.querySelector('#dns-push') !== null, 'no card of DNS Push');
+
+        const cells = (id: string) => [ ...root.querySelectorAll(`#${id} tbody td`) ].map(cell => cell.textContent?.replace(/\s+/g, ' ').trim());
+
+        assert.deepEqual(cells('push-subscriptions').filter((_, index) => [ 0, 1, 2, 3, 5, 7 ].includes(index)),
+                         [ 'csms.example.org', 'A', 'dns-1 over SSH', 'Subscribed', '3', 'csms-1' ], 'not the subscription the node holds');
+        assert.deepEqual(cells('push-connections').slice(0, 5),
+                         [ 'csms-1', 'MoveOnRemoval', 'csms.example.org A 192.0.2.10', 'no - a change concerns it', '1' ], 'not the connection dialled by name');
+        assert.deepEqual(cells('push-proxied').slice(0, 5),
+                         [ 'csms.example.org', 'A', 'Subscribed', 'dns-1', '4' ], 'not what the proxy holds for others');
+        assert.equal(root.querySelectorAll('#dns-push input, #dns-push button').length, 0, 'the inventory is to be read, not changed');
+
+    });
+
+    it('says why the node holds no subscriptions', async () => {
+
+        const root = await opened(() => {
+            inventory = { refused: 'Disabled', error: 'This node subscribes to nothing: none of its name servers takes subscriptions.' };
+        });
+
+        await until(() => root.querySelector('#push-refused') !== null, 'no word why nothing is held');
+
+        assert.match(root.querySelector('#push-refused')!.textContent ?? '', /none of its name servers takes subscriptions/);
+        assert.equal(root.querySelector('#push-subscriptions'), null);
+
+    });
+
+    it('shows the rest of the page where the node cannot say its subscriptions', async () => {
+
+        const root = await opened();
+
+        assert.equal(root.querySelector('#dns-push'), null);
+        assert.notEqual(root.querySelector('#name-servers'), null);
 
     });
 

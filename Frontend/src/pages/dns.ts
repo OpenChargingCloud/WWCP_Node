@@ -1,4 +1,4 @@
-import { nodeAPI, type DNSConfiguration, type DNSQueryResult, type DNSServer, type DNSUpdate, type MulticastDNS } from '../api/client';
+import { nodeAPI, type DNSConfiguration, type DNSPushInventory, type DNSQueryResult, type DNSServer, type DNSUpdate, type MulticastDNS } from '../api/client';
 import { auth } from '../auth';
 import { config } from '../config';
 import { must } from '../html';
@@ -94,6 +94,13 @@ export const dnsPage: Page = {
          */
         let testName: string = '';
         let testTypes: string[] = ['A', 'AAAA'];
+
+        /**
+         * What the node holds at its name servers, loaded beside the
+         * configuration - or null where it could not be read: the page is the
+         * configuration's, and this is shown, never changed, here.
+         */
+        let inventory: DNSPushInventory | null = null;
 
 
         function draw(): void {
@@ -201,6 +208,12 @@ export const dnsPage: Page = {
                         </form>
 
                     </section>
+
+                    ${inventory !== null ? html`
+                        <section class="card" id="dns-push">
+                            ${pushView(inventory)}
+                        </section>
+                    ` : nothing}
 
                     ${configuration.multicast !== undefined ? html`
                         <section class="card" id="multicast">
@@ -803,6 +816,120 @@ export const dnsPage: Page = {
 
 
         /**
+         * DNS Push ("DNS Push in Operation", section 5.2): what this node holds at
+         * its name servers - where, since when, how often pushed -, the connections
+         * dialled through a name and how each follows a change, and what its push
+         * proxy holds upstream for others. Read-only: the names come from the
+         * connections and "Push names", the servers from their entries above.
+         */
+        function pushView(inventory: DNSPushInventory): TemplateResult {
+
+            const subscriptions  = inventory.subscriptions ?? [];
+            const connections    = inventory.connections   ?? [];
+            const when           = (iso?: string) => iso ? formatTimestamp(iso) : '-';
+
+            return html`
+
+                <h2><i class="fa-solid fa-satellite-dish"></i> DNS Push</h2>
+
+                ${inventory.refused !== undefined
+                      ? html`<p class="muted small" id="push-refused">${inventory.error ?? inventory.refused}</p>`
+                      : html`
+
+                    <h3>Subscriptions</h3>
+
+                    ${subscriptions.length === 0
+                          ? html`<p class="muted small">None held now.</p>`
+                          : html`
+                              <div class="table-scroll">
+                                  <table class="records" id="push-subscriptions">
+                                      <thead>
+                                          <tr><th>Name</th><th>Type</th><th>At</th><th>State</th><th>Since</th><th>Pushes</th><th>Last push</th><th>Used by</th></tr>
+                                      </thead>
+                                      <tbody>
+                                          ${subscriptions.map(subscription => html`
+                                              <tr>
+                                                  <td>${subscription.name}</td>
+                                                  <td>${subscription.type}</td>
+                                                  <td>${subscription.serverId ?? '-'}${subscription.transport ? html` <span class="muted">over ${subscription.transport}</span>` : nothing}</td>
+                                                  <td>${subscription.state}</td>
+                                                  <td>${when(subscription.since)}</td>
+                                                  <td>${subscription.pushes ?? 0}</td>
+                                                  <td>${when(subscription.lastPush)}</td>
+                                                  <td>${(subscription.usedBy ?? []).join(', ') || '-'}</td>
+                                              </tr>
+                                          `)}
+                                      </tbody>
+                                  </table>
+                              </div>
+                              ${inventory.more ? html`<p class="muted small">and ${inventory.more} more.</p>` : nothing}
+                          `}
+
+                    <h3>Connections dialled by name</h3>
+
+                    ${connections.length === 0
+                          ? html`<p class="muted small">None.</p>`
+                          : html`
+                              <div class="table-scroll">
+                                  <table class="records" id="push-connections">
+                                      <thead>
+                                          <tr><th>Connection</th><th>On a change</th><th>Dialled through</th><th>Current</th><th>Moves this hour</th><th>Last move</th><th>Pending move</th></tr>
+                                      </thead>
+                                      <tbody>
+                                          ${connections.map(connection => html`
+                                              <tr>
+                                                  <td>${connection.connectionId}</td>
+                                                  <td>${connection.onDNSChange}</td>
+                                                  <td class="value">${connection.dialledThrough.join(' → ')}</td>
+                                                  <td>${connection.current ? 'yes' : 'no - a change concerns it'}</td>
+                                                  <td>${connection.movesThisHour}</td>
+                                                  <td>${when(connection.lastMove)}</td>
+                                                  <td>${when(connection.pendingMove)}</td>
+                                              </tr>
+                                          `)}
+                                      </tbody>
+                                  </table>
+                              </div>
+                          `}
+
+                    ${inventory.proxied === undefined ? nothing : html`
+
+                        <h3>Held upstream for others</h3>
+
+                        ${inventory.proxied.length === 0
+                              ? html`<p class="muted small">Nothing.</p>`
+                              : html`
+                                  <div class="table-scroll">
+                                      <table class="records" id="push-proxied">
+                                          <thead>
+                                              <tr><th>Name</th><th>Type</th><th>Upstream</th><th>At</th><th>Subscribers</th><th>Last change</th></tr>
+                                          </thead>
+                                          <tbody>
+                                              ${inventory.proxied.map(upstream => html`
+                                                  <tr>
+                                                      <td>${upstream.name}</td>
+                                                      <td>${upstream.type}</td>
+                                                      <td>${upstream.upstream}</td>
+                                                      <td>${upstream.serverId ?? '-'}</td>
+                                                      <td>${upstream.subscribers}</td>
+                                                      <td>${when(upstream.lastChange)}</td>
+                                                  </tr>
+                                              `)}
+                                          </tbody>
+                                      </table>
+                                  </div>
+                              `}
+
+                    `}
+
+                `}
+
+            `;
+
+        }
+
+
+        /**
          * Multicast DNS (mDNS-Concept.md, B.5): names under ".local" asked for
          * on the interfaces ticked - none ticked is all of them -, this node's
          * own name answered there, and what it is doing. Off unless switched on.
@@ -1202,13 +1329,18 @@ export const dnsPage: Page = {
                 // The store beside the configuration and not after it: it only
                 // names fingerprints and offers them in a server's dialog, and
                 // a store this person may not read is no reason to show no page.
-                const [ loaded, kept ] = await Promise.all([ api.dns.get(), storeOffers('dns') ]);
+                // The subscriptions beside them, and as little a reason to show
+                // no page: a node that cannot say them shows the rest.
+                const [ loaded, kept, held ] = await Promise.all([ api.dns.get(),
+                                                                   storeOffers('dns'),
+                                                                   api.dns.subscriptions().catch(() => null) ]);
 
                 if (cancelled)
                     return;
 
-                current = loaded;
-                offers  = kept;
+                current    = loaded;
+                offers     = kept;
+                inventory  = held ?? null;
                 servers = loaded.servers.map(onThePage);
 
                 // Loaded anew - Reload - is what the node has, everywhere: the

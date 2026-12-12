@@ -298,13 +298,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
         #endregion
 
-        #region (private static) Offered(Words, Typed, Before)
+        #region (internal static) Offered(Words, Typed, Before)
 
         /// <summary>
         /// The words that begin with what was typed, each after what came
         /// before it: completed where it is the whole word, a prefix otherwise.
         /// </summary>
-        private static IEnumerable<SuggestionResponse> Offered(IEnumerable<String>  Words,
+        internal static IEnumerable<SuggestionResponse> Offered(IEnumerable<String>  Words,
                                                                String               Typed,
                                                                String               Before)
         {
