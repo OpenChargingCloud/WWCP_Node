@@ -166,6 +166,32 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(await Node.ExtAPI.RemoveSSHKey(Account, key.Fingerprint), Is.True);
         }
 
+        /// <summary>
+        /// Wait until the node has said a line the given one matches. The SSH
+        /// server tells the client it is in before it says who signed in, so a
+        /// client may be in - and gone again - before the line is written.
+        /// </summary>
+        private static async Task SaidAtLast(List<String> Said, Func<String, Boolean> Matches, String What)
+        {
+
+            var until = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+
+            while (DateTimeOffset.UtcNow < until)
+            {
+
+                lock (Said)
+                    if (Said.Any(message => message is not null && Matches(message)))
+                        return;
+
+                await Task.Delay(20);
+
+            }
+
+            lock (Said)
+                Assert.Fail($"{What} was not said within 10 s:{Environment.NewLine}{String.Join(Environment.NewLine, Said)}");
+
+        }
+
         private static String PublicKeyLine(ISshHostKey Key, String Comment = "tester")
 
             => SshPublicKey.FromHostKey(Key, Comment).ToAuthorizedKeyLine();
@@ -368,6 +394,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var fingerprint = SshFingerprint.Sha256(key.PublicKeyBlob);
 
+            await SaidAtLast(said, message => message.StartsWith($"'{WWCPNode.DefaultAdminUser}' signed in over SSH from "), "The sign-in");
+
             lock (said)
                 Assert.Multiple(() => {
                     Assert.That(added.SSHKey!.Fingerprint,  Is.EqualTo(fingerprint));
@@ -408,6 +436,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.That((await node.AuthorizeSSHKey(WWCPNode.DefaultAdminUser, PublicKeyLine(key))).IsAdded, Is.True);
 
             await using (await SignIn(node, WWCPNode.DefaultAdminUser.ToString(), key)) { }
+
+            await SaidAtLast(said, message => message.StartsWith($"'{WWCPNode.DefaultAdminUser}' signed in over SSH from "), "The sign-in");
 
             lock (said)
                 Assert.Multiple(() => {
