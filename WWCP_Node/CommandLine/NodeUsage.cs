@@ -191,7 +191,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
             foreach (var line in WrapItems([ "[--port <number>]", "[--any]", "[--frontend <dist directory>]",
                                              "[--https]", "[--https-cert <file>]", "[--https-key <file>]",
                                              "[--redirect-port <number>]", "[--trusted-proxy <address>]",
-                                             "[--ssh-port <number>]", "[--no-ssh]", "[--authorize-ssh-key <account>=<file>]",
+                                             "[--ssh-port <number>]", "[--ssh-listen <address>]", "[--no-ssh]", "[--authorize-ssh-key <account>=<file>]",
                                              "[--accounts <dir>]", "[--config <file>]",
                                              "[--verbose | --quiet]", "[--no-trace]",
                                              "[--log-file <dir>]", "[--no-log-file]",
@@ -277,8 +277,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
             foreach (var line in Switch("--ssh-port <number>", $"TCP port the command line is served on over SSH (default: " +
                                                                 (sshPort is not null ? $"{sshPort}, " : "") +
-                                                                $"{SSHSettings.DefaultPortOffset} above the web interface's port), on the addresses " +
-                                                                 "the web interface listens on"))
+                                                                $"{SSHSettings.DefaultPortOffset} above the web interface's port), on --ssh-listen or the " +
+                                                                 "addresses the web interface listens on"))
+                yield return line;
+
+            foreach (var line in Switch("--ssh-listen <address>", "the address the SSH server listens on (default: the web interface's address - " +
+                                                                  "127.0.0.1, or every address with --any; \"any\" for IPv4 and IPv6). Allows exposing " +
+                                                                  "SSH without opening the web interface"))
                 yield return line;
 
             foreach (var line in Switch("--no-ssh",           "do not serve the command line over SSH"))

@@ -202,6 +202,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         public IPPort?   SSHPort              { get; private set; }
 
         /// <summary>
+        /// The address the SSH server listens on (--ssh-listen), or null for the web interface's address.
+        /// </summary>
+        public IPAddress? SSHListen           { get; private set; }
+
+        /// <summary>
         /// Whether the command line is not served over SSH (--no-ssh), whatever the configuration file says.
         /// </summary>
         public Boolean   NoSSH                { get; private set; }
@@ -243,10 +248,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
         /// because a program of a node serves its command line over SSH.
         /// </summary>
         public SSHSettings SSH
-            => new (Enabled:      NoSSH ? false : SSHPort is not null ? true : null,
+            => new (Enabled:      NoSSH ? false : (SSHPort is not null || SSHListen is not null) ? true : null,
                     Port:         SSHPort,
                     OnByDefault:  true,
-                    Authorize:    sshKeys);
+                    Authorize:    sshKeys,
+                    Listen:       SSHListen);
 
         /// <summary>
         /// What the switches say about TLS and the proxies in front, for the node
@@ -398,6 +404,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                             return parsed.Refusing("Missing or invalid port number after --ssh-port!");
                         break;
 
+                    case "--ssh-listen":
+                        if (!TryTakeValue(Arguments, ref i, out var sshListenText) ||
+                            !SSHConfiguration.TryParseListen(sshListenText, out var sshListen))
+                            return parsed.Refusing("Missing or invalid address after --ssh-listen: an IPv4 or IPv6 address, or \"any\"!");
+                        parsed.SSHListen = sshListen;
+                        break;
+
                     case "--no-ssh":
                         parsed.NoSSH = true;
                         break;
@@ -532,6 +545,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
 
             if (parsed.NoSSH && parsed.SSHPort is not null)
                 return parsed.Refusing("--no-ssh and --ssh-port ask for opposite things!");
+
+            if (parsed.NoSSH && parsed.SSHListen is not null)
+                return parsed.Refusing("--no-ssh and --ssh-listen ask for opposite things!");
 
             if (parsed.HTTPS && parsed.HTTPSCertificate is not null)
                 return parsed.Refusing("--https shows the certificate store's identity and --https-cert the one in a file: give one of them.");

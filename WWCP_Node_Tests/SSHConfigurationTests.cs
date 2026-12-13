@@ -623,6 +623,66 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region SSHListenAddress_CanBeConfiguredIndependentlyOfTheWebInterface()
+
+        [Test]
+        public async Task SSHListenAddress_CanBeConfiguredIndependentlyOfTheWebInterface()
+        {
+
+            // 1. CLI argument parsing & validation.
+            var parsed = CommandLine.NodeArguments.Parse([ "--ssh-listen", "0.0.0.0", "--ssh-port", "22399" ]);
+            Assert.That(parsed.Problem,   Is.Null);
+            Assert.That(parsed.SSHListen, Is.EqualTo((org.GraphDefined.Vanaheimr.Hermod.IPAddress) IPv4Address.Any));
+            Assert.That(parsed.SSH.Listen, Is.EqualTo((org.GraphDefined.Vanaheimr.Hermod.IPAddress) IPv4Address.Any));
+
+            var anyParsed = CommandLine.NodeArguments.Parse([ "--ssh-listen", "any" ]);
+            Assert.That(anyParsed.Problem,                  Is.Null);
+            Assert.That(anyParsed.SSHListen is IPvXAddress, Is.True);
+
+            var clash = CommandLine.NodeArguments.Parse([ "--no-ssh", "--ssh-listen", "0.0.0.0" ]);
+            Assert.That(clash.Problem, Does.Contain("--no-ssh"));
+
+            var bad = CommandLine.NodeArguments.Parse([ "--ssh-listen", "not-an-address" ]);
+            Assert.That(bad.Problem, Does.Contain("--ssh-listen"));
+
+            // 2. Systemd .socket unit binds web on 127.0.0.1 and SSH on --ssh-listen.
+            var usage  = new CommandLine.NodeUsage("TestCLI",
+                                                   new NodeKind("node", "node", "Node", "Node", "node"),
+                                                   IPPort.Parse(2361),
+                                                   "Frontend");
+            var socket = Systemd.SystemdUnit.SocketOf(usage, parsed);
+            Assert.That(socket, Does.Contain("ListenStream=127.0.0.1:2361"));
+            Assert.That(socket, Does.Contain("ListenStream=0.0.0.0:22399"));
+
+            var anySocket = Systemd.SystemdUnit.SocketOf(usage, anyParsed);
+            Assert.That(anySocket, Does.Contain("ListenStream=127.0.0.1:2361"));
+            Assert.That(anySocket, Does.Contain("ListenStream=22361"));
+            Assert.That(anySocket, Does.Contain("BindIPv6Only=both"));
+
+            // 3. Live node: web interface on 127.0.0.1, SSH changed live to 0.0.0.0 and cleared back to 127.0.0.1.
+            var (node, port) = await Started();
+            Assert.That(node.SSHListenAddress.ToString(), Is.EqualTo("127.0.0.1"));
+            Assert.That(node.WebInterfaceURL.ToString(),  Does.Contain("127.0.0.1"));
+
+            using var http = Client(node);
+
+            var (changedCode, changedBody) = await Send(http, HttpMethod.Put, new JObject(new JProperty("listen", "0.0.0.0")));
+            Assert.That(changedCode,                               Is.EqualTo(HttpStatusCode.OK), changedBody.ToString());
+            Assert.That(node.SSHListenAddress.ToString(),          Is.EqualTo("0.0.0.0"));
+            Assert.That(changedBody["listenAddress"]!.Value<String>(), Is.EqualTo("0.0.0.0"));
+            Assert.That(node.SSHURL,                               Is.EqualTo($"ssh://0.0.0.0:{port}"));
+            Assert.That(await Listens(port),                       Is.True);
+
+            var (clearedCode, clearedBody) = await Send(http, HttpMethod.Put, new JObject(new JProperty("listen", JValue.CreateNull())));
+            Assert.That(clearedCode,                               Is.EqualTo(HttpStatusCode.OK), clearedBody.ToString());
+            Assert.That(node.SSHListenAddress.ToString(),          Is.EqualTo("127.0.0.1"));
+            Assert.That(clearedBody["configured"]!["listen"],      Is.Null);
+            Assert.That(await Listens(port),                       Is.True);
+
+        }
+
+        #endregion
+
     }
 
 }

@@ -87,18 +87,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
                        new JProperty("dns",            namesAndTime.DNS),
                        new JProperty("nts",            namesAndTime.NTS),
                        new JProperty("namesAndTimeProblem", SSHNamesAndTimeProblem),
-                       new JProperty("listenAddress",  listenAddress.ToString()),
-                       new JProperty("url",            SSHURL),
-                       new JProperty("defaultPort",    SSHSettings.DefaultPortFor(sshWebInterfacePort)?.ToUInt16()),
-                       new JProperty("file",           ConfigFile.Path),
+                       new JProperty("listenAddress",         SSHListenAddress.ToString()),
+                       new JProperty("defaultListenAddress",  listenAddress.ToString()),
+                       new JProperty("url",                   SSHURL),
+                       new JProperty("defaultPort",           SSHSettings.DefaultPortFor(sshWebInterfacePort)?.ToUInt16()),
+                       new JProperty("file",                  ConfigFile.Path),
 
                        // What the file says, and what a switch said, which wins
-                       // over it: --no-ssh, or a port given with --ssh-port.
+                       // over it: --no-ssh, --ssh-port, or --ssh-listen.
                        new JProperty("configured",     sshFile?.ToJSON() ?? new JObject()),
                        new JProperty("accessRules",    SSHAccessRules.ToJSON()),
                        new JProperty("commandLine",    new JObject(
-                                                           sshSettings?.Enabled is Boolean on ? [ new JProperty("enabled", on) ]                  : Array.Empty<JProperty>(),
-                                                           sshSettings?.Port    is IPPort  at ? [ new JProperty("port",    at.ToUInt16()) ]       : Array.Empty<JProperty>()
+                                                           sshSettings?.Enabled is Boolean   on     ? [ new JProperty("enabled", on) ]                                      : Array.Empty<JProperty>(),
+                                                           sshSettings?.Port    is IPPort    at     ? [ new JProperty("port",    at.ToUInt16()) ]                           : Array.Empty<JProperty>(),
+                                                           sshSettings?.Listen  is { }       listen ? [ new JProperty("listen",  SSHConfiguration.FormatListen(listen)) ]   : Array.Empty<JProperty>()
                                                        )),
 
                        new JProperty("limits",         new JObject(
@@ -225,7 +227,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             var publicKey  = SshPublicKey.FromHostKey(Key, Comment).ToAuthorizedKeyLine();
             var typeAndKey = String.Join(' ', publicKey.Split(' ', 3).Take(2));
-            var host       = Host is { Length: > 0 } ? Host : listenAddress.ToString();
+            var host       = Host is { Length: > 0 } ? Host : SSHListenAddress.ToString();
             var name       = SSHPort is IPPort port && port.ToUInt16() != 22
                                  ? $"[{host.Trim('[', ']')}]:{port}"
                                  : host;
@@ -335,6 +337,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                          }) ]
                            };
 
+                var listenCleared = SSHConfiguration.ListenClearedIn(JSON);
+
                 var file   = new SSHConfiguration(sent.Enabled         ?? sshFile?.Enabled,
                                                   sent.Port            ?? sshFile?.Port,
                                                   sent.Passwords       ?? sshFile?.Passwords,
@@ -344,7 +348,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                   sent.StrictKex       ?? sshFile?.StrictKex,
                                                   sent.Peers           ?? sshFile?.Peers,
                                                   SSHNameServiceConfiguration.Merged(sshFile?.DNS, sent.DNS),
-                                                  SSHTimeServiceConfiguration.Merged(sshFile?.NTS, sent.NTS, SSHTimeServiceConfiguration.HostClearedIn(JSON)));
+                                                  SSHTimeServiceConfiguration.Merged(sshFile?.NTS, sent.NTS, SSHTimeServiceConfiguration.HostClearedIn(JSON)),
+                                                  listenCleared ? null : sent.Listen ?? sshFile?.Listen);
 
                 // Refused before anything is saved: a time server a station could not find.
                 if (file.NTS?.WhyNotServable() is String notServable)
@@ -354,12 +359,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 var rulesWas   = SSHAccessRules.ToJSON().ToString();
                 var limitsWas  = SSHMaxConnectionsSaid();
 
-                var after  = EffectiveSSH(sshSettings, file, sshWebInterfacePort);
+                var after  = EffectiveSSH(sshSettings, file, sshWebInterfacePort, listenAddress);
 
                 if (after.Enabled && after.Port is null)
                     return new SSHConfigurationChange(false, $"The web interface's port {sshWebInterfacePort} plus {SSHSettings.DefaultPortOffset} is no port: give the SSH server one.");
 
-                var restart  = (SSHEnabled, SSHPort, SSHPasswords, SSHStrictKex) != after;
+                var restart  = (SSHEnabled, SSHPort, SSHListenAddress, SSHPasswords, SSHStrictKex) != after;
                 var rebind   = restart && after.Enabled && SSHEnabled && sshServer is not null && after.Port == SSHPort;
                 var started  = default(SshServer);
 
@@ -368,7 +373,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 {
                     try
                     {
-                        started = await StartedSSHServer(after.Port!.Value, after.Passwords, after.StrictKex, file);
+                        started = await StartedSSHServer(after.Listen, after.Port!.Value, after.Passwords, after.StrictKex, file);
                     }
                     catch (PortUnavailableException)
                     {
@@ -381,12 +386,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     }
                 }
 
-                // A host sent empty is taken out: a merge would leave the one there is.
+                // A host or listen address sent empty is taken out: a merge would leave the one there is.
+                var cleared = new List<String>();
+                if (SSHTimeServiceConfiguration.HostClearedIn(JSON))
+                    cleared.Add($"{SSHTimeServiceConfiguration.Key}.ntpHost");
+                if (listenCleared)
+                    cleared.Add("listen");
+
                 if (!ConfigFile.TryMergeSection(SSHConfiguration.SectionName,
                                                 file.ToJSON(),
-                                                SSHTimeServiceConfiguration.HostClearedIn(JSON)
-                                                    ? [ $"{SSHTimeServiceConfiguration.Key}.ntpHost" ]
-                                                    : [],
+                                                cleared,
                                                 out error))
                 {
 
@@ -444,14 +453,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     if (running is not null)
                         await running.DisposeAsync();
 
-                    (SSHEnabled, SSHPort, SSHPasswords, SSHStrictKex) = after;
+                    (SSHEnabled, SSHPort, SSHListenAddress, SSHPasswords, SSHStrictKex) = after;
 
                     // On the port it had, it is bound once the old one let go.
                     if (rebind)
                     {
                         try
                         {
-                            started = await StartedSSHServer(after.Port!.Value, after.Passwords, after.StrictKex, file);
+                            started = await StartedSSHServer(after.Listen, after.Port!.Value, after.Passwords, after.StrictKex, file);
                         }
                         catch (PortUnavailableException problem)
                         {
@@ -518,6 +527,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             if (sshSettings?.Port is IPPort port && Sent.Port is IPPort asked && asked != port)
                 said.Add($"the command line said --ssh-port {port}, so it stays there");
+
+            if (sshSettings?.Listen is { } listen && Sent.Listen is { } askedListen && askedListen != listen)
+                said.Add($"the command line said --ssh-listen {SSHConfiguration.FormatListen(listen)}, so it stays there");
 
             return said.Count == 0
                        ? null

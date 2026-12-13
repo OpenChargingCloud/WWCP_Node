@@ -53,11 +53,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
     /// <param name="OnByDefault">Whether the SSH server runs where neither a switch nor the file says.</param>
     /// <param name="Authorize">Accounts to let in with the public keys in the given files (--authorize-ssh-key), once the accounts are read and before a port opens.</param>
     /// <param name="SftpByDefault">Whether the node's files are served over SFTP, where its SSH server runs, when the file does not say.</param>
+    /// <param name="Listen">The address the SSH server listens on (--ssh-listen), or null for what the configuration file or the web interface uses.</param>
     public sealed record SSHSettings(Boolean?                                          Enabled        = null,
                                      IPPort?                                           Port           = null,
                                      Boolean                                           OnByDefault    = false,
                                      IReadOnlyList<(String Account, String File)>?     Authorize      = null,
-                                     Boolean                                           SftpByDefault  = false)
+                                     Boolean                                           SftpByDefault  = false,
+                                     IPAddress?                                        Listen         = null)
     {
 
         #region Data

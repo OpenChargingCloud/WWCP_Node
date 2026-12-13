@@ -348,6 +348,30 @@ namespace cloud.charging.open.protocols.WWCP.Node.Systemd
             var webPort  = Arguments.Port ?? Usage.DefaultPort;
             var sshPort  = Arguments.NoSSH ? null : Arguments.SSHPort ?? SSHSettings.DefaultPortFor(webPort);
 
+            if (Arguments.SSHListen is { } sshListen && sshPort is IPPort actualSSHPort)
+            {
+
+                var listenText = sshListen is IPvXAddress
+                                     ? $"{actualSSHPort}"
+                                     : sshListen.ToDotNet() is var dotNet && dotNet.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
+                                           ? $"[{dotNet}]:{actualSSHPort}"
+                                           : $"{dotNet}:{actualSSHPort}";
+
+                var extra = new List<String> { $"ListenStream={listenText}" };
+
+                if (MoreListens is not null)
+                    extra.AddRange(MoreListens);
+
+                if (sshListen is IPvXAddress && !Arguments.AnyAddress)
+                    extra.Add("BindIPv6Only=both");
+
+                return SocketOf(Usage,
+                                [ webPort, Arguments.RedirectPort ],
+                                Arguments.AnyAddress,
+                                extra);
+
+            }
+
             return SocketOf(Usage,
                             [ webPort, sshPort, Arguments.RedirectPort ],
                             Arguments.AnyAddress,

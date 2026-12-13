@@ -58,6 +58,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="Peers">The SSH peers of the node: the hosts it keeps one SSH connection to each, as a client - see <see cref="SSHPeerConfiguration"/>; none where absent.</param>
     /// <param name="DNS">Whether the logins of a kind of node resolve names over their SSH connection, passed on to the node's name servers - see <see cref="SSHNameServiceConfiguration"/>; no where absent.</param>
     /// <param name="NTS">Whether the logins of a kind of node get their time from it: NTS-KE over their SSH connection, NTP with NTS over UDP - see <see cref="SSHTimeServiceConfiguration"/>; no where absent.</param>
+    /// <param name="Listen">The address the SSH server listens on; the web interface's address where absent.</param>
     public sealed record SSHConfiguration(Boolean?                             Enabled         = null,
                                           IPPort?                              Port            = null,
                                           Boolean?                             Passwords       = null,
@@ -67,7 +68,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                           Boolean?                             StrictKex       = null,
                                           IReadOnlyList<SSHPeerConfiguration>? Peers           = null,
                                           SSHNameServiceConfiguration?         DNS             = null,
-                                          SSHTimeServiceConfiguration?         NTS             = null)
+                                          SSHTimeServiceConfiguration?         NTS             = null,
+                                          IPAddress?                           Listen          = null)
     {
 
         #region Data
@@ -110,10 +112,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
             if (!ConfigurationReader.TryReadBoolean(JSON, "enabled",    SectionName, out var enabled,    out Error) ||
                 !ConfigurationReader.TryReadPort   (JSON, "port",       SectionName, out var port,       out Error) ||
+                !ConfigurationReader.TryReadString (JSON, "listen",     SectionName, 64, out var listenText, out Error) ||
                 !ConfigurationReader.TryReadBoolean(JSON, "passwords",  SectionName, out var passwords,  out Error) ||
                 !ConfigurationReader.TryReadBoolean(JSON, "sftp",       SectionName, out var sftp,       out Error) ||
                 !ConfigurationReader.TryReadBoolean(JSON, "strictKex",  SectionName, out var strictKex,  out Error))
                 return false;
+
+            IPAddress? listen = null;
+
+            if (listenText is not null)
+            {
+                if (!TryParseListen(listenText, out var parsedListen))
+                {
+                    Error = $"'{SectionName}.listen' is '{listenText}', which is neither an IPv4 or IPv6 address nor \"any\".";
+                    return false;
+                }
+                listen = parsedListen;
+            }
 
             SSHAccessRules? accessRules = null;
 
@@ -140,11 +155,53 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 !SSHTimeServiceConfiguration.TryParse(ntsJSON, out nts, out Error))
                 return false;
 
-            Configuration = new SSHConfiguration(enabled, port, passwords, sftp, accessRules, maxConnections, strictKex, peers, dns, nts);
+            Configuration = new SSHConfiguration(enabled, port, passwords, sftp, accessRules, maxConnections, strictKex, peers, dns, nts, listen);
 
             return true;
 
         }
+
+        /// <summary>
+        /// An address the SSH server can bind to: an IPv4 or IPv6 address, or
+        /// "any" / "::" for every address of both families.
+        /// </summary>
+        public static Boolean TryParseListen(String?        Text,
+                                             out IPAddress  Address)
+        {
+
+            Address = default;
+
+            var text = Text?.Trim() ?? "";
+
+            if (text.Equals("any", StringComparison.OrdinalIgnoreCase) || text == "::")
+            {
+                Address = IPvXAddress.Any;
+                return true;
+            }
+
+            return org.GraphDefined.Vanaheimr.Hermod.IPAddress.TryParse(text, out Address);
+
+        }
+
+        /// <summary>
+        /// How a bind address is written in "ssh.listen" and notices.
+        /// </summary>
+        public static String FormatListen(IPAddress Address)
+
+            => Address is IPvXAddress
+                   ? "any"
+                   : Address.ToString() ?? "";
+
+        /// <summary>
+        /// Whether the caller explicitly sent "listen" as null or empty to
+        /// clear an earlier "ssh.listen" and fall back to the web interface's
+        /// address.
+        /// </summary>
+        internal static Boolean ListenClearedIn(JObject JSON)
+
+            => JSON.TryGetValue("listen", out var token) &&
+               (token.Type == JTokenType.Null ||
+                (token.Type == JTokenType.String && String.IsNullOrWhiteSpace(token.Value<String>())));
 
         #endregion
 
@@ -212,6 +269,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
             if (Enabled   is not null)  json.Add("enabled",    Enabled.  Value);
             if (Port      is not null)  json.Add("port",       Port.     Value.ToUInt16());
+            if (Listen    is not null)  json.Add("listen",     FormatListen(Listen.Value));
             if (Passwords is not null)  json.Add("passwords",  Passwords.Value);
             if (Sftp      is not null)  json.Add("sftp",       Sftp.     Value);
             if (StrictKex is not null)  json.Add("strictKex",  StrictKex.Value);
@@ -241,7 +299,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
             => Enabled == false
                    ? "no SSH"
-                   : $"SSH{(Port is not null ? $" on port {Port}" : "")}{(Passwords == true ? " with passwords" : "")}{(Sftp == true ? " and SFTP" : "")}" +
+                   : $"SSH{(Listen is not null ? $" on {FormatListen(Listen.Value)}" : "")}{(Port is not null ? $" on port {Port}" : "")}{(Passwords == true ? " with passwords" : "")}{(Sftp == true ? " and SFTP" : "")}" +
                      (StrictKex == false ? ", strict KEX not required" : "") +
                      (AccessRules is { Rules.Count: > 0 } ? $", {AccessRules.Rules.Count} access rule(s)" : "") +
                      (MaxConnections is { Count: > 0 } ? $", at most {String.Join(", ", MaxConnections.Select(kind => $"{kind.Value} {kind.Key} connection(s)"))}" : "") +

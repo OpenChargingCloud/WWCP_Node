@@ -177,6 +177,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public IPPort?              SSHPort                 { get; private set; }
 
         /// <summary>
+        /// The address the SSH server listens on: what --ssh-listen or
+        /// ssh.listen says, or the web interface's address otherwise.
+        /// </summary>
+        public IPAddress            SSHListenAddress        { get; private set; } = IPv4Address.Localhost;
+
+        /// <summary>
         /// Whether an account's password opens it as well as its keys.
         /// </summary>
         public Boolean              SSHPasswords            { get; private set; }
@@ -220,7 +226,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         public String?              SSHURL
             => SSHEnabled && SSHPort is IPPort port
-                   ? $"ssh://{(listenAddress.IsIPv6 && !listenAddress.IsIPv4 ? $"[{listenAddress}]" : listenAddress.ToString())}:{port}"
+                   ? $"ssh://{(SSHListenAddress.IsIPv6 && !SSHListenAddress.IsIPv4 ? $"[{SSHListenAddress}]" : SSHListenAddress.ToString())}:{port}"
                    : null;
 
         /// <summary>
@@ -250,7 +256,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // nothing is connected before something needs it.
             ApplyConfiguredSSHPeers(File?.Peers);
 
-            (SSHEnabled, SSHPort, SSHPasswords, SSHStrictKex) = EffectiveSSH(Settings, File, WebInterfacePort);
+            (SSHEnabled, SSHPort, SSHListenAddress, SSHPasswords, SSHStrictKex) = EffectiveSSH(Settings, File, WebInterfacePort, listenAddress);
 
             if (SSHEnabled && SSHPort is null)
             {
@@ -274,12 +280,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// and whether a client must signal strict KEX: a switch, then the file,
         /// then the program's default.
         /// </summary>
-        private static (Boolean Enabled, IPPort? Port, Boolean Passwords, Boolean StrictKex) EffectiveSSH(SSHSettings?       Settings,
-                                                                                                            SSHConfiguration?  File,
-                                                                                                            IPPort             WebInterfacePort)
+        private static (Boolean Enabled, IPPort? Port, IPAddress Listen, Boolean Passwords, Boolean StrictKex) EffectiveSSH(SSHSettings?       Settings,
+                                                                                                                            SSHConfiguration?  File,
+                                                                                                                            IPPort             WebInterfacePort,
+                                                                                                                            IPAddress          DefaultListen)
 
             => (Settings?.Enabled ?? File?.Enabled ?? Settings?.OnByDefault == true,
                 Settings?.Port    ?? File?.Port    ?? SSHSettings.DefaultPortFor(WebInterfacePort),
+                Settings?.Listen  ?? File?.Listen  ?? DefaultListen,
                 File?.Passwords   ?? false,
                 File?.StrictKex   ?? true);
 
@@ -440,7 +448,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (!SSHEnabled || SSHPort is not IPPort port)
                 return;
 
-            sshServer = await StartedSSHServer(port, SSHPasswords, SSHStrictKex, sshFile);
+            sshServer = await StartedSSHServer(SSHListenAddress, port, SSHPasswords, SSHStrictKex, sshFile);
 
             var accounts = AccountsWithSSHKeys();
 
@@ -472,7 +480,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// the given "ssh" section says.
         /// </summary>
         /// <exception cref="PortUnavailableException">Where the port is taken.</exception>
-        private async Task<SshServer> StartedSSHServer(IPPort             Port,
+        private async Task<SshServer> StartedSSHServer(IPAddress          Listen,
+                                                       IPPort             Port,
                                                        Boolean            Passwords,
                                                        Boolean            StrictKex,
                                                        SSHConfiguration?  File)
@@ -508,7 +517,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     await server.StartAsync(handedOver);
 
                 else
-                    await server.StartAsync(new IPSocket(listenAddress, Port));
+                    await server.StartAsync(new IPSocket(Listen, Port));
             }
             catch (SocketException problem)
             {
