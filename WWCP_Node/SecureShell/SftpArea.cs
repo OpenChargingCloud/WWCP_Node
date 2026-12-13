@@ -173,7 +173,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         /// The owner's check of a name to be written, when it is opened and
         /// before a byte is sent: why it is refused, as a sentence, or null.
         /// </summary>
-        public Func<String, String?>?              AcceptName      { get; init; }
+        public Func<String, String?>?              AcceptName         { get; init; }
+
+        /// <summary>
+        /// The owner's per-account check of a name to be written, when it is
+        /// opened or renamed and before a byte is sent: why it is refused for
+        /// that account, as a sentence, or null.
+        /// </summary>
+        public Func<IUser, String, String?>?       AcceptAccountName  { get; init; }
+
+        /// <summary>
+        /// The owner's per-account check of a subfolder to be made or removed
+        /// where <see cref="AllowSubfolders"/> is true: why it is refused for
+        /// that account, as a sentence, or null.
+        /// </summary>
+        public Func<IUser, String, String?>?       AcceptSubfolder    { get; init; }
 
         /// <summary>
         /// The owner's check of what was uploaded, under its name and in the
@@ -193,7 +207,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         /// <summary>
         /// The largest file that may be written, in bytes; null for no limit.
         /// </summary>
-        public Int64?                              MaxFileSize     { get; init; }
+        public Int64?                              MaxFileSize        { get; set; }
+
+        /// <summary>
+        /// The suffixes of temporary upload names (".filepart" by default, and
+        /// e.g. ".part" on a log server) that are held privately in the SFTP
+        /// session until renamed into place, and thrown away if the session ends
+        /// without a rename.
+        /// </summary>
+        public IReadOnlyList<String>               TemporarySuffixes  { get; init; } = [ TemporarySuffix ];
+
+        /// <summary>
+        /// Whether one subfolder level ("&lt;folder&gt;/&lt;file&gt;") is permitted
+        /// inside this area, e.g. "/upload/&lt;charging station&gt;/&lt;file&gt;".
+        /// </summary>
+        public Boolean                             AllowSubfolders    { get; init; } = false;
 
         /// <summary>
         /// How many files the area may hold; null for no limit.
@@ -294,6 +322,39 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
                Name.Trim() == Name &&
                !Name.EndsWith('.');
 
+        /// <summary>
+        /// Whether the given name can be a single subfolder segment inside an
+        /// area that allows subfolders.
+        /// </summary>
+        public static Boolean IsSubfolderName(String? Name)
+
+            => Name is { Length: > 0 and <= 200 } &&
+               Name is not "." and not ".." &&
+               !Name.StartsWith(UploadPrefix, StringComparison.Ordinal) &&
+               !Name.Any(c => c is '/' or '\\' or ':' || Char.IsControl(c)) &&
+               Name.Trim() == Name &&
+               !Name.EndsWith('.');
+
+        /// <summary>
+        /// Whether the given relative name is a valid entry path in this area
+        /// (one file name, or "&lt;subfolder&gt;/&lt;file&gt;" where
+        /// <see cref="AllowSubfolders"/> is true).
+        /// </summary>
+        public Boolean IsAllowedEntryName(String? Name)
+        {
+
+            if (Name is null)
+                return false;
+
+            if (AllowSubfolders && Name.IndexOf('/') is Int32 slash and >= 0)
+                return slash == Name.LastIndexOf('/') &&
+                       IsSubfolderName(Name[..slash]) &&
+                       IsFileName(Name[(slash + 1)..]);
+
+            return IsFileName(Name);
+
+        }
+
         #endregion
 
         #region ShowsName(Name)
@@ -305,12 +366,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         public Boolean ShowsName(String Name)
         {
 
-            if (!IsFileName(Name))
+            if (!IsAllowedEntryName(Name))
                 return false;
+
+            var leaf = AllowSubfolders && Name.IndexOf('/') is Int32 slash and >= 0
+                           ? Name[(slash + 1)..]
+                           : Name;
 
             try
             {
-                return Shows(Name);
+                return Shows(leaf);
             }
             catch (Exception)
             {
@@ -333,12 +398,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         public String FileOf(String Name)
         {
 
-            var file = System.IO.Path.GetFullPath(System.IO.Path.Combine(Directory, Name));
+            var file        = System.IO.Path.GetFullPath(System.IO.Path.Combine(Directory, Name.Replace('/', System.IO.Path.DirectorySeparatorChar)));
+            var comparison  = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            var parent      = System.IO.Path.GetDirectoryName(file);
 
-            if (!String.Equals(System.IO.Path.GetDirectoryName(file), Directory, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                throw new InvalidOperationException($"'{Name}' would lie outside the SFTP area '{Path}'.");
+            if (String.Equals(parent, Directory, comparison))
+                return file;
 
-            return file;
+            if (AllowSubfolders &&
+                parent is not null &&
+                String.Equals(System.IO.Path.GetDirectoryName(parent), Directory, comparison))
+            {
+                return file;
+            }
+
+            throw new InvalidOperationException($"'{Name}' would lie outside the SFTP area '{Path}'.");
 
         }
 

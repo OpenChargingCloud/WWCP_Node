@@ -146,7 +146,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         /// The uploads under a temporary name this session closed and has not
         /// renamed into place yet, by area and name.
         /// </summary>
-        private readonly Dictionary<(SftpArea Area, String Name), HeldUpload>  held  = [];
+        private readonly Dictionary<(SftpArea Area, String Name), HeldUpload>  held        = [];
+        private readonly HashSet<(SftpArea Area, String Subfolder)>            subfolders  = [];
         private          Int64                         lastHandle;
         private          Boolean                       disposed;
 
@@ -260,7 +261,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
 
             MayWrite(area);
 
-            if (IsTemporary(name, out var finalName))
+            if (IsTemporary(area, name, out var finalName))
                 return ValueTask.FromResult(OpenTemporary(place, finalName, Flags));
 
             var target   = AcceptedName(place);
@@ -470,8 +471,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
                 entries.Add(new SftpDirectoryEntry(folder, FolderAttributes(Locate($"{place.Path}/{folder}"))));
 
             if (place.Area is SftpArea shown)
-                foreach (var name in FilesIn(shown).Order(StringComparer.Ordinal))
-                    entries.Add(new SftpDirectoryEntry(name, FileAttributes(shown, shown.FileOf(name))));
+            {
+                if (place.Name is null)
+                {
+                    foreach (var sub in SubfoldersIn(shown))
+                        entries.Add(new SftpDirectoryEntry(sub, FolderAttributes(new Place($"{shown.Path}/{sub}", shown, sub, IsFolder: true))));
+
+                    foreach (var name in FilesIn(shown).Order(StringComparer.Ordinal))
+                        entries.Add(new SftpDirectoryEntry(name, FileAttributes(shown, shown.FileOf(name))));
+                }
+                else
+                {
+                    foreach (var name in FilesInSubfolder(shown, place.Name).Order(StringComparer.Ordinal))
+                        entries.Add(new SftpDirectoryEntry(name, FileAttributes(shown, shown.FileOf($"{place.Name}/{name}"))));
+                }
+            }
 
             return ValueTask.FromResult(Register(new OpenedListing(entries)));
 
@@ -571,15 +585,53 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         public ValueTask MakeDirectoryAsync(String             Path,
                                             CancellationToken  CancellationToken = default)
         {
+
             StillIn();
+
+            var normalized = Normalized(Path);
+            var cut        = normalized.LastIndexOf('/');
+
+            if (cut > 0 &&
+                areas.FirstOrDefault(a => a.AllowSubfolders && a.Path == normalized[..cut]) is SftpArea area &&
+                SftpArea.IsSubfolderName(normalized[(cut + 1)..]))
+            {
+                var subfolder = normalized[(cut + 1)..];
+                MayWrite(area);
+                if (area.AcceptSubfolder?.Invoke(account, subfolder) is String refusedSubfolder)
+                    throw Refused(SftpStatusCode.PermissionDenied, refusedSubfolder);
+                lock (gate)
+                    subfolders.Add((area, subfolder));
+                return ValueTask.CompletedTask;
+            }
+
             throw Refused(SftpStatusCode.PermissionDenied, $"The folders over SFTP are this {nodeName}'s: none is made or removed.");
+
         }
 
         public ValueTask RemoveDirectoryAsync(String             Path,
                                               CancellationToken  CancellationToken = default)
         {
+
             StillIn();
+
+            var normalized = Normalized(Path);
+            var cut        = normalized.LastIndexOf('/');
+
+            if (cut > 0 &&
+                areas.FirstOrDefault(a => a.AllowSubfolders && a.Path == normalized[..cut]) is SftpArea area &&
+                SftpArea.IsSubfolderName(normalized[(cut + 1)..]))
+            {
+                var subfolder = normalized[(cut + 1)..];
+                MayWrite(area);
+                if (area.AcceptSubfolder?.Invoke(account, subfolder) is String refusedSubfolder)
+                    throw Refused(SftpStatusCode.PermissionDenied, refusedSubfolder);
+                lock (gate)
+                    subfolders.Remove((area, subfolder));
+                return ValueTask.CompletedTask;
+            }
+
             throw Refused(SftpStatusCode.PermissionDenied, $"The folders over SFTP are this {nodeName}'s: none is made or removed.");
+
         }
 
         #endregion
@@ -855,8 +907,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         private Boolean Hold(OpenedFile Upload)
         {
 
-            var size      = Closed(Upload);
-            var finalName = Upload.Name[..^SftpArea.TemporarySuffix.Length];
+            var size = Closed(Upload);
+
+            if (!IsTemporary(Upload.Area, Upload.Name, out var finalName))
+                throw Refused(SftpStatusCode.Failure, $"'{Upload.Name}' is no temporary upload.");
 
             Accepted(Upload.Area, finalName, Upload.Upload!);
 
@@ -961,7 +1015,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
                 if (AccessTime is DateTimeOffset accessed)
                     File.SetLastAccessTimeUtc(Staged, accessed.UtcDateTime);
 
-                File.Move(Staged, Area.FileOf(Name), overwrite: true);
+                var target = Area.FileOf(Name);
+
+                if (System.IO.Path.GetDirectoryName(target) is String targetDir)
+                    System.IO.Directory.CreateDirectory(targetDir);
+
+                File.Move(Staged, target, overwrite: true);
 
                 return true;
 
@@ -985,18 +1044,30 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
 
         /// <summary>
         /// Whether the given name is a temporary name of an upload - see
-        /// <see cref="SftpArea.TemporarySuffix"/> - and of what.
+        /// <see cref="SftpArea.TemporarySuffixes"/> - and of what.
         /// </summary>
-        private static Boolean IsTemporary(String                                     Name,
-                                           [NotNullWhen(true)] out String?            FinalName)
+        private static Boolean IsTemporary(SftpArea                         Area,
+                                           String                           Name,
+                                           [NotNullWhen(true)] out String?  FinalName)
         {
 
-            FinalName = Name.Length > SftpArea.TemporarySuffix.Length &&
-                        Name.EndsWith(SftpArea.TemporarySuffix, StringComparison.Ordinal)
-                            ? Name[..^SftpArea.TemporarySuffix.Length]
-                            : null;
+            var leaf = Name.IndexOf('/') is Int32 slash and >= 0
+                           ? Name[(slash + 1)..]
+                           : Name;
 
-            return FinalName is not null;
+            foreach (var suffix in Area.TemporarySuffixes)
+            {
+                if (!String.IsNullOrEmpty(suffix) &&
+                    leaf.Length > suffix.Length &&
+                    leaf.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    FinalName = Name[..^suffix.Length];
+                    return true;
+                }
+            }
+
+            FinalName = null;
+            return false;
 
         }
 
@@ -1206,6 +1277,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
             if (areas.Any(area => area.Path.StartsWith(path + "/", StringComparison.Ordinal) && Sees(area)))
                 return new Place(path, null, null, IsFolder: true);
 
+            if (areas.FirstOrDefault(area => area.AllowSubfolders &&
+                                             Sees(area) &&
+                                             path.StartsWith(area.Path + "/", StringComparison.Ordinal)) is SftpArea subArea)
+            {
+
+                var rel = path[(subArea.Path.Length + 1)..];
+
+                if (!rel.Contains('/'))
+                {
+                    return IsKnownSubfolder(subArea, rel)
+                               ? new Place(path, subArea, rel, IsFolder: true)
+                               : new Place(path, subArea, rel, IsFolder: false);
+                }
+
+                var slash = rel.IndexOf('/');
+
+                if (slash == rel.LastIndexOf('/') && SftpArea.IsSubfolderName(rel[..slash]))
+                    return new Place(path, subArea, rel, IsFolder: false);
+
+            }
+
             var cut  = path.LastIndexOf('/');
             var of   = cut < 0 ? "" : path[..cut];
 
@@ -1270,11 +1362,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
             var area = Place.Area!;
             var name = Place.Name!;
 
-            if (!SftpArea.IsFileName(name))
+            if (!area.IsAllowedEntryName(name))
                 throw Refused(SftpStatusCode.PermissionDenied, $"'{name}' cannot be the name of a file of /{area.Path}.");
 
             if (area.AcceptName?.Invoke(name) is String refused)
                 throw Refused(SftpStatusCode.PermissionDenied, refused);
+
+            if (area.AcceptAccountName?.Invoke(account, name) is String refusedForAccount)
+                throw Refused(SftpStatusCode.PermissionDenied, refusedForAccount);
 
             if (!area.ShowsName(name))
                 throw Refused(SftpStatusCode.PermissionDenied, $"/{area.Path} takes no file called '{name}'.");
@@ -1298,6 +1393,83 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
                                                             Where (file => (file.Attributes & System.IO.FileAttributes.ReparsePoint) == 0).
                                                             Select(file => file.Name).
                                                             Where (Area.ShowsName)];
+            }
+            catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+            {
+                return [];
+            }
+
+        }
+
+        private Boolean IsKnownSubfolder(SftpArea  Area,
+                                         String    Subfolder)
+        {
+
+            if (!SftpArea.IsSubfolderName(Subfolder))
+                return false;
+
+            var prefix = Subfolder + "/";
+
+            lock (gate)
+            {
+                if (subfolders.Contains((Area, Subfolder)) ||
+                    held.Keys.Any(k => k.Area == Area && k.Name.StartsWith(prefix, StringComparison.Ordinal)) ||
+                    opened.Values.OfType<OpenedFile>().Any(f => f.Area == Area && f.Name.StartsWith(prefix, StringComparison.Ordinal)))
+                {
+                    return true;
+                }
+            }
+
+            return System.IO.Directory.Exists(System.IO.Path.Combine(Area.Directory, Subfolder));
+
+        }
+
+        private IEnumerable<String> SubfoldersIn(SftpArea Area)
+        {
+
+            if (!Area.AllowSubfolders)
+                return [];
+
+            var found = new HashSet<String>(StringComparer.Ordinal);
+
+            lock (gate)
+            {
+                foreach (var (a, sub) in subfolders)
+                    if (a == Area)
+                        found.Add(sub);
+            }
+
+            if (System.IO.Directory.Exists(Area.Directory))
+            {
+                try
+                {
+                    foreach (var dir in new DirectoryInfo(Area.Directory).EnumerateDirectories())
+                        if ((dir.Attributes & System.IO.FileAttributes.ReparsePoint) == 0 && SftpArea.IsSubfolderName(dir.Name))
+                            found.Add(dir.Name);
+                }
+                catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
+                { }
+            }
+
+            return found.Order(StringComparer.Ordinal);
+
+        }
+
+        private static IEnumerable<String> FilesInSubfolder(SftpArea  Area,
+                                                            String    Subfolder)
+        {
+
+            var subDir = System.IO.Path.Combine(Area.Directory, Subfolder);
+
+            if (!System.IO.Directory.Exists(subDir))
+                return [];
+
+            try
+            {
+                return [.. new DirectoryInfo(subDir).EnumerateFiles().
+                                                     Where (file => (file.Attributes & System.IO.FileAttributes.ReparsePoint) == 0).
+                                                     Select(file => file.Name).
+                                                     Where (name => Area.ShowsName($"{Subfolder}/{name}"))];
             }
             catch (Exception problem) when (problem is IOException or UnauthorizedAccessException)
             {
