@@ -181,6 +181,33 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         }
 
+        /// <summary>
+        /// A kind of key that only signs, as a station's key for its
+        /// challenges to an app is.
+        /// </summary>
+        private static readonly CertificateKind Signer = CertificateKind.Define("signsOnlyTest", CertificateGroup.Credential,
+                                                                                "test key that only signs", "a signing key of the tests",
+                                                                                "tests/signer", 90, SignsOnly: true);
+
+        /// <summary>
+        /// A store that also makes keys of the kind that only signs.
+        /// </summary>
+        private CertificateStore ASignersStore()
+        {
+
+            var made = new CertificateStore(directory,
+                                            log,
+                                            [ CertificateKind.TLSRoot, CertificateKind.TLSIdentity, Signer ],
+                                            "charging station",
+                                            [ "csms" ],
+                                            RequestKinds: [ CertificateKind.TLSIdentity, Signer ]);
+
+            made.Reload();
+
+            return made;
+
+        }
+
         private String[] RequestFiles
             => Directory.Exists(Path.Combine(directory, CertificateStore.RequestsDirectoryName))
                    ? [.. Directory.GetFiles(Path.Combine(directory, CertificateStore.RequestsDirectoryName)).Select(file => Path.GetFileName(file)!).Order()]
@@ -592,6 +619,91 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(request.ExtendedKeyUsages,  Is.EqualTo(new[] { "clientAuth", "serverAuth", "1.3.6.1.4.1.311.20.2.2" }));
                 Assert.That(request.Template,           Is.EqualTo(CSRTemplate.ClientId));
 
+            });
+
+        }
+
+        #endregion
+
+        #region AKeyThatOnlySigns_AsksForNoExtendedKeyUsage(Algorithm)
+
+        /// <summary>
+        /// The request of a key that only signs names no extended key usage -
+        /// not even the clientAuth every other request names -, so that its
+        /// certificate is none a TLS handshake takes, and whoever checks its
+        /// signatures need not name a purpose the certificate restricts it to.
+        /// A signature and the end entity's basic constraints it does ask
+        /// for, and it is still that after a restart.
+        /// </summary>
+        [Test]
+        [TestCaseSource(nameof(EveryAlgorithm))]
+        public void AKeyThatOnlySigns_AsksForNoExtendedKeyUsage(String Algorithm)
+        {
+
+            Assert.That(ASignersStore().TryCreateRequest(Signer, "DE*GEF*S2", Algorithm, null, null, null, out var request, out var error, out _),
+                        Is.True, error);
+
+            var extensions  = ExtensionsOf(request!.CSR);
+            var keyUsage    = KeyUsage.GetInstance(extensions.GetExtensionParsedValue(X509Extensions.KeyUsage));
+            var again       = ASignersStore().Requests.SingleOrDefault(waiting => waiting.Id == request.Id);
+
+            Assert.Multiple(() => {
+
+                Assert.That(extensions.GetExtension(X509Extensions.ExtendedKeyUsage),  Is.Null, "The request names an extended key usage.");
+                Assert.That(keyUsage.IntValue & KeyUsage.DigitalSignature,               Is.EqualTo(KeyUsage.DigitalSignature), "The request does not ask to sign.");
+                Assert.That(BasicConstraints.GetInstance(extensions.GetExtensionParsedValue(X509Extensions.BasicConstraints)).IsCA(), Is.False);
+                Assert.That(extensions.GetExtension(X509Extensions.SubjectAlternativeName), Is.Null);
+
+                Assert.That(request.Kind,               Is.EqualTo(Signer));
+                Assert.That(request.ExtendedKeyUsages,  Is.Empty);
+                Assert.That(request.Template,           Is.EqualTo(CSRTemplate.ClientId));
+
+                Assert.That(again,                      Is.Not.Null, "The key is gone after a restart.");
+                Assert.That(again?.ExtendedKeyUsages,   Is.Empty, "After a restart it says it asked for one.");
+
+            });
+
+        }
+
+        #endregion
+
+        #region AKeyThatOnlySigns_IsMadeToNoTemplate_AndAsksForNoPurpose()
+
+        /// <summary>
+        /// A key that only signs is made to no template, and asks for no
+        /// extended key usage when somebody ticks one - refused, with the
+        /// reason, and nothing kept. The certificate that comes for the key it
+        /// does make is its identity, as any other.
+        /// </summary>
+        [Test]
+        public void AKeyThatOnlySigns_IsMadeToNoTemplate_AndAsksForNoPurpose()
+        {
+
+            var signers = ASignersStore();
+
+            Assert.Multiple(() => {
+
+                Assert.That(signers.TryCreateRequest(Signer, "DE*GEF*S2", "ecdsa-p256", new CertificateRequestAsks(ExtendedKeyUsages: [ "clientAuth" ]),
+                                                     null, null, out _, out var purpose, out _),
+                            Is.False, "A purpose was asked for.");
+                Assert.That(purpose, Does.Contain("names no extended key usage"));
+
+                Assert.That(signers.TryCreateRequest(Signer, "DE*GEF*S2", "ecdsa-p256", new CertificateRequestAsks(Template: CSRTemplate.ModbusTLSId, Role: "GridServiceSunSpec"),
+                                                     null, null, out _, out var template, out _),
+                            Is.False, "It was made to a template.");
+                Assert.That(template, Does.Contain("is made to no template"));
+
+                Assert.That(signers.Requests, Is.Empty, "A refused request was kept.");
+
+            });
+
+            Assert.That(signers.TryCreateRequest(Signer, "DE*GEF*S2", "ecdsa-p256", null, null, null, out var request, out var error, out _), Is.True, error);
+            Assert.That(signers.TryAnswerRequest(ACertificateFor(request!.CSR), out var entry, out var answered, out _, out error, out _), Is.True, error);
+
+            Assert.Multiple(() => {
+                Assert.That(answered,           Is.EqualTo(request.Id));
+                Assert.That(entry?.Kind,        Is.EqualTo(Signer));
+                Assert.That(entry?.HasPrivateKey, Is.True);
             });
 
         }

@@ -210,6 +210,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         public Boolean           IsCustom                 { get; }
 
         /// <summary>
+        /// Whether a key of this kind only signs - a challenge, a message -
+        /// and is checked by whoever reads that against the roots it trusts:
+        /// its signing request names no extended key usage, so that its
+        /// certificate is none a TLS handshake takes, and a TLS client's
+        /// certificate, which names clientAuth, is none it is taken for.
+        /// </summary>
+        public Boolean           SignsOnly                { get; }
+
+        /// <summary>
         /// The page this kind is looked after on: the certificates alone where
         /// it keeps no private key, the identities of a server where it is one,
         /// and the identities of the node as a client otherwise.
@@ -247,7 +256,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                 Boolean           NeedsPrivateKey,
                                 Boolean           MayBeIssuingCA,
                                 Boolean           IsCustom,
-                                Boolean           ServerIdentity  = false)
+                                Boolean           ServerIdentity  = false,
+                                Boolean           SignsOnly       = false)
         {
 
             this.InternalId       = Name;
@@ -259,6 +269,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             this.WantsPrivateKey  = NeedsPrivateKey;
             this.MayBeIssuingCA   = MayBeIssuingCA;
             this.IsCustom         = IsCustom;
+            this.SignsOnly        = SignsOnly;
             this.Page             = !NeedsPrivateKey ? CertificatePage.Certificates
                                   : ServerIdentity   ? CertificatePage.ServerIdentities
                                   :                    CertificatePage.Identities;
@@ -293,7 +304,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         #endregion
 
-        #region (static) Define(Name, Group, Description, NameWithArticle, Directory, SortOrder, NeedsPrivateKey = null, MayBeIssuingCA = false, ServerIdentity = false)
+        #region (static) Define(Name, Group, Description, NameWithArticle, Directory, SortOrder, NeedsPrivateKey = null, MayBeIssuingCA = false, ServerIdentity = false, SignsOnly = false)
 
         /// <summary>
         /// Define a kind of certificate in code: what a kind of node keeps beyond
@@ -313,6 +324,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
         /// <param name="NeedsPrivateKey">Whether a certificate of it is only useful with its private key; a credential's is by default.</param>
         /// <param name="MayBeIssuingCA">Whether a trust anchor of it may be a CA somebody else signed.</param>
         /// <param name="ServerIdentity">Whether a credential of it is who a server of the node is, rather than who the node is as a client.</param>
+        /// <param name="SignsOnly">Whether a credential of it only signs, and its signing request names no extended key usage, see <see cref="SignsOnly"/>.</param>
         public static CertificateKind Define(String            Name,
                                              CertificateGroup  Group,
                                              String            Description,
@@ -321,7 +333,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                              Int32             SortOrder,
                                              Boolean?          NeedsPrivateKey  = null,
                                              Boolean           MayBeIssuingCA   = false,
-                                             Boolean           ServerIdentity   = false)
+                                             Boolean           ServerIdentity   = false,
+                                             Boolean           SignsOnly        = false)
         {
 
             if (!IsKindName(Name))
@@ -338,7 +351,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                                              NeedsPrivateKey ?? Group == CertificateGroup.Credential,
                                                              Group == CertificateGroup.TrustAnchor && MayBeIssuingCA,
                                                              IsCustom:        false,
-                                                             ServerIdentity:  Group == CertificateGroup.Credential && ServerIdentity));
+                                                             ServerIdentity:  Group == CertificateGroup.Credential && ServerIdentity,
+                                                             SignsOnly:       Group == CertificateGroup.Credential && SignsOnly));
 
         }
 

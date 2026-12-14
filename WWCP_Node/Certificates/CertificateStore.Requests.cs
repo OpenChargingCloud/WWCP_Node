@@ -379,6 +379,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                 return false;
             }
 
+            // A key that only signs names no purpose: nothing but the plain
+            // template, which asks for nothing beyond a subject and a key.
+            if (Kind.SignsOnly)
+            {
+
+                if (template.Id != CSRTemplate.DefaultFor(Kind)?.Id)
+                {
+                    Error = $"A request for {Kind.WithArticle()} is made to no template ({template.Name}): its key only signs.";
+                    return false;
+                }
+
+                if ((Asks?.ExtendedKeyUsages ?? []).Any(name => name.Trim().Length > 0))
+                {
+                    Error = $"A request for {Kind.WithArticle()} names no extended key usage: its key only signs, and its certificate is none a TLS handshake takes.";
+                    return false;
+                }
+
+            }
+
             var role = Asks?.Role?.Trim() is { Length: > 0 } said ? said : null;
 
             if (template.AsksForARole)
@@ -483,9 +502,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
             }
 
             var purposes      = new List<DerObjectIdentifier>();
-            var purposeNames  = new List<String> { template.Purpose };
+            var purposeNames  = Kind.SignsOnly ? new List<String>() : new List<String> { template.Purpose };
 
-            foreach (var name in template.ExtendedKeyUsages.Concat(Asks?.ExtendedKeyUsages ?? []))
+            foreach (var name in (Kind.SignsOnly ? [] : template.ExtendedKeyUsages).Concat(Asks?.ExtendedKeyUsages ?? []))
             {
 
                 if (name.Trim().Length == 0)
@@ -526,18 +545,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
             try
             {
-                csr = PKIFactory.GenerateCertificateSigningRequest(
-                          pair,
-                          subjectName,
-                          algorithm,
-                          names,
-                          template.Purpose == CSRPurpose.ServerAuth
-                              ? KeyPurposeID.id_kp_serverAuth
-                              : KeyPurposeID.id_kp_clientAuth,
-                          keyUsageBits,
-                          purposes,
-                          template.ExtensionsFor(role)
-                      ).ToPEM();
+                csr = (Kind.SignsOnly
+                           ? SigningRequestWithoutPurpose(
+                                 pair,
+                                 subjectName,
+                                 algorithm,
+                                 keyUsageBits
+                             )
+                           : PKIFactory.GenerateCertificateSigningRequest(
+                                 pair,
+                                 subjectName,
+                                 algorithm,
+                                 names,
+                                 template.Purpose == CSRPurpose.ServerAuth
+                                     ? KeyPurposeID.id_kp_serverAuth
+                                     : KeyPurposeID.id_kp_clientAuth,
+                                 keyUsageBits,
+                                 purposes,
+                                 template.ExtensionsFor(role)
+                             )).ToPEM();
             }
             catch (Exception e)
             {
@@ -695,7 +721,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                  Template           = Asked?.Template          ?? CSRTemplate.DefaultFor(Kind)!.Id,
                                  Role               = Asked?.Role,
                                  KeyUsages          = Asked?.KeyUsages         ?? [],
-                                 ExtendedKeyUsages  = Asked?.ExtendedKeyUsages ?? [ CSRTemplate.DefaultFor(Kind)!.Purpose ],
+                                 ExtendedKeyUsages  = Asked?.ExtendedKeyUsages ?? (Kind.SignsOnly ? [] : [ CSRTemplate.DefaultFor(Kind)!.Purpose ]),
                                  ReachableAs        = Asked?.ReachableAs       ?? []
                              };
 
@@ -1223,7 +1249,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
                                          Template             = meta.Value<String>("template") ?? CSRTemplate.DefaultFor(kind)!.Id,
                                          Role                 = meta.Value<String>("role"),
                                          KeyUsages            = Names("keyUsages"),
-                                         ExtendedKeyUsages    = meta["extendedKeyUsages"] is JArray ? Names("extendedKeyUsages") : [ CSRTemplate.DefaultFor(kind)!.Purpose ],
+                                         ExtendedKeyUsages    = meta["extendedKeyUsages"] is JArray ? Names("extendedKeyUsages") : kind.SignsOnly ? [] : [ CSRTemplate.DefaultFor(kind)!.Purpose ],
                                          ReachableAs          = Names("reachableAs"),
                                          CannotBeHeldUp       = came?.Value<String>("cannotBeHeldUp"),
                                          CertificateSubject   = came?.Value<String>("subject"),
@@ -1352,6 +1378,40 @@ namespace cloud.charging.open.protocols.WWCP.Node.Certificates
 
         private String RequestFile(String Id, String Extension)
             => Path.Combine(RequestsDirectory, $"{Id}.{Extension}");
+
+        #endregion
+
+        #region (private static) SigningRequestWithoutPurpose(KeyPair, Subject, Algorithm, KeyUsages)
+
+        /// <summary>
+        /// The signing request of a key that only signs: no end entity's basic
+        /// constraints, the key usages asked for - and no extended key usage,
+        /// which Hermod's factory always names, see <see cref="CertificateKind.SignsOnly"/>.
+        /// </summary>
+        private static Pkcs10CertificationRequest SigningRequestWithoutPurpose(AsymmetricCipherKeyPair  KeyPair,
+                                                                               X509Name                 Subject,
+                                                                               KeyAlgorithm             Algorithm,
+                                                                               Int32                    KeyUsages)
+        {
+
+            var extensions = new X509ExtensionsGenerator();
+
+            extensions.AddExtension(X509Extensions.BasicConstraints, true, new BasicConstraints(false));
+            extensions.AddExtension(X509Extensions.KeyUsage,         true, new KeyUsage(KeyUsages));
+
+            return new Pkcs10CertificationRequest(
+                       new Org.BouncyCastle.Crypto.Operators.Asn1SignatureFactory(Algorithm.SignatureAlgorithm, KeyPair.Private),
+                       Subject,
+                       KeyPair.Public,
+                       new DerSet(
+                           new Org.BouncyCastle.Asn1.Pkcs.AttributePkcs(
+                               Org.BouncyCastle.Asn1.Pkcs.PkcsObjectIdentifiers.Pkcs9AtExtensionRequest,
+                               new DerSet(extensions.Generate())
+                           )
+                       )
+                   );
+
+        }
 
         #endregion
 
