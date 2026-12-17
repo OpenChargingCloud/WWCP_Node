@@ -56,6 +56,9 @@ function node({ method, path, body }: Asked): unknown {
             update.maxRetries = Math.min(update.maxRetries, 5);
         if (update.dnssec !== undefined && held.dnssec !== undefined)
             held = { ...held, dnssec: { ...held.dnssec, ...update.dnssec }, dnssecStatus: (update.dnssec.validateZones ?? held.dnssec.validateZones).length > 0 ? 'NoTime' : 'Off' };
+        if (update.tls !== undefined && held.tlsStatus !== undefined)
+            held = { ...held, tls: { ...held.tls, ...update.tls },
+                              tlsStatus: { ...held.tlsStatus, ...update.tls, served: update.tls.enabled ?? held.tlsStatus.enabled } };
         if (update.multicast !== undefined && held.multicast !== undefined)
             held = { ...held, multicast: { ...held.multicast, ...update.multicast,
                                            responder: { ...held.multicast.responder, ...(update.multicast.responder ?? {}),
@@ -509,6 +512,58 @@ describe('the DNS page', () => {
                          'not a line each was saved');
         assert.match(root.querySelector('#dnssec-state')?.textContent ?? '', /waiting for the clock/, 'not what the node said of its status');
         assert.equal(root.querySelector<HTMLTextAreaElement>('#dnssec-form [name="validateZones"]')!.value, 'csms.cpo.example\ncpo.example');
+
+    });
+
+    it('shows whether DNS over TLS is served, who is connected, and saves it on its port with the rule for certificates', async () => {
+
+        const root = await opened(() => {
+            held = { ...held, tls: { enabled: true, port: 853 },
+                              tlsStatus: { enabled: true, served: true, port: 853, clientCertificate: 'required', listener: 'dns-tls', certificate: 'lc-1',
+                                           channel: 'dns@open.charging.cloud', upstream: '192.0.2.53', problem: null,
+                                           connections: [ { login: 'cs001', from: '10.0.0.7:50123', since: '2026-12-17T10:00:00Z' },
+                                                          { login: null,    from: '10.0.0.8:50124', since: '2026-12-17T10:01:00Z' } ] } };
+        });
+
+        const state = root.querySelector('#tls-state')?.textContent ?? '';
+        const rows  = [ ...root.querySelectorAll('#tls-connections tbody tr') ].map(row => [ ...row.querySelectorAll('td') ].map(cell => cell.textContent?.trim()).join(' '));
+
+        assert.match(state, /served on port 853/);
+        assert.match(root.querySelector('#dns-tls')?.textContent ?? '', /dns@open\.charging\.cloud/, 'not what a group has to give');
+        assert.match(root.querySelector('#dns-tls')?.textContent ?? '', /dns-tls/,                       'not which listener shows the certificate');
+        assert.deepEqual(rows, [ 'cs001 10.0.0.7:50123 2026-12-17T10:00:00Z', 'without a certificate 10.0.0.8:50124 2026-12-17T10:01:00Z' ]);
+
+        const form = root.querySelector<HTMLFormElement>('#tls-form')!;
+        form.querySelector<HTMLInputElement>('[name="tlsPort"]')!.value               = '8853';
+        form.querySelector<HTMLSelectElement>('[name="tlsClientCertificate"]')!.value = 'optional';
+
+        form.requestSubmit();
+
+        await until(() => /Saved/.test(root.querySelector('#tls-note')?.textContent ?? ''), 'DNS over TLS was not saved');
+
+        assert.deepEqual(told, [ { tls: { enabled: true, port: 8853, clientCertificate: 'optional' } } ]);
+        assert.match(root.querySelector('#tls-state')?.textContent ?? '', /served on port 8853/, 'not what the node took');
+        assert.equal(root.querySelector<HTMLSelectElement>('#tls-form [name="tlsClientCertificate"]')!.value, 'optional');
+
+    });
+
+    it('says why DNS over TLS is not served, and shows no card where the node says nothing of it', async () => {
+
+        const root = await opened(() => {
+            held = { ...held, tls: { enabled: true },
+                              tlsStatus: { enabled: true, served: false, port: 853, clientCertificate: 'required', listener: 'dns-tls', certificate: null,
+                                           channel: 'dns@open.charging.cloud', upstream: '192.0.2.53',
+                                           problem: "DNS over TLS is not served: this local controller has no TLS server identity for the listener 'dns-tls'.",
+                                           connections: [] } };
+        });
+
+        assert.match(root.querySelector('#tls-state')?.textContent ?? '', /not served/);
+        assert.match(root.querySelector('#tls-problem')?.textContent ?? '', /no TLS server identity for the listener 'dns-tls'/);
+        assert.ok(root.querySelector('#tls-none') !== null, 'not said that nobody is connected');
+
+        const without = await opened();
+
+        assert.equal(without.querySelector('#dns-tls'), null);
 
     });
 

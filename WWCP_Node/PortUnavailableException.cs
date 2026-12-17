@@ -65,6 +65,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         public static readonly NodePort TimeServer     = new ("The time server of the SSH logins");
 
+        /// <summary>
+        /// DNS over TLS for the nodes below this one ("dns.tls").
+        /// </summary>
+        public static readonly NodePort DNSOverTLS     = new ("DNS over TLS");
+
         public override String ToString()
             => Name;
 

@@ -1039,7 +1039,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                     storeKinds,
                                     this.Kind.Name,
                                     CertificateUsages,
-                                    CertificateListeners,
+                                    // DNS over TLS is every node's ("dns.tls"): a kind that names its
+                                    // listeners names its listener, "dns-tls", as well.
+                                    CertificateListeners is null || CertificateListeners.Contains(DNSOverTLSListener, StringComparer.OrdinalIgnoreCase)
+                                        ? CertificateListeners
+                                        : [ .. CertificateListeners, DNSOverTLSListener ],
                                     CertificateRequestKinds,
                                     this.TimeProvider
                                 );
@@ -1923,6 +1927,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                    // Whether the logins it serves names to over SSH may subscribe to them.
                    new JProperty("push",              dnsPush.ToJSON()),
 
+                   // Whether it serves DNS over TLS to the nodes below it, as the file
+                   // says, and what is served now ("DNS Push for OCPP", section 7.5).
+                   new JProperty(DNSOverTLSConfiguration.Key, dnsOverTLS.ToJSON()),
+                   new JProperty("tlsStatus",         DNSOverTLSJSON()),
+
                    // The names this node holds subscriptions for now (DNS Push), its
                    // own and "pushNames" of "settings" together.
                    new JProperty("pushSubscribed",    new JArray(DNSSubscribedNames.Select(name => name.ToString()))),
@@ -2116,6 +2125,28 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     }
 
                     configuration = configuration with { DNSSEC = dnssec };
+
+                }
+
+                // "dns.tls" alike: a page that sends whether a certificate is required keeps the
+                // service on, and on its port.
+                if (configuration.TLS is not null)
+                {
+
+                    if (!ConfigFile.TryPreviewSection(DNSConfiguration.SectionName, configuration.ToJSON(), configuration.RemovedKeys, out var section, out Error))
+                    {
+                        NotSaved = true;
+                        return false;
+                    }
+
+                    if (section[DNSOverTLSConfiguration.Key] is not JToken mergedTLS ||
+                        !DNSOverTLSConfiguration.TryParse(mergedTLS, out var tls, out Error))
+                    {
+                        Error ??= "'dns.tls' is lost on the way into the file.";
+                        return false;
+                    }
+
+                    configuration = configuration with { TLS = tls };
 
                 }
 
@@ -2463,6 +2494,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             // DNS Push for the logins it serves names to over SSH.
             changed.AddRange(ApplyDNSPush(Configuration.Push));
+            changed.AddRange(ApplyDNSOverTLS(Configuration.TLS));
 
             // And for the names this node dials itself.
             changed.AddRange(ApplyDNSSubscriptions(Configuration));
@@ -3688,6 +3720,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // not keep the node from starting.
                 await ApplySSHNamesAndTime(sshFile);
 
+                // DNS over TLS for the nodes below it, where "dns.tls" says so: a port
+                // that is taken, or a certificate that is missing, is said in the log and on
+                // the DNS page, and does not keep the node from starting either.
+                await StartDNSOverTLS();
+
                 // The message servers once the web interface listens, and before
                 // the node calls itself started: a port that can not be had ends
                 // the start, as the node's own does.
@@ -3699,6 +3736,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
 
                 await StopMessageServers();
+                await StopDNSOverTLS();
                 await StopSSHNamesAndTime();
                 await StopSSH();
                 await StopRedirectServer();
@@ -3833,6 +3871,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // and the moment to tell them is while the node is still there.
                 await StopSSH();
                 await StopSSHNamesAndTime();
+                await StopDNSOverTLS();
 
                 JSONAPI?.CloseEventStreams();
 

@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography.X509Certificates;
 
 using org.GraphDefined.Vanaheimr.Illias;
@@ -375,6 +376,178 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                        Errors:    result.Accepted ? null : [ Error.Create(result.Reason) ],
                        Warnings:  null
                    );
+
+        }
+
+        #endregion
+
+        #region TryNameByCertificate(Certificate, Channel, out Login, out Why, out Known)
+
+        /// <summary>
+        /// The login a client certificate names at a port of the node that is no
+        /// WebSocket port - DNS over TLS, "dns.tls" (white paper "DNS Push for
+        /// OCPP", section 7.5) -, named as it would be at this one: by a key pin
+        /// listed for a login, or by a certificate that leads to one of the
+        /// accepted chains, whose common name is the login where one is listed;
+        /// and whether that login's group gives it the given channel.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Asked after the handshake, which let every certificate through: such a
+        /// port asks every door of the node, and one that lets it in is enough.
+        /// </para>
+        /// <para>
+        /// A key pin names the login it is listed for, and only that one, as at
+        /// the WebSocket port; its chain, name and dates are not looked at. A
+        /// login listed with key pins is never let in by a certificate an
+        /// authority issued to its name with another key. A certificate whose
+        /// common name is no login is judged by the group every login is in that
+        /// names none: the default group, which gives no channel until somebody
+        /// gives it one.
+        /// </para>
+        /// </remarks>
+        /// <param name="Certificate">The client certificate of the handshake.</param>
+        /// <param name="Channel">What the group has to give: "dns@open.charging.cloud".</param>
+        /// <param name="Login">The login, where it is let in.</param>
+        /// <param name="Why">Why not, where it is not.</param>
+        /// <param name="Known">Whether this door knows the certificate at all - by a key pin of its logins, or by its chains -, whether it lets it in or not.</param>
+        public Boolean TryNameByCertificate(X509Certificate2                   Certificate,
+                                            String                             Channel,
+                                            [NotNullWhen(true)]  out String?   Login,
+                                            [NotNullWhen(false)] out String?   Why,
+                                            out Boolean                        Known)
+        {
+
+            Login  = null;
+            Why    = null;
+            Known  = false;
+
+            var keyPin = KeyPin.FromCertificate(Certificate);
+
+            #region By its key pin: the login the pin is listed for, and nobody else
+
+            if (Logins.FindKeyPin(keyPin) is WebSocketLogin pinned)
+            {
+
+                Known = true;
+
+                if (!pinned.Enabled)
+                {
+                    Why = $"its key pin {keyPin} is the login '{pinned.Login}''s, which is switched off here";
+                    return false;
+                }
+
+                // Hermod's validator rather than a comparison: it refuses a key that
+                // cannot be one before any pin is compared, as in the handshake of
+                // the WebSocket port.
+                var validation = KeyPinValidator.Validate(
+                                     new KeyPinPolicy(pinned.Pins.Select(pin => pin.Pin)),
+                                     Certificate
+                                 );
+
+                if (!validation.IsAccepted)
+                {
+                    Why = $"its key was refused: {validation.Reason}";
+                    return false;
+                }
+
+                if (!GroupGives(Logins.GroupOf(pinned), pinned.GroupId, AuthMethod.KeyPin, Channel, out Why))
+                {
+                    Why = $"the login '{pinned.Login}' {Why}";
+                    return false;
+                }
+
+                Login = pinned.Login.ToString();
+                return true;
+
+            }
+
+            #endregion
+
+            #region By its chain
+
+            var trusted = ClientTrust.Validate(Certificate, null, checksRevocation());
+
+            if (!trusted.Accepted)
+            {
+                Why = $"its certificate was refused: {trusted.Reason}";
+                return false;
+            }
+
+            Known = true;
+
+            var named = Certificate.GetNameInfo(X509NameType.SimpleName, false);
+            var who   = named.IsNullOrEmpty() ? Certificate.Subject : named;
+
+            if (!named.IsNullOrEmpty() &&
+                Logins.TryGet(WebSocketLogins.LoginOf(named), out var certificateLogin))
+            {
+
+                if (!certificateLogin.Enabled)
+                {
+                    Why = $"the login '{named}' is switched off here";
+                    return false;
+                }
+
+                if (certificateLogin.HasKeyPin)
+                {
+                    Why = $"the login '{named}' is let in by its key pins, and the key of this certificate is none of them";
+                    return false;
+                }
+
+                if (!GroupGives(Logins.GroupOf(certificateLogin), certificateLogin.GroupId, AuthMethod.Certificate, Channel, out Why))
+                {
+                    Why = $"the login '{named}' {Why}";
+                    return false;
+                }
+
+                Login = named;
+                return true;
+
+            }
+
+            if (!GroupGives(Logins.GetGroup(WebSocketLoginGroup.DefaultId), WebSocketLoginGroup.DefaultId, AuthMethod.Certificate, Channel, out Why))
+            {
+                Why = $"'{who}' is no login, and {Why}";
+                return false;
+            }
+
+            Login = who;
+            return true;
+
+            #endregion
+
+        }
+
+        #endregion
+
+        #region (private) GroupGives(Group, GroupId, Method, Channel, out Why)
+
+        /// <summary>
+        /// Whether a login of the given group may come in by a client certificate
+        /// in the given way and have the given channel - or what the group says
+        /// against it, as the rest of a sentence about the login.
+        /// </summary>
+        private Boolean GroupGives(WebSocketLoginGroup?              Group,
+                                   String                            GroupId,
+                                   AuthMethod                        Method,
+                                   String                            Channel,
+                                   [NotNullWhen(false)] out String?  Why)
+        {
+
+            Why = Group is null
+                      ? $"belongs to the login group '{GroupId}', which this {NodeNoun} does not have"
+                      : !Group.Enabled
+                            ? $"is in the login group '{Group.Id}', which is switched off"
+                            : !Group.Allows(Method)
+                                  ? $"is in the login group '{Group.Id}', which does not accept {Method.AsText()}"
+                                  : !Group.Allows(WebSocketClientAuthentication.TLSClientCertificate)
+                                        ? $"is in the login group '{Group.Id}', which does not accept {WebSocketClientAuthentication.TLSClientCertificate.ToText()}"
+                                        : !Group.Channels.Contains(Channel)
+                                              ? $"is in the login group '{Group.Id}', which does not give it {Channel}"
+                                              : null;
+
+            return Why is null;
 
         }
 

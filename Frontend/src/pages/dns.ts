@@ -1,4 +1,4 @@
-import { nodeAPI, type DNSConfiguration, type DNSPushInventory, type DNSQueryResult, type DNSSECSettings, type DNSServer, type DNSUpdate, type MulticastDNS } from '../api/client';
+import { nodeAPI, type DNSConfiguration, type DNSOverTLSStatus, type DNSPushInventory, type DNSQueryResult, type DNSSECSettings, type DNSServer, type DNSUpdate, type MulticastDNS } from '../api/client';
 import { auth } from '../auth';
 import { config } from '../config';
 import { must } from '../html';
@@ -212,6 +212,12 @@ export const dnsPage: Page = {
                     ${inventory !== null ? html`
                         <section class="card" id="dns-push">
                             ${pushView(inventory)}
+                        </section>
+                    ` : nothing}
+
+                    ${configuration.tlsStatus !== undefined ? html`
+                        <section class="card" id="dns-tls">
+                            ${tlsView(configuration.tlsStatus)}
                         </section>
                     ` : nothing}
 
@@ -781,12 +787,12 @@ export const dnsPage: Page = {
          * @param at    where to say how it went: under the settings, or under
          *              the name servers, for what was pressed there.
          */
-        async function save(update: DNSUpdate, form?: HTMLFormElement, at: 'form' | 'servers' | 'multicast' | 'dnssec' = 'form'): Promise<void> {
+        async function save(update: DNSUpdate, form?: HTMLFormElement, at: 'form' | 'servers' | 'multicast' | 'dnssec' | 'tls' = 'form'): Promise<void> {
 
             const note = must<HTMLElement>(content, `#${at}-note`);
 
             // What a save before said is over, wherever it was said.
-            for (const said of [ '#form-note', '#form-error', '#servers-note', '#servers-error', '#multicast-note', '#multicast-error', '#dnssec-note', '#dnssec-error' ])
+            for (const said of [ '#form-note', '#form-error', '#servers-note', '#servers-error', '#multicast-note', '#multicast-error', '#dnssec-note', '#dnssec-error', '#tls-note', '#tls-error' ])
                 content.querySelector<HTMLElement>(said)?.replaceChildren();
 
             try
@@ -948,6 +954,99 @@ export const dnsPage: Page = {
          * addresses. The root's trust anchors are always there; these are a CPO's own,
          * for private zones, and are set here or in the file, never over OCPP.
          */
+        /**
+         * DNS over TLS for the nodes below this one ("DNS Push for OCPP", section 7.5):
+         * whether it is served, on which port, whether a client shows a certificate,
+         * and who is connected.
+         */
+        function tlsView(tls: DNSOverTLSStatus): TemplateResult {
+
+            const state = tls.served
+                              ? `served on port ${tls.port}`
+                              : tls.enabled
+                                    ? 'not served'
+                                    : 'off';
+
+            return html`
+
+                <h2><i class="fa-solid fa-lock"></i> DNS over TLS for the nodes below</h2>
+
+                <p class="hint">
+                    This ${config.nodeName} passes the names it is asked for over TLS on to its own name servers,
+                    and answers none itself. A client certificate names a login as at the WebSocket port: by a
+                    key pinned for it, or by a certificate that leads to an accepted chain. Its login group has
+                    to give it <code>${tls.channel}</code>, as for names over SSH. The certificate shown is the
+                    TLS server identity chosen for the listener <code>${tls.listener}</code> on the Certificates page.
+                </p>
+
+                <div class="kv-list" id="tls-state">
+                    <div class="kv"><span class="k">Status</span><span class="v">${state}</span></div>
+                    ${tls.problem ? html`<div class="kv"><span class="k">Why not</span><span class="v form-error" id="tls-problem">${tls.problem}</span></div>` : nothing}
+                    ${tls.certificate ? html`<div class="kv"><span class="k">Certificate</span><span class="v">${tls.certificate}</span></div>` : nothing}
+                    <div class="kv"><span class="k">Names from</span><span class="v">${tls.upstream}</span></div>
+                </div>
+
+                <form id="tls-form" class="form-stack" @submit=${onSaveTLS}>
+
+                    <label class="checkbox">
+                        <input type="checkbox" name="tlsEnabled" ?checked=${tls.enabled} ?disabled=${!mayChange} />
+                        Serve DNS over TLS
+                    </label>
+
+                    <label>Port
+                        <input type="number" name="tlsPort" min="1" max="65535" value="${tls.port}" ?disabled=${!mayChange} />
+                    </label>
+
+                    <label>Client certificate
+                        <select name="tlsClientCertificate" ?disabled=${!mayChange}>
+                            <option value="required" ?selected=${tls.clientCertificate === 'required'}>required: every client names its login</option>
+                            <option value="optional" ?selected=${tls.clientCertificate === 'optional'}>optional: a client without one resolves names and subscribes to none</option>
+                        </select>
+                    </label>
+
+                    <div class="form-actions">
+                        <button type="submit" class="btn primary" ?disabled=${!mayChange}>Save</button>
+                        <span id="tls-note"  class="form-notice" role="status"></span>
+                        <span id="tls-error" class="form-error"  role="alert"></span>
+                    </div>
+
+                </form>
+
+                ${tls.connections.length > 0
+                      ? html`
+                            <div class="table-scroll">
+                                <table class="records" id="tls-connections">
+                                    <thead><tr><th>Login</th><th>From</th><th>Since</th></tr></thead>
+                                    <tbody>
+                                        ${tls.connections.map(connection => html`
+                                            <tr><td>${connection.login ?? html`<span class="muted">without a certificate</span>`}</td><td>${connection.from}</td><td>${connection.since}</td></tr>
+                                        `)}
+                                    </tbody>
+                                </table>
+                            </div>
+                        `
+                      : html`<p class="muted small" id="tls-none">Nobody is connected.</p>`}
+            `;
+
+        }
+
+        async function onSaveTLS(event: SubmitEvent): Promise<void> {
+
+            event.preventDefault();
+
+            const form  = event.target as HTMLFormElement;
+            const data  = new FormData(form);
+
+            await save({
+                tls: {
+                    enabled:            data.get('tlsEnabled') !== null,
+                    port:               numberField(form, 'tlsPort'),
+                    clientCertificate:  String(data.get('tlsClientCertificate')) === 'optional' ? 'optional' : 'required'
+                }
+            }, form, 'tls');
+
+        }
+
         function dnssecView(dnssec: DNSSECSettings, status: string): TemplateResult {
 
             const said = status === 'Off'      ? 'off - no zone is validated'
@@ -1448,6 +1547,7 @@ export const dnsPage: Page = {
                             () => typedSinceDrawn(content.querySelector('#dns-form')) ||
                                   typedSinceDrawn(content.querySelector('#multicast-form')) ||
                                   typedSinceDrawn(content.querySelector('#dnssec-form')) ||
+                                  typedSinceDrawn(content.querySelector('#tls-form')) ||
                                   JSON.stringify(servers.map(entryOf)) !== JSON.stringify((current?.servers ?? []).map(entryOf))
                         );
 

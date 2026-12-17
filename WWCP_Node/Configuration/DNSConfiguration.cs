@@ -78,6 +78,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="PushNames">The names this node subscribes to besides those it dials - see <see cref="DNSPushName"/>.</param>
     /// <param name="PushMoveSpread">Within how long a node leaves a target whose records were removed (white paper "DNS Push for OCPP", section 7.2); not in effect before such moves are built.</param>
     /// <param name="DNSSEC">The zones whose pushed changes are validated before a connection moves, and the trust anchors of a node's own - see <see cref="DNSSECConfiguration"/>.</param>
+    /// <param name="TLS">Whether this node serves DNS over TLS to the nodes below it, on which port, and who may connect - see <see cref="DNSOverTLSConfiguration"/>.</param>
     public sealed record DNSConfiguration(Boolean?                        Enabled               = null,
                                           IReadOnlyList<DNSServerConfig>? Servers               = null,
                                           TimeSpan?                       QueryTimeout          = null,
@@ -99,7 +100,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                           IReadOnlyDictionary<DNSServerConfig, DNSServerPush>?  PushAt  = null,
                                           IReadOnlyList<DNSPushName>?     PushNames             = null,
                                           TimeSpan?                       PushMoveSpread        = null,
-                                          DNSSECConfiguration?            DNSSEC                = null)
+                                          DNSSECConfiguration?            DNSSEC                = null,
+                                          DNSOverTLSConfiguration?        TLS                   = null)
     {
 
         #region Data
@@ -340,6 +342,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 return false;
             }
 
+            DNSOverTLSConfiguration? tls = null;
+
+            if (JSON[DNSOverTLSConfiguration.Key] is JToken tlsToken && tlsToken.Type != JTokenType.Null &&
+                !DNSOverTLSConfiguration.TryParse(tlsToken, out tls, out Error))
+            {
+                return false;
+            }
+
             DNSSECConfiguration? dnssec = null;
 
             if (JSON[DNSSECConfiguration.Key] is JToken dnssecToken && dnssecToken.Type != JTokenType.Null &&
@@ -370,7 +380,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                 pushAt,
                                 pushNames,
                                 pushMoveSpread.HasValue ? TimeSpan.FromSeconds(pushMoveSpread.Value) : null,
-                                dnssec
+                                dnssec,
+                                tls
                             ) {
                                 // Named, and null: "leave it to the server".
                                 // See RemovesRecursionDesired.
@@ -949,6 +960,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             if (PushNames is not null)         json.Add(DNSPushName.NamesKey,      new JArray(PushNames.Select(name => name.ToString())));
             if (PushMoveSpread.     HasValue)  json.Add(DNSPushName.MoveSpreadKey, (UInt32) PushMoveSpread.Value.TotalSeconds);
             if (DNSSEC is not null)            json.Add(DNSSECConfiguration.Key,   DNSSEC.ToJSON());
+            if (TLS is not null)               json.Add(DNSOverTLSConfiguration.Key, TLS.ToJSON());
 
             return json;
 

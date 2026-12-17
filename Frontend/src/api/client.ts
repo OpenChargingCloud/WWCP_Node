@@ -522,6 +522,10 @@ export interface DNSConfiguration {
     dnssec?: DNSSECSettings;
     /** Off, Validating, NoTime (the clock is not set by its time servers yet) or NoTrustAnchor. */
     dnssecStatus?: string;
+    /** "dns.tls" as the file has it: what it was told, and only that. */
+    tls?: Partial<DNSOverTLSSettings>;
+    /** DNS over TLS as it is in effect and served now ("DNS Push for OCPP", section 7.5). */
+    tlsStatus?: DNSOverTLSStatus;
     /** What was decided when the client was made, and is not on offer. */
     fixed:      Record<string, unknown>;
     /** The OCPP connections this node dials, which a name server over OCPP may name. */
@@ -535,6 +539,37 @@ export interface DNSConfiguration {
         maxServeStale?:   number;
     };
     file:       string;
+}
+
+/** "dns.tls": DNS over TLS for the nodes below this one. */
+export interface DNSOverTLSSettings {
+    enabled:            boolean;
+    port:               number;
+    /** required: every client names its login; optional: one without a certificate resolves names and subscribes to none. */
+    clientCertificate:  'required' | 'optional';
+}
+
+/** A connection of DNS over TLS: the login its certificate named, or null for none. */
+export interface DNSOverTLSConnection {
+    login:  string | null;
+    from:   string;
+    since:  string;
+}
+
+/** DNS over TLS as it is in effect, and what is served now. */
+export interface DNSOverTLSStatus extends DNSOverTLSSettings {
+    served:       boolean;
+    /** The listener whose TLS server identity is shown: "dns-tls". */
+    listener:     string;
+    /** The identity shown now, by its id in the store, or null. */
+    certificate:  string | null;
+    /** What a login's group has to give it: "dns@open.charging.cloud". */
+    channel:      string;
+    /** The name servers the names are passed on to. */
+    upstream:     string;
+    /** Why it is not served as the file says, or null. */
+    problem:      string | null;
+    connections:  DNSOverTLSConnection[];
 }
 
 /** "dns.dnssec": the zones validated before a move, and the trust anchors as DS records. */
@@ -603,6 +638,7 @@ export type SentDNSServer = DNSServerEntry | (Omit<DNSServerEntry, 'address' | '
 export interface DNSUpdate {
     multicast?:            MulticastDNSUpdate;
     dnssec?:               Partial<DNSSECSettings>;
+    tls?:                  Partial<DNSOverTLSSettings>;
     enabled?:              boolean;
     /** null: out of the file, and back to the servers the node was started with. */
     servers?:              SentDNSServer[] | null;

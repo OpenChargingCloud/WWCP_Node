@@ -404,6 +404,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (recheck() is not null)
                     ended++;
 
+            // And the connections of DNS over TLS, which a login's certificate let in.
+            ended += RecheckDNSOverTLSConnections();
+
             return ended;
 
         }
