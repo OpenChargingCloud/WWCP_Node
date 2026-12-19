@@ -390,6 +390,32 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ANonFiniteNumberOfSecondsIsRefused(Value)
+
+        /// <summary>
+        /// TryReadSeconds refuses NaN and infinities instead of letting
+        /// TimeSpan.FromSeconds throw an exception.
+        /// </summary>
+        [TestCase(Double.NaN)]
+        [TestCase(Double.PositiveInfinity)]
+        [TestCase(Double.NegativeInfinity)]
+        public void ANonFiniteNumberOfSecondsIsRefused(Double Value)
+        {
+
+            var json = new JObject(new JProperty("timeoutSeconds", Value));
+
+            Assert.That(ConfigurationReader.TryReadSeconds(json, "timeoutSeconds", "nts", 1, 60, out var parsed, out var error),
+                        Is.False);
+
+            Assert.Multiple(() => {
+                Assert.That(parsed, Is.Null);
+                Assert.That(error,  Does.Contain("nts.timeoutSeconds"));
+            });
+
+        }
+
+        #endregion
+
     }
 
 }

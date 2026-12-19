@@ -148,7 +148,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
             var seconds = token.Value<Double>();
 
-            if (seconds < Minimum || seconds > Maximum)
+            if (!Double.IsFinite(seconds) || seconds < Minimum || seconds > Maximum)
             {
                 Error = $"'{Where(Path, Name)}' must be between {Minimum.ToString(CultureInfo.InvariantCulture)} and {Maximum.ToString(CultureInfo.InvariantCulture)} seconds.";
                 return false;
