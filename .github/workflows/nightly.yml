@@ -2,11 +2,11 @@ name: Nightly
 
 # The counterpart to ci.yml. That workflow gates every push; this one runs the
 # same build and the same tests once a night, whether or not anybody pushed —
-# and that is the point. Nothing here is pinned: Styx, Hermod, Norn, Urdr and
-# WWCP_Core are built from master, so a breaking change in one of them is found on the
+# and that is the point. Nothing here is pinned: Styx, Hermod, Norn, Urdr,
+# WWCP_Core and COSE.NET are built from master, so a breaking change in one of them is found on the
 # night it lands rather than on the day somebody next touches this repository.
 # Hermod's nightly notices Styx the same way; this one is one repository
-# further up the stack, and has five to notice.
+# further up the stack, and has six to notice.
 #
 # Two things worth knowing about scheduled workflows: they only ever run on the
 # default branch, and GitHub disables them after 60 days without any repository
@@ -31,7 +31,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Everything, against the tips. Same two legs as ci.yml — see there for why
   # it is exactly Windows and a debian:13 container, and for the side-by-side
-  # checkout of the five repositories this one is built on.
+  # checkout of the six repositories this one is built on.
   # ---------------------------------------------------------------------------
   full-suite:
     strategy:
@@ -59,10 +59,13 @@ jobs:
         with:
           path: WWCP_Node
 
+      # Styx with its submodule: its CBOR, the SI units and the metrology live in
+      # libs/MetrologicalCBOR.NET, which is empty without it.
       - uses: actions/checkout@v7
         with:
           repository: Vanaheimr/Styx
           path: Styx
+          submodules: true
 
       - uses: actions/checkout@v7
         with:
@@ -83,6 +86,14 @@ jobs:
         with:
           repository: OpenChargingCloud/WWCP_Core
           path: WWCP_Core
+
+      # WWCP_CoreData references ..\..\COSE.NET\COSE\COSE.csproj, and COSE.NET
+      # carries MetrologicalCBOR.NET as a submodule of its own, as Styx does.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/COSE.NET
+          path: COSE.NET
+          submodules: true
 
       - uses: actions/setup-dotnet@v6
         with:

@@ -66,13 +66,13 @@ jobs:
 
       # This repository cannot be built on its own. WWCP_Node.csproj references
       # ..\..\Hermod\Hermod\Hermod.csproj, ..\..\Norn\..., ..\..\Styx\..., ..\..\Urdr\...
-      # and ..\..\WWCP_Core\WWCP_CoreData\... — SIBLING directories — and Norn and Hermod reach for
-      # their own siblings the same way. There are no submodules, so all six
+      # and ..\..\WWCP_Core\WWCP_CoreData\... — SIBLING directories — and Norn, Hermod and WWCP_CoreData reach for
+      # their own siblings the same way. There are no submodules, so all seven
       # repositories are checked out side by side to reproduce the layout those
       # relative paths assume. The same pattern as Norn's workflow, one
       # repository further up the stack.
       #
-      # Note what this does not do: pin any of them. All five are built from
+      # Note what this does not do: pin any of them. All six are built from
       # master, so a breaking change in one of them turns this red without
       # anything here having moved. That is the honest signal for a library
       # that has to keep up with its dependencies; EVCLI, which pins all of
@@ -81,10 +81,13 @@ jobs:
         with:
           path: WWCP_Node
 
+      # Styx with its submodule: its CBOR, the SI units and the metrology live in
+      # libs/MetrologicalCBOR.NET, which is empty without it.
       - uses: actions/checkout@v7
         with:
           repository: Vanaheimr/Styx
           path: Styx
+          submodules: true
 
       - uses: actions/checkout@v7
         with:
@@ -107,6 +110,14 @@ jobs:
         with:
           repository: OpenChargingCloud/WWCP_Core
           path: WWCP_Core
+
+      # WWCP_CoreData references ..\..\COSE.NET\COSE\COSE.csproj, and COSE.NET
+      # carries MetrologicalCBOR.NET as a submodule of its own, as Styx does.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/COSE.NET
+          path: COSE.NET
+          submodules: true
 
       - uses: actions/setup-dotnet@v6
         with:
