@@ -984,6 +984,9 @@ export const dnsPage: Page = {
                     ${tls.problem ? html`<div class="kv"><span class="k">Why not</span><span class="v form-error" id="tls-problem">${tls.problem}</span></div>` : nothing}
                     ${tls.certificate ? html`<div class="kv"><span class="k">Certificate</span><span class="v">${tls.certificate}</span></div>` : nothing}
                     <div class="kv"><span class="k">Names from</span><span class="v">${tls.upstream}</span></div>
+                    <div class="kv"><span class="k">DNS Push</span><span class="v" id="tls-push">${tls.push
+                        ? html`a login may subscribe to names: <code>dns.push</code> is on`
+                        : html`nobody subscribes: <code>dns.push</code> is off`}</span></div>
                 </div>
 
                 <form id="tls-form" class="form-stack" @submit=${onSaveTLS}>
@@ -1016,10 +1019,10 @@ export const dnsPage: Page = {
                       ? html`
                             <div class="table-scroll">
                                 <table class="records" id="tls-connections">
-                                    <thead><tr><th>Login</th><th>From</th><th>Since</th></tr></thead>
+                                    <thead><tr><th>Login</th><th>From</th><th>Since</th><th>Subscriptions</th></tr></thead>
                                     <tbody>
                                         ${tls.connections.map(connection => html`
-                                            <tr><td>${connection.login ?? html`<span class="muted">without a certificate</span>`}</td><td>${connection.from}</td><td>${connection.since}</td></tr>
+                                            <tr><td>${connection.login ?? html`<span class="muted">without a certificate</span>`}</td><td>${connection.from}</td><td>${connection.since}</td><td>${connection.login === null ? html`<span class="muted">none possible</span>` : connection.subscriptions ?? 0}</td></tr>
                                         `)}
                                     </tbody>
                                 </table>

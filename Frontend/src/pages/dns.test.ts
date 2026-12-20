@@ -520,9 +520,9 @@ describe('the DNS page', () => {
         const root = await opened(() => {
             held = { ...held, tls: { enabled: true, port: 853 },
                               tlsStatus: { enabled: true, served: true, port: 853, clientCertificate: 'required', listener: 'dns-tls', certificate: 'lc-1',
-                                           channel: 'dns@open.charging.cloud', upstream: '192.0.2.53', problem: null,
-                                           connections: [ { login: 'cs001', from: '10.0.0.7:50123', since: '2026-12-17T10:00:00Z' },
-                                                          { login: null,    from: '10.0.0.8:50124', since: '2026-12-17T10:01:00Z' } ] } };
+                                           channel: 'dns@open.charging.cloud', upstream: '192.0.2.53', problem: null, push: true,
+                                           connections: [ { login: 'cs001', from: '10.0.0.7:50123', since: '2026-12-17T10:00:00Z', subscriptions: 2 },
+                                                          { login: null,    from: '10.0.0.8:50124', since: '2026-12-17T10:01:00Z', subscriptions: 0 } ] } };
         });
 
         const state = root.querySelector('#tls-state')?.textContent ?? '';
@@ -531,7 +531,8 @@ describe('the DNS page', () => {
         assert.match(state, /served on port 853/);
         assert.match(root.querySelector('#dns-tls')?.textContent ?? '', /dns@open\.charging\.cloud/, 'not what a group has to give');
         assert.match(root.querySelector('#dns-tls')?.textContent ?? '', /dns-tls/,                       'not which listener shows the certificate');
-        assert.deepEqual(rows, [ 'cs001 10.0.0.7:50123 2026-12-17T10:00:00Z', 'without a certificate 10.0.0.8:50124 2026-12-17T10:01:00Z' ]);
+        assert.deepEqual(rows, [ 'cs001 10.0.0.7:50123 2026-12-17T10:00:00Z 2', 'without a certificate 10.0.0.8:50124 2026-12-17T10:01:00Z none possible' ]);
+        assert.match(root.querySelector('#tls-push')?.textContent ?? '', /a login may subscribe to names: dns\.push is on/, 'not that a login may subscribe');
 
         const form = root.querySelector<HTMLFormElement>('#tls-form')!;
         form.querySelector<HTMLInputElement>('[name="tlsPort"]')!.value               = '8853';
@@ -560,6 +561,7 @@ describe('the DNS page', () => {
         assert.match(root.querySelector('#tls-state')?.textContent ?? '', /not served/);
         assert.match(root.querySelector('#tls-problem')?.textContent ?? '', /no TLS server identity for the listener 'dns-tls'/);
         assert.ok(root.querySelector('#tls-none') !== null, 'not said that nobody is connected');
+        assert.match(root.querySelector('#tls-push')?.textContent ?? '', /nobody subscribes: dns\.push is off/, 'not that nobody subscribes where the node does not say push');
 
         const without = await opened();
 

@@ -100,6 +100,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private volatile String?                                          dnsOverTLSProblem;
         private          Boolean                                          dnsOverTLSWatchesItsCertificate;
         private readonly ConcurrentDictionary<String, Func<String?>>      dnsOverTLSRechecks      = new ();
+        private readonly ConcurrentDictionary<String, Func<String, String>> dnsOverTLSLetGo       = new ();
+        private          HermodDNSServer?                                 dnsOverTLSNameServer;
 
         #endregion
 
@@ -241,6 +243,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     dnsOverTLSService = null;
 
                     await running.DisposeAsync();
+
+                    // The name server of the logins with it, and the push proxy where
+                    // neither the SSH logins nor the connections over OCPP have it.
+                    await namesAndTimeLock.WaitAsync();
+
+                    try
+                    {
+                        await StopServingDNSPushOverTLSAsync($"{DNSOverTLSLabel} is no longer served on port {running.Port}");
+                    }
+                    finally
+                    {
+                        namesAndTimeLock.Release();
+                    }
 
                     Log.Notice(wanted is null
                                    ? $"{DNSOverTLSLabel} is no longer served on port {running.Port}."
@@ -413,6 +428,98 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (private) NameServerForDNSOverTLSAsync(Asking)
+
+        /// <summary>
+        /// The name server of the connections whose certificate named a login: DNS Push
+        /// as "dns.push" says, with the one push proxy that the SSH logins and the
+        /// connections over OCPP share. Made with the first such connection, and anew
+        /// with the first after "dns.push" changed. A connection without a certificate
+        /// never has it: its SUBSCRIBE is answered DSOTYPENI (decision Q11). Null where
+        /// the service that asks is stopping.
+        /// </summary>
+        private async Task<HermodDNSServer?> NameServerForDNSOverTLSAsync(DNSOverTLSService Asking)
+        {
+
+            await namesAndTimeLock.WaitAsync().ConfigureAwait(false);
+
+            try
+            {
+
+                if (Asking.IsStopping)
+                    return null;
+
+                if (dnsOverTLSNameServer is HermodDNSServer known)
+                    return known;
+
+                var server = new HermodDNSServer(
+                                 new ForwardingDNSRequestHandler(() => DNSClient),
+                                 await WithoutOwnSubscriptionWatcherAsync(DNSPushServerOptions).ConfigureAwait(false)
+                             );
+
+                TellOfDNSPush(server);
+
+                dnsOverTLSNameServer = server;
+
+                Log.Notice(server.Options.EnableDNSPush
+                               ? $"The logins of {DNSOverTLSLabel} may subscribe to names (DNS Push), at most {server.Options.DNSPushMaxSubscriptionsPerClient} per login, " +
+                                 (dnsPushProxy is null
+                                      ? "but nothing is pushed: this service has no zone of its own (dns.push.upstream: none)."
+                                      : $"watched upwards once for them and the other logins ({DNSPushConfiguration.UpstreamName(dnsPush.UpstreamInEffect)}).")
+                               : $"The logins of {DNSOverTLSLabel} subscribe to nothing: 'dns.push.enabled' is off.",
+                           "dns", "tls", "push");
+
+                return server;
+
+            }
+            finally
+            {
+                namesAndTimeLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region (private) StopServingDNSPushOverTLSAsync(Why)
+
+        /// <summary>
+        /// Let go of the name server of the logins of DNS over TLS: their DSO sessions
+        /// are told to go with a Retry Delay, and their connections end - those that
+        /// only ask as well, which would otherwise keep a name server that knows
+        /// "dns.push" as it was. They connect again and find it as it is now. The push
+        /// proxy goes with it where the SSH logins and the connections over OCPP have
+        /// no name server. Under the lock of the names of the SSH logins.
+        /// </summary>
+        private async Task StopServingDNSPushOverTLSAsync(String Why)
+        {
+
+            var server = dnsOverTLSNameServer;
+
+            dnsOverTLSNameServer = null;
+
+            if (server is not null)
+            {
+                try
+                {
+                    await server.EndDSOSessionsAsync().ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    Log.Warning($"The DSO sessions of {DNSOverTLSLabel} could not all be ended: {e.Message}", "dns", "tls", "push");
+                }
+            }
+
+            foreach (var letGo in dnsOverTLSLetGo.Values.ToArray())
+                letGo(Why);
+
+            if (server is not null && loginNameServer is null && ocppPushNameServer is null)
+                await StopDNSPushUpstream().ConfigureAwait(false);
+
+        }
+
+        #endregion
+
         #region (private) DNSOverTLSJSON()
 
         /// <summary>
@@ -437,10 +544,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
                        new JProperty("channel",            WebSocketLoginGroup.DNS),
                        new JProperty("upstream",           DNSClient.ToString()),
                        new JProperty("problem",            dnsOverTLSProblem),
+                       // What a login may do with it: subscribe, where "dns.push" is on.
+                       new JProperty("push",               dnsPush.IsEnabled),
                        new JProperty("connections",        new JArray(DNSOverTLSConnections.Select(connection => new JObject(
-                                                                          new JProperty("login",  connection.Login),
-                                                                          new JProperty("from",   connection.From.ToString()),
-                                                                          new JProperty("since",  connection.Since.ToString("o"))
+                                                                          new JProperty("login",          connection.Login),
+                                                                          new JProperty("from",           connection.From.ToString()),
+                                                                          new JProperty("since",          connection.Since.ToString("o")),
+                                                                          // Those of its login over DNS over TLS, on all its connections.
+                                                                          new JProperty("subscriptions",  connection.Login is String login
+                                                                                                              ? dnsOverTLSNameServer?.DNSPushSubscriptionsOf(login) ?? 0
+                                                                                                              : 0)
                                                                       ))))
                    );
 
@@ -461,7 +574,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             #region Data
 
             private readonly WWCPNode                                         node;
-            private readonly HermodDNSServer                                  server;
+            private readonly HermodDNSServer                                  withoutPush;
             private readonly ListenerCertificate                              shown;
             private readonly IReadOnlyList<Socket>                            listeners;
             private readonly CancellationTokenSource                          stopping     = new ();
@@ -481,6 +594,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
             public IReadOnlyList<DNSOverTLSConnection>  Connections
                 => [.. connections.Values.OrderBy(connection => connection.Since)];
 
+            public Boolean                             IsStopping
+                => stopping.IsCancellationRequested;
+
             #endregion
 
             #region Constructor(s)
@@ -493,7 +609,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             {
 
                 this.node           = Node;
-                this.server         = Server;
+                this.withoutPush    = Server;
                 this.shown          = Shown;
                 this.listeners      = Listeners;
                 this.Configuration  = Configuration;
@@ -668,7 +784,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     else
                         return null;
 
-                    if (Interlocked.CompareExchange(ref signedOut, why ?? "it is no longer let in", null) is null)
+                    return LetGo(why ?? "it is no longer let in");
+
+                }
+
+                String LetGo(String Why)
+                {
+
+                    if (Interlocked.CompareExchange(ref signedOut, Why, null) is null)
                     {
                         try
                         {
@@ -678,12 +801,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         { }
                     }
 
-                    return Volatile.Read(ref signedOut);
+                    return Volatile.Read(ref signedOut)!;
 
                 }
 
                 connections[id]               = new DNSOverTLSConnection(login, remote, since);
                 node.dnsOverTLSRechecks[id]   = Recheck;
+
+                // Before its name server is asked for: one made anew meanwhile lets it go.
+                if (login is not null)
+                    node.dnsOverTLSLetGo[id]  = LetGo;
 
                 if (login is not null)
                     node.Log.Info($"{DNSOverTLSLabel}: {who} connected from {from}.", "dns", "tls");
@@ -693,15 +820,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 try
                 {
 
-                    await server.ServeFramedStreamAsync(tls,
-                                                        local,
-                                                        remote,
-                                                        "TLS",
-                                                        ClientIdentity:     login,
-                                                        // DNS Push only on a session whose certificate named a
-                                                        // login: not yet served here (work plan step 7b).
-                                                        Secure:             false,
-                                                        CancellationToken:  asked.Token);
+                    // DNS Push only on a session whose certificate named a login: one
+                    // without is answered by a name server that knows no DNS Push.
+                    var serving = login is not null
+                                      ? await node.NameServerForDNSOverTLSAsync(this)
+                                      : withoutPush;
+
+                    if (serving is not null)
+                        await serving.ServeFramedStreamAsync(tls,
+                                                             local,
+                                                             remote,
+                                                             "TLS",
+                                                             ClientIdentity:     login,
+                                                             Secure:             login is not null,
+                                                             CancellationToken:  asked.Token);
 
                 }
                 catch (Exception) when (asked.IsCancellationRequested)
@@ -716,6 +848,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     await watch.DisposeAsync();
 
                     node.dnsOverTLSRechecks.TryRemove(id, out _);
+                    node.dnsOverTLSLetGo.   TryRemove(id, out _);
                     connections.            TryRemove(id, out _);
 
                     if (Volatile.Read(ref signedOut) is String why)

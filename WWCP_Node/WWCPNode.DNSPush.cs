@@ -93,12 +93,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
             => dnsPushWatcher;
 
         /// <summary>
-        /// How many subscriptions a login holds now, over all its channels.
+        /// How many subscriptions a login holds now, over all its channels and its
+        /// connections of DNS over TLS.
         /// </summary>
         /// <param name="Login">The login.</param>
         public Int32 DNSPushSubscriptionsOf(String Login)
 
-            => loginNameServer?.DNSPushSubscriptionsOf(Login) ?? 0;
+            => (loginNameServer?.     DNSPushSubscriptionsOf(Login) ?? 0) +
+               (dnsOverTLSNameServer?.DNSPushSubscriptionsOf(Login) ?? 0);
 
         #endregion
 
@@ -139,7 +141,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  : ""));
 
             // Not waited for: the section is applied under no lock of the SSH logins.
-            if (loginNameServer is not null || ocppPushNameServer is not null)
+            if (loginNameServer is not null || ocppPushNameServer is not null || dnsOverTLSNameServer is not null)
                 _ = ServeNamesToSSHLoginsAnew();
 
             return changed;
@@ -163,6 +165,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             try
             {
+
+                if (dnsOverTLSNameServer is not null)
+                    await StopServingDNSPushOverTLSAsync("'dns.push' changed");
 
                 if (ocppPushNameServer is not null)
                     await StopServingDNSPushOverOCPPAsync();

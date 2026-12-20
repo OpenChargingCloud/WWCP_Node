@@ -551,9 +551,11 @@ export interface DNSOverTLSSettings {
 
 /** A connection of DNS over TLS: the login its certificate named, or null for none. */
 export interface DNSOverTLSConnection {
-    login:  string | null;
-    from:   string;
-    since:  string;
+    login:           string | null;
+    from:            string;
+    since:           string;
+    /** The subscriptions of its login over DNS over TLS (DNS Push), on all its connections. */
+    subscriptions?:  number;
 }
 
 /** DNS over TLS as it is in effect, and what is served now. */
@@ -569,6 +571,8 @@ export interface DNSOverTLSStatus extends DNSOverTLSSettings {
     upstream:     string;
     /** Why it is not served as the file says, or null. */
     problem:      string | null;
+    /** Whether a login may subscribe to names on it: "dns.push" is on. */
+    push?:        boolean;
     connections:  DNSOverTLSConnection[];
 }
 

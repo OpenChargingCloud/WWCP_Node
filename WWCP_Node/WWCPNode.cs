@@ -3869,9 +3869,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 // Before everything else: a session is somebody at a terminal,
                 // and the moment to tell them is while the node is still there.
+                // DNS over TLS before the names of the SSH logins: its logins share
+                // their push proxy, and let go of it first.
                 await StopSSH();
-                await StopSSHNamesAndTime();
                 await StopDNSOverTLS();
+                await StopSSHNamesAndTime();
 
                 JSONAPI?.CloseEventStreams();
 

@@ -336,7 +336,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             await Task.WhenAll(sessions.Select(session => EndAsync(session.Value))).ConfigureAwait(false);
 
-            if (server is not null && loginNameServer is null)
+            if (server is not null && loginNameServer is null && dnsOverTLSNameServer is null)
                 await StopDNSPushUpstream().ConfigureAwait(false);
 
         }

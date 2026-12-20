@@ -321,6 +321,116 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             }
 
+            private readonly Queue<Byte[]> early = new ();
+
+            private async Task Write(Byte[] Message)
+            {
+
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+                var framed = new Byte[Message.Length + 2];
+
+                framed[0] = (Byte) (Message.Length >> 8);
+                framed[1] = (Byte)  Message.Length;
+                Message.CopyTo(framed, 2);
+
+                await tls.WriteAsync(framed, timeout.Token);
+                await tls.FlushAsync(timeout.Token);
+
+            }
+
+            /// <summary>
+            /// The next message of the stream, or null where it ended or nothing came in time.
+            /// </summary>
+            private async Task<Byte[]?> Next(TimeSpan Within)
+            {
+
+                if (early.Count > 0)
+                    return early.Dequeue();
+
+                try
+                {
+
+                    using var timeout = new CancellationTokenSource(Within > TimeSpan.Zero ? Within : TimeSpan.FromMilliseconds(1));
+
+                    var length = new Byte[2];
+                    await tls.ReadExactlyAsync(length, timeout.Token);
+
+                    var message = new Byte[(length[0] << 8) | length[1]];
+                    await tls.ReadExactlyAsync(message, timeout.Token);
+
+                    return message;
+
+                }
+                catch (Exception e) when (e is AuthenticationException or IOException or EndOfStreamException or SocketException or OperationCanceledException or ObjectDisposedException)
+                {
+                    return null;
+                }
+
+            }
+
+            /// <summary>
+            /// The response to a SUBSCRIBE of the A records of the name (RFC 8765), or null
+            /// where the connection ended instead. What came before it is kept for later.
+            /// </summary>
+            public async Task<DSOMessage?> Subscribe(UInt16 MessageId, String Name)
+            {
+
+                await Write(DSOMessage.Request(MessageId, new DSOSubscribeTLV(DNSServiceName.Parse(Name), DNSResourceRecordTypes.A)).ToByteArray());
+
+                var deadline  = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+                var later     = new List<Byte[]>();
+
+                try
+                {
+                    while (await Next(deadline - DateTimeOffset.UtcNow) is Byte[] message)
+                    {
+
+                        if (DSOMessage.TryParse(message, out var dso, out _) &&
+                            dso.Kind      == DSOMessageKind.Response &&
+                            dso.MessageId == MessageId)
+                        {
+                            return dso;
+                        }
+
+                        later.Add(message);
+
+                    }
+                }
+                finally
+                {
+                    foreach (var message in later)
+                        early.Enqueue(message);
+                }
+
+                return null;
+
+            }
+
+            /// <summary>
+            /// Whether a PUSH with the given address comes within the given time.
+            /// </summary>
+            public async Task<Boolean> Pushed(String Address, TimeSpan Within)
+            {
+
+                var address   = System.Net.IPAddress.Parse(Address).GetAddressBytes();
+                var deadline  = DateTimeOffset.UtcNow + Within;
+
+                while (await Next(deadline - DateTimeOffset.UtcNow) is Byte[] message)
+                {
+                    if (DSOMessage.TryParse(message, out var dso, out _) &&
+                        dso.Kind                     == DSOMessageKind.Unidirectional &&
+                        dso.PrimaryTLV?.Type         == DSOType.Push &&
+                        dso.PrimaryTLV.Data.Span.IndexOf(address) >= 0)
+                    {
+                        return true;
+                    }
+                }
+
+                return false;
+
+            }
+
             public async ValueTask DisposeAsync()
             {
                 await tls.DisposeAsync();
@@ -335,12 +445,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         private const String           Subsystem   = "ocpp@tests.open.charging.cloud";
         private const String           Name        = "csms.example.test";
+        private const String           PushedName  = "push.example.test";
 
         private String                 directory   = "";
         private readonly List<WWCPNode> nodes      = [];
         private readonly List<String>  said        = [];
 
         private DNSServer?             nameServer;
+        private InMemoryDNSZone?       zone;
         private DNSClient?             nameServerClient;
 
         #endregion
@@ -351,13 +463,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task StartTheNameServer()
         {
 
+            // The name pushed has a TTL of a second: the push proxy asks again soon.
+            zone = new InMemoryDNSZone().Add(new A(DomainName.Parse(Name + "."),
+                                                   DNSQueryClasses.IN,
+                                                   TimeSpan.FromMinutes(5),
+                                                   IPv4Address.Parse("127.0.0.42"))).
+                                         Add(PushedA("127.0.0.50"));
+
             nameServer = new DNSServer(
-                             new AuthoritativeDNSRequestHandler(
-                                 new InMemoryDNSZone().Add(new A(DomainName.Parse(Name + "."),
-                                                                 DNSQueryClasses.IN,
-                                                                 TimeSpan.FromMinutes(5),
-                                                                 IPv4Address.Parse("127.0.0.42")))
-                             ),
+                             new AuthoritativeDNSRequestHandler(zone),
                              new DNSServerOptions {
                                  UDPUnicastSocket    = new IPSocket(IPv4Address.Localhost, IPPort.Zero),
                                  EnableUDPMulticast  = false,
@@ -449,7 +563,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// </summary>
         private async Task<(TestNode Node, IPPort Port)> Started(String   ClientCertificate  = "required",
                                                                  Boolean  WithIdentity       = true,
-                                                                 IPPort?  Port               = null)
+                                                                 IPPort?  Port               = null,
+                                                                 String?  Push               = null)
         {
 
             var port = Port ?? TestPorts.Free();
@@ -460,7 +575,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                   $$"""
                                   {
                                     "nts":   { "groups": { "legal": { "enabled": false } } },
-                                    "dns":   { "tls": { "enabled": true, "port": {{port}}, "clientCertificate": "{{ClientCertificate}}" } }
+                                    "dns":   { "tls": { "enabled": true, "port": {{port}}, "clientCertificate": "{{ClientCertificate}}" }{{(Push is null ? "" : $", \"push\": {Push}")}} }
                                   }
                                   """);
 
@@ -483,6 +598,22 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             return (node, port);
 
+        }
+
+        private static A PushedA(String Address)
+
+            => new (DomainName.Parse(PushedName + "."),
+                    DNSQueryClasses.IN,
+                    TimeSpan.FromSeconds(1),
+                    IPv4Address.Parse(Address));
+
+        /// <summary>
+        /// The name pushed as it was before a test changed it.
+        /// </summary>
+        private void PushedNameAsItWas()
+        {
+            zone!.Remove(DNSServiceName.Parse(PushedName), DNSResourceRecordTypes.A);
+            zone. Add   (PushedA("127.0.0.50"));
         }
 
         private Boolean Said(String Text)
@@ -774,6 +905,154 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             {
                 TestNodes.Remove(otherDirectory);
             }
+
+        }
+
+        #endregion
+
+        #region ALoginSubscribes_AndIsPushedAChange
+
+        /// <summary>
+        /// Step 7b: a station whose certificate named its login subscribes over DNS over
+        /// TLS where "dns.push" is on, has the records at once and a change pushed - the
+        /// node's push proxy watches the name upwards. Logged as at the SSH logins, and
+        /// counted on the page. "dns.tls" off ends the subscription, and the push proxy
+        /// goes with it where no other logins have it.
+        /// </summary>
+        [Test]
+        [CancelAfter(90000)]
+        public async Task ALoginSubscribes_AndIsPushedAChange(CancellationToken CancellationToken)
+        {
+
+            try
+            {
+
+                var (node, port)     = await Started(Push: """{ "enabled": true }""");
+                using var station    = Certificate("cs001", Server: false);
+
+                Pinned(node, "cs001", station);
+
+                await using var connection = await DoTConnection.Open(port, station);
+
+                Assert.That(connection, Is.Not.Null, "the handshake was refused");
+
+                var subscribed = await connection!.Subscribe(1, PushedName);
+
+                Assert.That(subscribed?.ResponseCode,                        Is.EqualTo(DNSResponseCodes.NoError));
+                Assert.That(await connection.Pushed("127.0.0.50", TimeSpan.FromSeconds(10)), Is.True, "the records were not pushed at once");
+
+                zone!.Add(PushedA("127.0.0.51"));
+
+                Assert.That(await connection.Pushed("127.0.0.51", TimeSpan.FromSeconds(20)), Is.True, "the change upstream was not pushed");
+
+                var status = node.DNSConfigurationJSON()["tlsStatus"]!;
+
+                Assert.Multiple(() => {
+                    Assert.That(node.DNSPushSubscriptionsOf("cs001"),                          Is.EqualTo(1));
+                    Assert.That(node.DNSPushProxy,                                             Is.Not.Null);
+                    Assert.That(status["push"]!.Value<Boolean>(),                              Is.True);
+                    Assert.That(status["connections"]![0]!["subscriptions"]!.Value<Int32>(),   Is.EqualTo(1));
+                    Assert.That(Said("The logins of DNS over TLS may subscribe to names (DNS Push), at most 32 per login"), Is.True, String.Join(Environment.NewLine, said));
+                    Assert.That(Said("DNS Push: 'cs001' subscribed to push.example.test A."),  Is.True, "the subscription is not logged");
+                });
+
+                Assert.That(node.TryUpdateDNSConfiguration(JObject.Parse("""{ "tls": { "enabled": false } }"""), out var error), Is.True, error);
+
+                Assert.That(await Until(() => node.DNSOverTLSServedOn is null && node.DNSPushProxy is null), Is.True, "the push proxy is still there");
+                Assert.That(await Until(() => Said("DNS Push: the subscription of 'cs001' to push.example.test A ended: its session ended.")),
+                            Is.True, String.Join(Environment.NewLine, said));
+
+            }
+            finally
+            {
+                PushedNameAsItWas();
+            }
+
+        }
+
+        #endregion
+
+        #region WithoutACertificate_ASubscriptionIsNotImplemented
+
+        /// <summary>
+        /// "optional": a client without a certificate resolves names, but a SUBSCRIBE is
+        /// answered DSOTYPENI, as by a name server that knows no DNS Push (decision Q11) -
+        /// while a login on the same node subscribes.
+        /// </summary>
+        [Test]
+        [CancelAfter(60000)]
+        public async Task WithoutACertificate_ASubscriptionIsNotImplemented(CancellationToken CancellationToken)
+        {
+
+            var (node, port)     = await Started("optional", Push: """{ "enabled": true }""");
+            using var station    = Certificate("cs002", Server: false);
+
+            Pinned(node, "cs002", station);
+
+            await using var without  = await DoTConnection.Open(port, null);
+            await using var with     = await DoTConnection.Open(port, station);
+
+            Assert.That(without, Is.Not.Null, "the handshake without a certificate was refused");
+            Assert.That(with,    Is.Not.Null, "the handshake with a certificate was refused");
+
+            var refused    = await without!.Subscribe(1, PushedName);
+            var answer     = await without. Ask(Name);
+            var subscribed = await with!.   Subscribe(1, PushedName);
+
+            Assert.Multiple(() => {
+                Assert.That(refused?.ResponseCode,                    Is.EqualTo(DNSResponseCodes.DSOTypeNotImplemented));
+                Assert.That(AddressesIn(answer),                      Is.EqualTo(new[] { "127.0.0.42" }), "names are no longer answered after the SUBSCRIBE");
+                Assert.That(subscribed?.ResponseCode,                 Is.EqualTo(DNSResponseCodes.NoError), "the login could not subscribe");
+                Assert.That(node.DNSPushSubscriptionsOf("cs002"),     Is.EqualTo(1));
+                Assert.That(node.DNSConfigurationJSON()["tlsStatus"]!["connections"]!.Select(connection => connection["subscriptions"]!.Value<Int32>()).Order(),
+                            Is.EqualTo(new[] { 0, 1 }));
+            });
+
+        }
+
+        #endregion
+
+        #region ADNSPushChange_EndsTheConnectionsOfLogins_WhichFindItOnTheirReturn
+
+        /// <summary>
+        /// "dns.push" off: a login's SUBSCRIBE is answered DSOTYPENI. Switched on while
+        /// it is connected, its connection ends - one without a certificate goes on -,
+        /// and connected again it subscribes.
+        /// </summary>
+        [Test]
+        [CancelAfter(60000)]
+        public async Task ADNSPushChange_EndsTheConnectionsOfLogins_WhichFindItOnTheirReturn(CancellationToken CancellationToken)
+        {
+
+            var (node, port)     = await Started("optional");
+            using var station    = Certificate("cs004", Server: false);
+
+            Pinned(node, "cs004", station);
+
+            await using var without  = await DoTConnection.Open(port, null);
+            await using var before   = await DoTConnection.Open(port, station);
+
+            Assert.That(without, Is.Not.Null);
+            Assert.That(before,  Is.Not.Null);
+
+            Assert.That((await before!.Subscribe(1, PushedName))?.ResponseCode, Is.EqualTo(DNSResponseCodes.DSOTypeNotImplemented));
+            Assert.That(node.DNSConfigurationJSON()["tlsStatus"]!["push"]!.Value<Boolean>(), Is.False);
+
+            Assert.That(node.TryUpdateDNSConfiguration(JObject.Parse("""{ "push": { "enabled": true } }"""), out var error), Is.True, error);
+
+            Assert.That(await Until(() => node.DNSOverTLSConnections.All(connection => connection.Login is null)), Is.True, "the login's connection is still there");
+
+            await Assert.MultipleAsync(async () => {
+                Assert.That(await before.Ask(Name),                                     Is.Null, "the login's connection still answers");
+                Assert.That(AddressesIn(await without!.Ask(Name)),                      Is.EqualTo(new[] { "127.0.0.42" }), "the connection without a certificate ended as well");
+                Assert.That(Said("'cs004' from 127.0.0.1"),                             Is.True, String.Join(Environment.NewLine, said));
+                Assert.That(Said("was let go of: 'dns.push' changed"),                  Is.True, String.Join(Environment.NewLine, said));
+                Assert.That(node.DNSConfigurationJSON()["tlsStatus"]!["push"]!.Value<Boolean>(), Is.True);
+            });
+
+            await using var after = await DoTConnection.Open(port, station);
+
+            Assert.That((await after!.Subscribe(1, PushedName))?.ResponseCode, Is.EqualTo(DNSResponseCodes.NoError));
 
         }
 

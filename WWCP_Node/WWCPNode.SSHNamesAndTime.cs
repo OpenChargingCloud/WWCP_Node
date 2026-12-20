@@ -203,7 +203,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 catch (ArgumentException)
                 {
 
-                    if (ocppPushNameServer is null)
+                    if (ocppPushNameServer is null && dnsOverTLSNameServer is null)
                         await StopDNSPushUpstream();
 
                     // A kind that answers DNS-over-SSH itself - a name server - has it already.
@@ -272,7 +272,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             }
 
             // The connections below may still subscribe through it.
-            if (ocppPushNameServer is null)
+            if (ocppPushNameServer is null && dnsOverTLSNameServer is null)
                 await StopDNSPushUpstream();
 
         }
@@ -422,6 +422,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // The node's own subscriptions first: they are not made anew without
                 // the proxy, as the node stops.
                 await StopDNSSubscriptionsAsync();
+
+                if (dnsOverTLSNameServer is not null)
+                    await StopServingDNSPushOverTLSAsync("the node stops");
 
                 if (ocppPushNameServer is not null)
                     await StopServingDNSPushOverOCPPAsync();
