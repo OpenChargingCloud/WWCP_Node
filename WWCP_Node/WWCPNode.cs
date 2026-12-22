@@ -1059,6 +1059,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // through it along - see WWCPNode.NameServerCertificates.cs.
             this.Certificates.OnChanged += NameServerRootsChanged;
 
+            // An identity switched off is shown to no name server any more - and
+            // those the file names are shown from here on, where the store is
+            // read: see WWCPNode.NameServerClientCertificates.cs.
+            this.Certificates.OnChanged += NameServerIdentitiesChanged;
+            NameServerIdentitiesChanged();
+            _ = ReconcileDNSSubscriptionsAsync();
+
             // And the meters read over a WebSocket - see WWCPNode.MeterRoots.cs.
             this.Certificates.OnChanged += MeterRootsChanged;
 
@@ -1831,7 +1838,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                            var pins  = PinsOf(server);
                            var ssh   = NameServerSSHOf(server);
                            var ocpp  = NameServerOCPPOf(server);
-                           var json  = DNSConfiguration.ServerJSON(server, pins, ssh, ocpp, DNSPushOf(server), DNSServerIds.ElementAtOrDefault(index));
+                           var json  = DNSConfiguration.ServerJSON(server, pins, ssh, ocpp, DNSPushOf(server), DNSServerIds.ElementAtOrDefault(index), NameServerClientCertificateOf(server));
+
+                           // Why it is not shown the client certificate it names.
+                           if (NameServerClientCertificateProblemOf(server) is String notShown)
+                               json.Add("certificateProblem", notShown);
 
                            // DNS Push for the names this node dials: what its last
                            // attempt came to, and how many subscriptions it holds
@@ -2072,7 +2083,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // And one sent without "push" and "pushPort" keeps whether this node
                 // subscribes there.
                 if (sent.Servers is not null && json["servers"] is JArray sentEntries)
+                {
+
                     sent = sent with { PushAt = KeepingDNSPush(sent.Servers, sent.PushAt, sentEntries) };
+
+                    // And without "certificateId", the client certificate it is shown.
+                    if (!TryKeepClientCertificates(sent, sentEntries, out var clientCertificates, out Error))
+                        return false;
+
+                    sent = sent with { ClientCertificates = clientCertificates };
+
+                }
 
                 // What the page showed each server held to, where it says - see
                 // ServerPins.TryAfterAPageSaved.
@@ -2392,11 +2413,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
                               ? new Dictionary<DNSServerConfig, DNSOverOCPP>()
                               : Configuration.OCPP ?? new Dictionary<DNSServerConfig, DNSOverOCPP>();
 
+            // And the client certificate those over TLS are shown.
+            if (servers is not null)
+                changed.AddRange(ApplyNameServerClientCertificates(Configuration.RemovesServers ? null : Configuration.ClientCertificates));
+
             // Always, not only when one of the three above changed: the client
             // must end up holding exactly the servers this node means it to
             // hold, and working that out from which halves changed is how the
             // two drift apart.
-            dnsClient.SetDNSServers(DNSEnabled ? WithOCPP(WithSSH(AskedDNSServers)) : []);
+            GiveTheDNSClientItsServers();
 
             // What each server is held to comes with the list, and only with it.
             // A server whose pins changed lets go of its connection: the

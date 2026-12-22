@@ -127,7 +127,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
     /// </summary>
     [TestFixture]
     [NonParallelizable]
-    public class DNSOverTLSTests
+    public partial class DNSOverTLSTests
     {
 
         #region (class) TestNetworkingNode / TestNode

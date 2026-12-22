@@ -165,6 +165,18 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                      ? candidate.OCPP ?? new Dictionary<DNSServerConfig, DNSOverOCPP>()
                                      : dnsOCPP;
 
+            // And the client certificate those over TLS would be shown: one not sent
+            // is the one they are shown now, as a save would keep it.
+            var shown    = candidate.RemovesServers
+                               ? new Dictionary<DNSServerConfig, String>()
+                               : dnsClientCertificates;
+
+            if (candidate.Servers is not null && Section["servers"] is JArray entries)
+            {
+                if (!TryKeepClientCertificates(candidate, entries, out shown, out error))
+                    return new DNSPreflight(new Dictionary<String, Boolean>(), [], error);
+            }
+
             if (!enabled || servers.Count == 0)
                 return new DNSPreflight(names.ToDictionary(name => name, _ => false, StringComparer.OrdinalIgnoreCase), []);
 
@@ -193,7 +205,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                    : overOCPP.GetValueOrDefault(server) is DNSOverOCPP ocpp
                                                          ? ocpp.ServerConfig((queries, timeout, context, cancellationToken) => AskOverConnectionAsync(ocpp, queries, timeout, context, cancellationToken, Record: false),
                                                                              server.QueryTimeout)
-                                                         : server),
+                                                         : WithClientCertificate(server, shown)),
                         QueryTimeout:   candidate.QueryTimeout ?? dnsClient.QueryTimeout,
                         UseQueryCache:  false) {
 

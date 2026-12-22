@@ -308,9 +308,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                    [Server] = pins.Learning(What, Fingerprint)
                                };
 
-                // With how those over SSH are asked: the list is written as a
-                // whole, and a server over SSH written without it is none.
-                var update   = new DNSConfiguration(Servers: configuredDNSServers, Pins: nowPins, ServerIds: dnsServerIdsGiven, SSH: dnsSSH, OCPP: dnsOCPP);
+                // With how those over SSH are asked, where the node subscribes and
+                // whom it is to each: the list is written as a whole, and what is
+                // left out of it here is gone at the next start.
+                var update   = new DNSConfiguration(Servers: configuredDNSServers, Pins: nowPins, ServerIds: dnsServerIdsGiven, SSH: dnsSSH, OCPP: dnsOCPP,
+                                                    PushAt: dnsServerPush, ClientCertificates: dnsClientCertificates);
 
                 if (!ConfigFile.TryMergeSection(DNSConfiguration.SectionName, update.ToJSON(), out var error))
                 {

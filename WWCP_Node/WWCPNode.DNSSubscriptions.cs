@@ -426,7 +426,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
             try
             {
 
-                if (subscriptionsStopped)
+                // Not before the certificate store is read, which has the client
+                // certificates name servers are shown: the constructor asks again then.
+                if (subscriptionsStopped || Certificates is null)
                     return;
 
                 var wanted   = WantedDNSPushNames();

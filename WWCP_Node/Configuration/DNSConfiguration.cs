@@ -79,6 +79,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
     /// <param name="PushMoveSpread">Within how long a node leaves a target whose records were removed (white paper "DNS Push for OCPP", section 7.2); not in effect before such moves are built.</param>
     /// <param name="DNSSEC">The zones whose pushed changes are validated before a connection moves, and the trust anchors of a node's own - see <see cref="DNSSECConfiguration"/>.</param>
     /// <param name="TLS">Whether this node serves DNS over TLS to the nodes below it, on which port, and who may connect - see <see cref="DNSOverTLSConfiguration"/>.</param>
+    /// <param name="ClientCertificates">The id of the TLS identity each of the servers asked over TLS is shown, where it asks for one - see <see cref="CertificateIdKey"/>; only where the list of servers says so.</param>
     public sealed record DNSConfiguration(Boolean?                        Enabled               = null,
                                           IReadOnlyList<DNSServerConfig>? Servers               = null,
                                           TimeSpan?                       QueryTimeout          = null,
@@ -101,7 +102,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                           IReadOnlyList<DNSPushName>?     PushNames             = null,
                                           TimeSpan?                       PushMoveSpread        = null,
                                           DNSSECConfiguration?            DNSSEC                = null,
-                                          DNSOverTLSConfiguration?        TLS                   = null)
+                                          DNSOverTLSConfiguration?        TLS                   = null,
+                                          IReadOnlyDictionary<DNSServerConfig, String>?  ClientCertificates  = null)
     {
 
         #region Data
@@ -110,6 +112,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         /// The name of this section in the configuration file.
         /// </summary>
         public const String  SectionName          = "dns";
+
+        /// <summary>
+        /// The key of an entry of "servers" that names the TLS identity shown to a
+        /// name server over TLS that asks for one, by its id in the certificate store -
+        /// as a connection names one.
+        /// </summary>
+        public const String  CertificateIdKey     = "certificateId";
 
         /// <summary>
         /// The most name servers one node may be given. Not a rule of DNS -
@@ -236,6 +245,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             Dictionary<DNSServerConfig, NTSServerSSH>?        overSSH  = null;
             Dictionary<DNSServerConfig, DNSOverOCPP>?         overOCPP = null;
             Dictionary<DNSServerConfig, DNSServerPush>?       pushAt   = null;
+            Dictionary<DNSServerConfig, String>?              shown    = null;
             List<String?>?                                     ids      = null;
 
             if (JSON["servers"] is JToken serversToken && serversToken.Type != JTokenType.Null)
@@ -259,6 +269,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                 overSSH    = [];
                 overOCPP   = [];
                 pushAt     = [];
+                shown      = [];
                 ids        = [];
 
                 for (var index = 0; index < serverArray.Count; index++)
@@ -279,8 +290,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                         return false;
                     }
 
+                    if (!TryReadCertificateId(serverArray[index], index, server, out var certificateId, out Error))
+                        return false;
+
                     parsed.Add(server);
                     ids.   Add(id);
+
+                    if (certificateId is not null)
+                        shown[server] = certificateId;
 
                     if (serverPush is not null)
                         pushAt[server] = serverPush;
@@ -381,7 +398,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
                                 pushNames,
                                 pushMoveSpread.HasValue ? TimeSpan.FromSeconds(pushMoveSpread.Value) : null,
                                 dnssec,
-                                tls
+                                tls,
+                                shown
                             ) {
                                 // Named, and null: "leave it to the server".
                                 // See RemovesRecursionDesired.
@@ -742,6 +760,45 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
 
         #endregion
 
+        #region (private static) TryReadCertificateId(JSON, Index, Server, out CertificateId, out Error)
+
+        /// <summary>
+        /// The id of the TLS identity a name server is shown, or null where the entry
+        /// names none. Over TLS alone: over SSH a node signs in with its key, over OCPP
+        /// with what the connection has, and nothing else asks who it is.
+        /// </summary>
+        /// <param name="JSON">The entry of the server.</param>
+        /// <param name="Index">Its place in the list, to say which one is wrong.</param>
+        /// <param name="Server">The name server the entry was read as.</param>
+        private static Boolean TryReadCertificateId(JToken                            JSON,
+                                                    Int32                             Index,
+                                                    DNSServerConfig                   Server,
+                                                    out String?                       CertificateId,
+                                                    [NotNullWhen(false)] out String?  Error)
+        {
+
+            CertificateId  = null;
+            Error          = null;
+
+            if (JSON is not JObject json)
+                return true;
+
+            if (!ConfigurationReader.TryReadString(json, CertificateIdKey, $"dns.servers[{Index}]", 64, out CertificateId, out Error))
+                return false;
+
+            if (CertificateId is not null && Server.Transport != DNSTransport.TLS)
+            {
+                Error          = $"'dns.servers[{Index}].{CertificateIdKey}' names the client certificate shown to a name server over TLS, and this one is asked over {(Server.Transport == DNSTransport.Delegated ? DNSOverOCPP.Transport : Server.Transport.ToString())}.";
+                CertificateId  = null;
+                return false;
+            }
+
+            return true;
+
+        }
+
+        #endregion
+
         #region (static) IsServerId(Text)
 
         /// <summary>
@@ -893,17 +950,22 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         /// <summary>
         /// One name server as the file keeps it, with what it is held to, how it is
         /// asked over SSH or over an OCPP connection where it is, whether this node
-        /// subscribes there, and its id, where it has one.
+        /// subscribes there, its id, where it has one, and the client certificate it is
+        /// shown, where it is.
         /// </summary>
         public static JObject ServerJSON(DNSServerConfig  Server,
                                          ServerPins?      Pins,
                                          NTSServerSSH?    SSH,
                                          DNSOverOCPP?     OCPP,
                                          DNSServerPush?   Push,
-                                         String?          Id   = null)
+                                         String?          Id             = null,
+                                         String?          CertificateId  = null)
         {
 
             var json = ServerJSON(Server);
+
+            if (CertificateId is not null)
+                json[CertificateIdKey] = CertificateId;
 
             Push?.WriteInto(json);
 
@@ -944,7 +1006,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
             var json = new JObject();
 
             if (Enabled.            HasValue)  json.Add("enabled",              Enabled.            Value);
-            if (Servers is not null)           json.Add("servers",              new JArray(Servers.Select((server, index) => ServerJSON(server, Pins?.GetValueOrDefault(server), SSH?.GetValueOrDefault(server), OCPP?.GetValueOrDefault(server), PushAt?.GetValueOrDefault(server), ServerIds?.ElementAtOrDefault(index)))));
+            if (Servers is not null)           json.Add("servers",              new JArray(Servers.Select((server, index) => ServerJSON(server, Pins?.GetValueOrDefault(server), SSH?.GetValueOrDefault(server), OCPP?.GetValueOrDefault(server), PushAt?.GetValueOrDefault(server), ServerIds?.ElementAtOrDefault(index), ClientCertificates?.GetValueOrDefault(server)))));
             if (QueryTimeout.       HasValue)  json.Add("queryTimeoutSeconds",  QueryTimeout.       Value.TotalSeconds);
             if (RecursionDesired.   HasValue)  json.Add("recursionDesired",     RecursionDesired.   Value);
             if (UseCache.           HasValue)  json.Add("useCache",             UseCache.           Value);

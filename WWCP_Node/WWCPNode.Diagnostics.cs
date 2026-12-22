@@ -623,7 +623,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <param name="Server">One of the configured name servers.</param>
         private DNSClient ClientFor(DNSServerConfig Server)
 
-            => new ([ WithSSH(Server) ],
+            => new ([ WithSSH(WithClientCertificate(Server)) ],
                     QueryTimeout:   Server.QueryTimeout ?? dnsClient.QueryTimeout,
                     UseQueryCache:  false) {
 

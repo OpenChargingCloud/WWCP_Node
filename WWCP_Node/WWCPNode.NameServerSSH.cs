@@ -1159,7 +1159,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                               };
 
                 // The list is written as a whole, as trust on first use writes it.
-                var update  = new DNSConfiguration(Servers: configuredDNSServers, Pins: dnsPins, ServerIds: dnsServerIdsGiven, SSH: nowSSH, OCPP: dnsOCPP);
+                var update  = new DNSConfiguration(Servers: configuredDNSServers, Pins: dnsPins, ServerIds: dnsServerIdsGiven, SSH: nowSSH, OCPP: dnsOCPP,
+                                                   PushAt: dnsServerPush, ClientCertificates: dnsClientCertificates);
 
                 if (!ConfigFile.TryMergeSection(DNSConfiguration.SectionName, update.ToJSON(), out var error))
                 {

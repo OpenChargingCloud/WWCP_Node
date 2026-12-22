@@ -212,7 +212,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public virtual String? WhatUses(String            Handle,
                                         CertificateKind?  Kind)
 
-            => ConnectionsThatShow(Handle, Kind);
+            => ConnectionsThatShow    (Handle, Kind) ??
+               NameServersThatAreShown(Handle, Kind);
 
         #endregion
 
