@@ -79,6 +79,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private String                          directory    = "";
         private readonly List<IAsyncDisposable> disposing    = [];
         private readonly List<WebSocketClient>  clients      = [];
+        private readonly ConcurrentQueue<String> logged      = [];
 
         #endregion
 
@@ -139,6 +140,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 foreach (var timer in due)
                     Fire(timer);
 
+            }
+
+            /// <summary>
+            /// How many of the given moments no timer waits for. Task.Delay waits whole
+            /// milliseconds: a timer stands in the millisecond of its moment.
+            /// </summary>
+            public Int32 NotWaitedFor(IEnumerable<DateTimeOffset> Moments)
+            {
+                lock (gate)
+                {
+                    var waitedFor = timers.Select(timer => (Int64) (timer.DueAt - Start).TotalMilliseconds).ToHashSet();
+                    return Moments.Count(moment => !waitedFor.Contains((Int64) (moment - Start).TotalMilliseconds));
+                }
             }
 
             private void Set(ItsTimer  Timer,
@@ -308,6 +322,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             }
 
             clients.Clear();
+            logged. Clear();
 
             try
             {
@@ -341,6 +356,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var clock   = new TheTestsClock(DateTimeOffset.UtcNow);
             var node    = await Node(nameServerPort, clock);
             var server  = node.DNSServers[0];
+
+            node.Log.OnLogged += entry => logged.Enqueue($"{entry.Level}: {entry.Message}");
 
             await Eventually(() => node.DNSPushStatusOf(server) == DNSPushStatus.Subscribed, "the subscription to csms.example.org", TimeSpan.FromSeconds(30));
 
@@ -430,13 +447,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             zone.Set(new A(CSMS, DNSQueryClasses.IN, TimeSpan.FromSeconds(300), IPv4Address.Parse("127.0.0.2")));
 
-            await Eventually(() => !node.Dials.IsEmpty || ids.All(id => node.DNSChangeStatusOf(id)!.MoveAt.HasValue),
+            await Eventually(() => {
+                                 var dialled = node.Dials.Select(dial => dial.ConnectionId).ToHashSet();
+                                 return ids.All(id => dialled.Contains(id) || node.DNSChangeStatusOf(id)!.MoveAt.HasValue);
+                             },
                              "a moment drawn by each of the thousand",
                              TimeSpan.FromSeconds(120));
 
-            Assert.That(node.Dials, Is.Empty, "no dial before the clock moves on: all at once is what the spread is there to prevent");
+            // A moment drawn within the first millisecond is no wait at all: one of the thousand
+            // draws one in every 600 runs, and dials with the clock standing still.
+            var atOnce   = node.Dials.Select(dial => dial.ConnectionId).ToHashSet();
 
-            var moveAt   = ids.ToDictionary(id => id, id => node.DNSChangeStatusOf(id)!.MoveAt!.Value);
+            Assert.That(atOnce, Has.Count.LessThanOrEqualTo(3), "dials before the clock moves on: all at once is what the spread is there to prevent");
+
+            var moveAt   = ids.ToDictionary(id => id, id => atOnce.Contains(id) ? pushAt : node.DNSChangeStatusOf(id)!.MoveAt!.Value);
             var delays   = moveAt.Values.Select(at => at - pushAt).ToArray();
             var tenths   = Enumerable.Range(0, 10).Select(tenth => delays.Count(delay => delay >= Spread * tenth / 10 && delay < Spread * (tenth + 1) / 10)).ToArray();
             var busiest  = delays.GroupBy(delay => (Int32) delay.TotalSeconds).Max(second => second.Count());
@@ -444,7 +468,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.Multiple(() => {
 
                 Assert.That(delays.Where(delay => delay < TimeSpan.Zero || delay >= Spread),  Is.Empty, "within the spread from the push");
-                Assert.That(ids.Select(id => node.DNSChangeStatusOf(id)!.Pending),         Has.All.EqualTo("127.0.0.1 was removed from csms.example.org"));
+                Assert.That(ids.Where(id => !atOnce.Contains(id)).Select(id => node.DNSChangeStatusOf(id)!.Pending),         Has.All.EqualTo("127.0.0.1 was removed from csms.example.org"));
 
                 // A tenth of the spread takes a hundred of them, give or take five sigma.
                 Assert.That(tenths,                                                        Has.All.InRange(50, 150), $"each tenth of the spread: {String.Join(", ", tenths)}");
@@ -455,6 +479,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             });
 
             #endregion
+
+            // A connection says its moment before it waits for it: were the clock moved on in
+            // between, it would wait from there, and dial that much later.
+            await Eventually(() => clock.NotWaitedFor(moveAt.Where(moment => !atOnce.Contains(moment.Key)).Select(moment => moment.Value)) == 0,
+                             "a timer for each moment drawn",
+                             TimeSpan.FromSeconds(20));
 
             #region The spread passes, second by second: each dials in the second its moment comes
 
@@ -477,7 +507,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                      return firstDial.Count >= come;
                                  },
                                  $"the {come} dials due {second} s after the push",
-                                 TimeSpan.FromSeconds(20));
+                                 TimeSpan.FromSeconds(20),
+                                 () => WhatBecameOf(node, ids, moveAt.Where(moment => moment.Value - tick <= now && !firstDial.ContainsKey(moment.Key)).Select(moment => moment.Key)));
 
                 Assert.That(firstDial.Count, Is.EqualTo(come), $"{second} s after the push, only those whose moment had come");
 
@@ -582,9 +613,43 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         }
 
+        /// <summary>
+        /// What is known of the connections that should have dialled and did not: whether each
+        /// still waits, whether it is still up, and what the node said besides the moments
+        /// drawn - a move is given up without a word where its name could not be asked.
+        /// </summary>
+        private String WhatBecameOf(ANode                Node,
+                                    String[]             IDs,
+                                    IEnumerable<String>  Missing)
+        {
+
+            var lines = new List<String>();
+
+            foreach (var id in Missing)
+            {
+
+                var status  = Node.DNSChangeStatusOf(id);
+                var path    = $"/cs{Array.IndexOf(IDs, id):D4}";
+
+                WebSocketClient? client;
+
+                lock (clients)
+                    client = clients.FirstOrDefault(connected => connected.RemoteURL.ToString().EndsWith(path, StringComparison.Ordinal));
+
+                lines.Add($"{path}: {(status?.MoveAt.HasValue == true ? "still waits" : "waits no more")}, {(client?.Connected == true ? "up" : "down")}, {status?.DialledThrough ?? "dialled through nothing"}");
+
+            }
+
+            lines.AddRange(logged.Where(line => !line.Contains("(spread ") && !line.Contains("was written down by the test")).TakeLast(40));
+
+            return Environment.NewLine + String.Join(Environment.NewLine, lines);
+
+        }
+
         private static async Task Eventually(Func<Boolean>  Holds,
                                              String         What,
-                                             TimeSpan       Within)
+                                             TimeSpan       Within,
+                                             Func<String>?  Otherwise   = null)
         {
 
             var since = Stopwatch.GetTimestamp();
@@ -593,7 +658,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             {
 
                 if (Stopwatch.GetElapsedTime(since) > Within)
-                    Assert.Fail($"{What} did not happen within {Within.TotalSeconds:F0} s.");
+                    Assert.Fail($"{What} did not happen within {Within.TotalSeconds:F0} s.{Otherwise?.Invoke()}");
 
                 await Task.Delay(5);
 
