@@ -421,6 +421,13 @@ describe('what the certificate store offers a server', () => {
 
     });
 
+    it('and every TLS identity it could be shown, whatever it is for', () => {
+
+        assert.deepEqual(offersOf(store, 'dns').identities.map(entry => entry.label), [ 'Towards the CSMS' ]);
+        assert.deepEqual(offersOf({} as CertificateStore, 'dns').identities,           []);
+
+    });
+
     it('names any fingerprint the store keeps, whatever it keeps it as', () => {
 
         const offers = offersOf(store, 'nts');

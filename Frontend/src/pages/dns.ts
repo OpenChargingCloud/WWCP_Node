@@ -1,5 +1,6 @@
-import { nodeAPI, type DNSConfiguration, type DNSOverTLSStatus, type DNSPushInventory, type DNSQueryResult, type DNSSECSettings, type DNSServer, type DNSUpdate, type MulticastDNS } from '../api/client';
+import { nodeAPI, type Certificate, type DNSConfiguration, type DNSOverTLSStatus, type DNSPushInventory, type DNSQueryResult, type DNSSECSettings, type DNSServer, type DNSUpdate, type MulticastDNS } from '../api/client';
 import { auth } from '../auth';
+import { toURL } from '../basePath';
 import { config } from '../config';
 import { must } from '../html';
 import type { Page } from '../router';
@@ -7,7 +8,7 @@ import { mayButNot, reloadButton, shell } from '../shell';
 import { errorMessage, formatTimestamp, formatValue, humanizeKey, numberField, numberFrom, whileSaving } from '../ui';
 import { typedSinceDrawn, unsaved } from '../unsaved';
 import { html, live, nothing, render, repeat, type TemplateResult } from '../view';
-import { allServersTake, entryOf, isEncrypted, isListed, isOverOCPP, isOverSSH, onThePage, oneServerTakes, sentOf } from './dnsServers';
+import { allServersTake, entryOf, isEncrypted, isListed, isOverOCPP, isOverSSH, onThePage, oneServerTakes, sentOf, takesClientCertificate, type ListedDNSServer } from './dnsServers';
 import { sshHeldToText } from './ntsServers';
 import { readSSHFieldset, sshFieldset } from './sshBlock';
 import { keysOf, pinsIn, saysAnything, withPins, type StoreOffers } from './pins';
@@ -27,7 +28,8 @@ import { certificateVerdictView, heldToView, judgementView, pinsFieldset, readPi
  *
  * A name server asked over TLS or HTTPS shows a certificate, and its row says
  * what the node made of it and what it is held to; a dialog changes the
- * latter in the list on screen, which is saved with everything else.
+ * latter in the list on screen, which is saved with everything else. Over TLS
+ * the same dialog chooses the client certificate the server is shown.
  *
  * The servers are the file's once a list was saved, and otherwise the ones
  * the node was started with - the operating system's, where it looked for
@@ -63,7 +65,7 @@ export const dnsPage: Page = {
         let current: DNSConfiguration | null = null;
 
         /** The servers on screen; edited as a list and sent as one value. */
-        let servers: DNSServer[] = [];
+        let servers: ListedDNSServer[] = [];
 
         /**
          * Which row is which server's: a row keeps its server across a draw,
@@ -380,7 +382,7 @@ export const dnsPage: Page = {
                         </select>
                         ${encrypted
                               ? html`<button type="button" class="btn small" data-pins="${index}"
-                                             title="What its certificate is held to" aria-label="What its certificate is held to"
+                                             title="${certificatesTitle(server)}" aria-label="${certificatesTitle(server)}"
                                              ?disabled=${!mayChange}
                                              @click=${() => editPins(server)}>
                                          <i class="fa-solid fa-certificate"></i>
@@ -430,7 +432,112 @@ export const dnsPage: Page = {
                                        </div>`
                                 : nothing}
 
+                    ${takesClientCertificate(server)
+                          ? clientCertificateView(server, index)
+                          : server.certificateId
+                                ? html`<div class="server-certificate small" data-client-certificate-goes="${index}">
+                                           <span class="chip warn">no client certificate</span>
+                                           <span>only a name server over TLS is shown one: saved, it lets go of that</span>
+                                       </div>`
+                                : nothing}
+
                 </div>
+            `;
+
+        }
+
+        /** What the dialog behind the certificate button of a row is about. */
+        function certificatesTitle(server: DNSServer): string {
+            return takesClientCertificate(server)
+                       ? 'What its certificate is held to, and the client certificate it is shown'
+                       : 'What its certificate is held to';
+        }
+
+        /** What the store calls a TLS identity, or its id where it is not there or may not be read. */
+        function identityName(id: string): string {
+            const identity = identityOf(id);
+            return identity !== undefined ? (identity.label || identity.subject || identity.id) : id;
+        }
+
+        function identityOf(id: string): Certificate | undefined {
+            return offers?.identities.find(one => one.id.toLowerCase() === id.toLowerCase());
+        }
+
+        /**
+         * The client certificate a name server over TLS is shown, as the list on
+         * screen has it, and why it is not where the node says so - or nothing,
+         * where it is shown none and was not before.
+         */
+        function clientCertificateView(server: DNSServer, index: number): TemplateResult | typeof nothing {
+
+            const saved    = asTheNodeHasIt(server);
+            const chosen   = server.certificateId || null;
+            const changed  = saved !== undefined && (saved.certificateId || null) !== chosen;
+
+            if (chosen === null && !changed)
+                return nothing;
+
+            return html`
+                <div class="server-certificate small" data-client-certificate="${index}">
+                    ${chosen === null
+                          ? html`<span class="muted">shown no client certificate <em>once saved</em></span>`
+                          : html`<span class="held-to">Shown the client certificate ${identityName(chosen)}${changed ? html` <em>once saved</em>` : nothing}</span>`}
+                    ${chosen !== null && !changed && saved?.certificateProblem
+                          ? html`<span class="chip warn">not shown</span>
+                                     <span data-client-certificate-problem="${index}">${saved.certificateProblem}</span>`
+                          : nothing}
+                </div>
+            `;
+
+        }
+
+        /**
+         * The choice of the client certificate, in the dialog of a name server
+         * over TLS: the TLS identities that can be shown, and the one it names
+         * now whatever became of that.
+         */
+        function clientCertificateFieldset(server: DNSServer): TemplateResult {
+
+            const chosen   = server.certificateId || null;
+            const isChosen = (one: Certificate) => chosen !== null && one.id.toLowerCase() === chosen.toLowerCase();
+            const offered  = (offers?.identities ?? []).filter(one => one.usable || isChosen(one));
+            const state    = (one: Certificate) => !one.active      ? ', switched off'
+                                                 :  one.expired     ? `, expired ${formatTimestamp(one.notAfter)}`
+                                                 :  one.notYetValid ? `, not valid before ${formatTimestamp(one.notBefore)}`
+                                                 :                    `, until ${formatTimestamp(one.notAfter)}`;
+
+            return html`
+                <fieldset class="pins" data-client-certificate-choice>
+
+                    <legend>The client certificate it is shown</legend>
+
+                    <label>TLS identity
+                        <select name="clientCertificate">
+                            <option value="" ?selected=${chosen === null}>none</option>
+                            ${offered.map(one => html`
+                                <option value="${one.id}" ?selected=${isChosen(one)}>${identityName(one.id)} (${one.id}${state(one)})</option>
+                            `)}
+                            ${chosen !== null && !offered.some(isChosen)
+                                  ? html`<option value="${chosen}" selected>${chosen}${offers === null ? '' : ' (no longer here)'}</option>`
+                                  : nothing}
+                        </select>
+                        <span class="hint">
+                            For a name server that asks who this ${config.nodeName} is, as the DNS over TLS of a Local
+                            Controller or a CSMS does before it lets it subscribe to names. Where the identity is
+                            renewed over OCPP, the certificate that follows is shown here as well.
+                        </span>
+                    </label>
+
+                    ${offers === null
+                          ? html`<span class="hint" data-client-certificate-unread>The certificate store cannot be read, so there is none to choose from.</span>`
+                          : offered.length === 0
+                                ? html`<span class="hint">
+                                           This ${config.nodeName} has no TLS identity that could be shown: one is made on the
+                                           <a href="${toURL('/configuration/client-identities')}?tab=request">Client identities</a> page.
+                                       </span>`
+                                : nothing}
+
+                </fieldset>
             `;
 
         }
@@ -666,7 +773,8 @@ export const dnsPage: Page = {
 
 
         /**
-         * Say what one server's certificate is held to, in a dialog - into the
+         * Say what one server's certificate is held to, and over TLS which client
+         * certificate it is shown, in a dialog - into the
          * list on screen, which "Save" below sends with everything else: the
          * list is one value to the node, and this is one more change to it.
          */
@@ -687,7 +795,8 @@ export const dnsPage: Page = {
 
                 event.preventDefault();
 
-                const pins = readPinsFieldset(event.currentTarget as HTMLFormElement);
+                const form = event.currentTarget as HTMLFormElement;
+                const pins = readPinsFieldset(form);
 
                 if (pins.error !== undefined) {
                     must<HTMLElement>(dialog, '#pins-error').textContent = pins.error;
@@ -698,6 +807,8 @@ export const dnsPage: Page = {
 
                 if (index >= 0) {
                     const held = withPins(server, pins.draft);
+                    if (takesClientCertificate(server))
+                        held.certificateId = must<HTMLSelectElement>(form, 'select[name="clientCertificate"]').value || null;
                     keys.set(held, keyOf(server));
                     servers[index] = held;
                 }
@@ -724,6 +835,8 @@ export const dnsPage: Page = {
                                           },
                           offers
                       })}
+
+                    ${takesClientCertificate(server) ? clientCertificateFieldset(server) : nothing}
 
                     <div class="form-actions">
                         <button type="submit" class="btn primary">Take it into the list</button>

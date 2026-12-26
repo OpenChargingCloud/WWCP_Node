@@ -274,6 +274,148 @@ describe('the DNS page', () => {
 
     });
 
+    describe('the client certificate of a name server over TLS', () => {
+
+        const old      = { id: '0123456789abcdef', thumbprint: '0123456789abcdef' + '0'.repeat(48), label: 'station', subject: 'CN=cs001',
+                           notBefore: '2026-01-01T00:00:00Z', notAfter: '2027-01-01T00:00:00Z', active: true, usable: true, expired: false, notYetValid: false };
+        const renewed  = { ...old, id: 'fedcba9876543210', thumbprint: 'fedcba9876543210' + '0'.repeat(48), label: 'station, renewed', notAfter: '2028-01-01T00:00:00Z' };
+        const off      = { ...old, id: 'aaaaaaaaaaaaaaaa', thumbprint: 'a'.repeat(64), label: 'switched off', active: false, usable: false };
+
+        /** The page with one name server over TLS, against a node that keeps these TLS identities - or lets nobody read its store. */
+        async function overTLS(server: object, identities: object[] | null): Promise<HTMLElement> {
+
+            held            = aConfiguration();
+            held.servers    = [ { id: 'above', address: '192.0.2.54', port: 853, transport: 'TLS', queryTimeoutSeconds: null, heldTo: null, ...server } ] as DNSConfiguration['servers'];
+            told.length     = 0;
+            refusing        = null;
+            inventory       = undefined;
+
+            return open(dnsPage, '/configuration/dns', [ 'dns:edit', 'dns:run', ...(identities === null ? [] : [ 'certificates:read' ]) ],
+                        asked => asked.path === '/certificates' && identities !== null ? { certificates: { tlsIdentity: identities } } : node(asked),
+                        root => root.querySelector('#dns-form') !== null);
+
+        }
+
+        const row     = (root: HTMLElement) => root.querySelector('[data-client-certificate="0"]')?.textContent?.replace(/\s+/g, ' ').trim();
+        const choice  = () => document.querySelector<HTMLSelectElement>('dialog [name="clientCertificate"]');
+
+        async function choosing(root: HTMLElement): Promise<HTMLSelectElement> {
+            root.querySelector<HTMLButtonElement>('[data-pins="0"]')!.click();
+            await until(() => choice() !== null, 'the dialog offers no client certificate');
+            return choice()!;
+        }
+
+        async function take(value: string): Promise<void> {
+            choice()!.value = value;
+            document.querySelector('dialog #pins-form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+            await until(() => document.querySelector('dialog #pins-form') === null, 'the dialog did not close');
+        }
+
+        async function save(root: HTMLElement): Promise<Record<string, unknown>> {
+            told.length = 0;
+            root.querySelector<HTMLFormElement>('#dns-form')!.dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }));
+            await until(() => told.length > 0, 'the servers were not saved');
+            await until(() => root.querySelector('#form-note')?.textContent === 'Saved, and in effect.', 'the save was not said');
+            return told[0]!.servers![0] as unknown as Record<string, unknown>;
+        }
+
+        it('is chosen from the TLS identities in the dialog of its row, shown there, and sent with the list', async () => {
+
+            const root = await overTLS({}, [ old, renewed, off ]);
+
+            assert.equal(row(root), undefined, 'a server shown none says something of it');
+
+            const select = await choosing(root);
+
+            assert.deepEqual([ ...select.options ].map(option => option.value), [ '', old.id, renewed.id ], 'not offered: the ones that can be shown, and none');
+            assert.equal(select.value, '');
+
+            await take(renewed.id);
+
+            assert.equal(row(root), 'Shown the client certificate station, renewed once saved');
+            assert.equal((await save(root))['certificateId'], renewed.id);
+            assert.equal(row(root), 'Shown the client certificate station, renewed');
+
+        });
+
+        it('is left out of a save of something else, and taken away by choosing none', async () => {
+
+            const root = await overTLS({ certificateId: old.id }, [ old, renewed ]);
+
+            assert.equal(row(root), 'Shown the client certificate station');
+            assert.equal('certificateId' in await save(root), false, 'a save of the settings would undo a renewal the page has not seen');
+
+            const again   = await overTLS({ certificateId: old.id }, [ old, renewed ]);
+            const select  = await choosing(again);
+
+            assert.equal(select.value, old.id, 'the one it is shown is not the one chosen');
+
+            await take('');
+
+            assert.equal(row(again), 'shown no client certificate once saved');
+            assert.equal((await save(again))['certificateId'], null);
+
+        });
+
+        it('stays chosen where it cannot be shown, and the row says why it is not', async () => {
+
+            const root    = await overTLS({ certificateId: off.id, certificateProblem: "the TLS identity 'switched off' is switched off" }, [ old, off ]);
+
+            assert.match(row(root)!, /^Shown the client certificate switched off not shown the TLS identity 'switched off' is switched off$/);
+
+            const select  = await choosing(root);
+
+            // By its mark: with the second of several marked, happy-dom selects
+            // the first after "none", where a browser selects the marked one.
+            const marked  = select.querySelector<HTMLOptionElement>('option[selected]')!;
+
+            assert.equal(marked.value, off.id);
+            assert.match(marked.textContent!, /switched off \(a{16}, switched off\)/);
+
+            await take(off.id);
+            assert.equal('certificateId' in await save(root), false);
+
+        });
+
+        it('is kept by its id where the certificate store may not be read', async () => {
+
+            const root    = await overTLS({ certificateId: old.id }, null);
+
+            assert.equal(row(root), `Shown the client certificate ${old.id}`);
+
+            const select  = await choosing(root);
+
+            assert.deepEqual([ ...select.options ].map(option => option.value), [ '', old.id ]);
+            assert.equal(select.value, old.id);
+            assert.ok(document.querySelector('[data-client-certificate-unread]') !== null, 'it does not say why there is nothing to choose');
+
+            await take(old.id);
+
+        });
+
+        it('goes with the transport: over HTTPS there is none to choose, and the row says it is let go of', async () => {
+
+            const root       = await overTLS({ certificateId: old.id }, [ old ]);
+            const transport  = root.querySelector<HTMLSelectElement>('[data-field="transport"]')!;
+
+            transport.value = 'HTTPS';
+            transport.dispatchEvent(new Event('change', { bubbles: true }));
+            await wait();
+
+            assert.equal(row(root), undefined);
+            assert.match(root.querySelector('[data-client-certificate-goes="0"]')?.textContent ?? '', /saved, it lets go of that/);
+
+            root.querySelector<HTMLButtonElement>('[data-pins="0"]')!.click();
+            await until(() => document.querySelector('dialog #pins-form') !== null, 'the dialog did not open');
+            assert.equal(choice(), null);
+            document.querySelector<HTMLButtonElement>('dialog #pins-cancel')!.click();
+
+            assert.equal('certificateId' in await save(root), false, 'the node would refuse the whole save');
+
+        });
+
+    });
+
     it('sends with the settings whether only encrypted name servers are asked', async () => {
 
         const root = await opened();

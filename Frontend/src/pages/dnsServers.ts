@@ -38,16 +38,37 @@ export function isOverOCPP(server: { transport: string }): boolean {
 
 
 /**
+ * Whether a name server may be shown a client certificate: over TLS, and over
+ * nothing else - the node refuses one beside any other transport, HTTPS with
+ * them.
+ */
+export function takesClientCertificate(server: { transport: string }): boolean {
+    return server.transport.toUpperCase() === 'TLS';
+}
+
+
+/** A name server on the page, with where it was and which client certificate it was shown when it was loaded. */
+export interface ListedDNSServer extends DNSServer {
+    /** None for a server added on the page. Never sent. */
+    loadedAs?:  { address: string; port: number; transport: string; certificateId: string | null };
+}
+
+
+/**
  * A name server as the page keeps it: one over an OCPP connection, which the
  * node sends without an address and a port, with an empty address and the
  * port of DNS - for the rows that switch it to another transport.
  */
-export function onThePage(server: DNSServer): DNSServer {
+export function onThePage(server: DNSServer): ListedDNSServer {
+
+    const address  = server.address ?? '';
+    const port     = server.port    ?? 53;
 
     return {
         ...server,
-        address:  server.address ?? '',
-        port:     server.port    ?? 53
+        address,
+        port,
+        loadedAs:  { address, port, transport: server.transport, certificateId: server.certificateId ?? null }
     };
 
 }
@@ -115,6 +136,10 @@ export function entryOf(server: DNSServerEntry): SentDNSServer {
         entry.ssh = withoutAdoptedPins({ ...server.ssh, ...(server.ssh.hostKeyPins ? { hostKeyPins: [ ...server.ssh.hostKeyPins ] } : {}),
                                      ...(server.ssh.hostCAs     ? { hostCAs:     [ ...server.ssh.hostCAs ] }     : {}) });
 
+    // Over TLS alone, for the same reason: the node refuses it on anything else.
+    if (takesClientCertificate(server) && server.certificateId)
+        entry.certificateId = server.certificateId;
+
     return isEncrypted(server.transport)
                ? withPins(entry, pinsIn(server))
                : entry;
@@ -132,11 +157,42 @@ export function entryOf(server: DNSServerEntry): SentDNSServer {
  * and not in what the page compares to say whether anything was changed: what
  * a server was shown held to is never a change.
  */
-export function sentOf(server: DNSServer): SentDNSServer {
+export function sentOf(server: ListedDNSServer): SentDNSServer {
 
-    return server.heldTo === undefined || isOverOCPP(server)
-               ? entryOf(server)
-               : withAsShown(entryOf(server) as DNSServerEntry, server.heldTo);
+    return withClientCertificateAsChosen(server.heldTo === undefined || isOverOCPP(server)
+                                             ? entryOf(server)
+                                             : withAsShown(entryOf(server) as DNSServerEntry, server.heldTo),
+                                         server);
+
+}
+
+
+/**
+ * The entry with the client certificate only where it was chosen on the page.
+ *
+ * The node moves a name server to the certificate that follows by itself when
+ * its identity is renewed: a page that was open meanwhile and sent the one it
+ * had loaded would move it back, with a save of something else. Left out, the
+ * node keeps the one it has - for the same address, port and transport. For
+ * another it has none to keep, so a server that moved takes its own along; and
+ * one that is shown none says so, as the node may have had one there before.
+ */
+function withClientCertificateAsChosen(entry: SentDNSServer, server: ListedDNSServer): SentDNSServer {
+
+    if (!takesClientCertificate(server))
+        return entry;
+
+    const chosen  = server.certificateId || null;
+    const loaded  = server.loadedAs;
+    const asIs    = loaded !== undefined                   &&
+                    loaded.address       === server.address   &&
+                    loaded.port          === server.port      &&
+                    loaded.transport     === server.transport &&
+                    loaded.certificateId === chosen;
+
+    const { certificateId: _, ...rest } = entry as DNSServerEntry;
+
+    return asIs ? rest : { ...rest, certificateId: chosen };
 
 }
 

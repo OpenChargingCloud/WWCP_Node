@@ -356,6 +356,8 @@ export interface StoreOffers {
     roots:         Certificate[];
     /** The server certificates kept for this service. */
     certificates:  Certificate[];
+    /** The TLS identities the node may show as a client, those that cannot be shown right now with them. */
+    identities:    Certificate[];
     /** What the store calls a fingerprint, whatever it keeps it as. */
     nameOf:        (fingerprint: string) => string | undefined;
 }
@@ -380,6 +382,7 @@ export function offersOf(store: CertificateStore, service: string): StoreOffers 
     return {
         roots:         (store.certificates?.tlsRoot   ?? []).filter(forService),
         certificates:  (store.certificates?.tlsServer ?? []).filter(forService),
+        identities:     store.certificates?.tlsIdentity ?? [],
         nameOf:        fingerprint => names.get(fingerprint.toLowerCase())
     };
 

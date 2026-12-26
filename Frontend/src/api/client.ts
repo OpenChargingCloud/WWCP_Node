@@ -255,6 +255,12 @@ export interface DNSServerEntry extends PinKeys {
     /** Over SSH: how, and what its host key is held to - only where its transport is SSH. */
     ssh?:                 NTSServerSSH;
     /**
+     * Over TLS: the id of the TLS identity it is shown as the node's client
+     * certificate. Left out of what is sent, the node keeps the one it has;
+     * null takes it away.
+     */
+    certificateId?:       string | null;
+    /**
      * What the page showed the server held to, in the keys above: the node
      * changes only what was changed on the page, and keeps what the server
      * learned while the page was open. Only on a server the page loaded, and
@@ -281,6 +287,8 @@ export interface DNSServer extends DNSServerEntry {
     /** Over SSH: what the host key it showed last came to. */
     sshJudgement?:    { at: string; status: string; hostKey: string; matched: boolean; accepted: boolean; why: string;
                         hostCertificate?: SSHHostCertificateChange } | null;
+    /** Over TLS: why it is not shown the client certificate its entry names, where it is not. */
+    certificateProblem?:  string;
     heldTo?:     ServerPins | null;
     judgement?:  ServerJudgement | null;
     known?:      KnownServer | null;

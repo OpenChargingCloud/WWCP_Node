@@ -18,7 +18,7 @@ import { describe, it }      from 'node:test';
 import type { DNSConfiguration, DNSServer } from '../api/client';
 
 
-const { allServersTake, entryOf, isEncrypted, isListed, isOverOCPP, onThePage, oneServerTakes, sentOf } = await import('./dnsServers.ts');
+const { allServersTake, entryOf, isEncrypted, isListed, isOverOCPP, onThePage, oneServerTakes, sentOf, takesClientCertificate } = await import('./dnsServers.ts');
 
 
 /** A name server as the node shows it, with a timeout of its own or none. */
@@ -123,7 +123,7 @@ describe('a name server told to the node', () => {
         assert.deepEqual(entryOf({ ...server(), id: 'dns-2' }),
                          { id: 'dns-2', address: '192.0.2.1', port: 53, transport: 'UDP', queryTimeoutSeconds: null });
 
-        assert.deepEqual(sentOf({ ...overTLS(), id: 'office' }),
+        assert.deepEqual(sentOf(onThePage({ ...overTLS(), id: 'office' })),
                          { id: 'office', address: '1.1.1.1', port: 853, transport: 'TLS', queryTimeoutSeconds: null,
                            rootFingerprint: root, trustOnFirstUse: 'root',
                            pinsAsShown: { rootFingerprint: root, trustOnFirstUse: 'root' } });
@@ -150,7 +150,7 @@ describe('a name server told to the node', () => {
             known:     null
         };
 
-        assert.deepEqual(sentOf(learning),
+        assert.deepEqual(sentOf(onThePage(learning)),
                          { address: '1.1.1.1', port: 853, transport: 'TLS', queryTimeoutSeconds: null,
                            trustOnFirstUse: 'root', pinsAsShown: { trustOnFirstUse: 'root' } });
 
@@ -196,7 +196,7 @@ describe('what the DNS page does with what a name server is held to', () => {
 
     it('takes it from the server\'s dialog into the list on screen, which Save sends', () => {
 
-        assert.match(page, /const held = withPins\(server, pins\.draft\);[\s\S]{0,80}servers\[index\] = held;/,
+        assert.match(page, /const held = withPins\(server, pins\.draft\);[\s\S]{0,280}servers\[index\] = held;/,
                      'the DNS page does not take a server\'s pins from its dialog into the list');
 
     });
@@ -205,6 +205,66 @@ describe('what the DNS page does with what a name server is held to', () => {
 
         assert.match(page, /: !overOCPP && saysAnything\(pinsIn\(server\)\)/,
                      'the DNS page lets a server go of its pins without saying so first');
+
+    });
+
+});
+
+
+describe('the client certificate a name server is shown', () => {
+
+    const id  = '0123456789abcdef';
+    const now = 'fedcba9876543210';
+
+    /** A name server over TLS as the node shows it, shown a client certificate. */
+    const shown = (more: Partial<DNSServer> = {}): DNSServer =>
+        ({ id: 'above', address: '192.0.2.1', port: 853, transport: 'TLS', queryTimeoutSeconds: null, certificateId: id, heldTo: null, ...more });
+
+    const sent = (more: object = {}) =>
+        ({ id: 'above', address: '192.0.2.1', port: 853, transport: 'TLS', queryTimeoutSeconds: null, pinsAsShown: {}, ...more });
+
+    it('is taken over TLS, and over nothing else, which the node would refuse', () => {
+
+        assert.deepEqual([ 'TLS', 'UDP', 'TCP', 'HTTPS', 'HTTPS_JSON', 'SSH', 'OCPP' ].filter(transport => takesClientCertificate({ transport })), [ 'TLS' ]);
+
+        assert.equal('certificateId' in sentOf({ ...onThePage(shown()), transport: 'UDP', port: 53 }), false);
+
+    });
+
+    it('is not sent where it was not chosen on the page, so that one renewed while the page was open is not taken back', () => {
+
+        assert.deepEqual(sentOf(onThePage(shown())), sent());
+
+        // And none is not said either, where it was shown none: somebody else may have chosen one meanwhile.
+        assert.deepEqual(sentOf(onThePage(shown({ certificateId: undefined }))), sent());
+
+    });
+
+    it('is sent where it was chosen, and null where it was taken away', () => {
+
+        assert.deepEqual(sentOf({ ...onThePage(shown()), certificateId: now  }), sent({ certificateId: now }));
+        assert.deepEqual(sentOf({ ...onThePage(shown()), certificateId: null }), sent({ certificateId: null }));
+
+    });
+
+    it('goes along with a server that got another address or port, of which the node has nothing to keep', () => {
+
+        assert.deepEqual(sentOf({ ...onThePage(shown()), port: 8853 }),             sent({ port: 8853, certificateId: id }));
+        assert.deepEqual(sentOf({ ...onThePage(shown()), address: '192.0.2.2' }),   sent({ address: '192.0.2.2', certificateId: id }));
+
+    });
+
+    it('is said to be none for a server added on the page, as the node may have had one at that address', () => {
+
+        assert.deepEqual(sentOf({ address: '192.0.2.1', port: 853, transport: 'TLS', queryTimeoutSeconds: null }),
+                         { address: '192.0.2.1', port: 853, transport: 'TLS', queryTimeoutSeconds: null, certificateId: null });
+
+    });
+
+    it('is a change to the list, once another is chosen', () => {
+
+        assert.notDeepEqual(entryOf({ ...shown(), certificateId: now }), entryOf(shown()));
+        assert.deepEqual   (entryOf(shown({ certificateId: null })),     entryOf(shown({ certificateId: undefined })));
 
     });
 
