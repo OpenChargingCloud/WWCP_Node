@@ -39,7 +39,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// For the DNS over TLS service of the node above ("dns.tls"), which names its
     /// clients by their certificates and takes subscriptions from those alone. An
     /// identity that cannot be shown - switched off, taken out, unreadable - is said,
-    /// and the server is asked without one: it says itself whether it answers then.
+    /// and the server is asked without one: it says itself whether it answers then. What
+    /// follows the renewal of one is in WWCPNode.NameServerIdentityRenewal.cs.
     /// </remarks>
     public partial class WWCPNode
     {

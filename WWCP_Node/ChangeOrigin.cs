@@ -62,6 +62,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public const String  SSHFP       = "sshfp";
 
         /// <summary>
+        /// What the node changed by itself as a certificate of its own was
+        /// renewed: who is shown the one that follows from now on.
+        /// </summary>
+        public const String  Renewal     = "renewal";
+
+        /// <summary>
         /// What somebody wrote into a file of the node by hand, found when the
         /// node read it again - at a start, or on a reload.
         /// </summary>

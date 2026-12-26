@@ -4034,7 +4034,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     foreach (var group in ntsGroups.Append(LegalTime).Distinct())
                         await group.DisposeAsync();
 
-                    // Its own subscriptions, before the client they are made on.
+                    // Its own subscriptions, before the client they are made on - and
+                    // before them who would have them made anew.
+                    await StopFollowingReplacedIdentities();
                     await StopDNSSubscriptionsAsync();
 
                     // After the servers and the groups, which resolve names

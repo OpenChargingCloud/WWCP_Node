@@ -621,9 +621,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// one its own client asks it on: one login, and one verdict.
         /// </remarks>
         /// <param name="Server">One of the configured name servers.</param>
-        private DNSClient ClientFor(DNSServerConfig Server)
+        /// <param name="CertificateIds">Which TLS identity it is shown; null for the one its entry names.</param>
+        private DNSClient ClientFor(DNSServerConfig                                Server,
+                                    IReadOnlyDictionary<DNSServerConfig, String>?  CertificateIds   = null)
 
-            => new ([ WithSSH(WithClientCertificate(Server)) ],
+            => new ([ WithSSH(WithClientCertificate(Server, CertificateIds)) ],
                     QueryTimeout:   Server.QueryTimeout ?? dnsClient.QueryTimeout,
                     UseQueryCache:  false) {
 
