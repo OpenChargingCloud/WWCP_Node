@@ -74,7 +74,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// <summary>
         /// Wait for the drawn part of the spread, look again whether the change still
         /// stands, then move the SSH connection - or dial again, where its peer says
-        /// Reconnect.
+        /// Reconnect. Where the name is not answered then, the move stays planned, and is
+        /// tried again in a while.
         /// </summary>
         private async Task MoveLaterOverSSHAsync(LiveEndpoint       Live,
                                                  DNSChangeTrack     Track,
@@ -82,62 +83,96 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                  CancellationToken  CancellationToken)
         {
 
-            try
-            {
-
-                if (Delay > TimeSpan.Zero)
-                    await Task.Delay(Delay, TimeProvider, CancellationToken).ConfigureAwait(false);
-
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
             var connection  = Live.Connection;
             var host        = HostOf(connection)!;
+            var wait        = Delay;
+            var unanswered  = 0;
 
             WWCPSshClient?  old;
             String?         oldTarget;
             OnDNSChange     mode;
 
-            await Track.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-
-            try
+            while (true)
             {
 
-                if (CancellationToken.IsCancellationRequested)
-                    return;
+                try
+                {
 
-                Track.PendingMove?.Dispose();
-                Track.PendingMove  = null;
-                Track.MoveAt       = null;
-                Track.Pending      = null;
+                    if (wait > TimeSpan.Zero)
+                        await Task.Delay(wait, TimeProvider, CancellationToken).ConfigureAwait(false);
 
-                // Still the connection, still up, its address still gone, and still to be moved.
-                if (LiveOf(connection) != Live                                                              ||
-                    Live.Client is not WWCPSshClient client || !client.IsConnected || IsLetGo(client)        ||
-                    AddressOf(client) is not String connectedTo                                              ||
-                    Connections.Peers.FirstOrDefault(peer => peer.Id == Live.PeerId) is not PeerEntry peer  ||
-                    await AddressesOfAsync(connection).ConfigureAwait(false) is not { Count: > 0 } addresses ||
-                    addresses.Contains(connectedTo))
+                }
+                catch (OperationCanceledException)
                 {
                     return;
                 }
 
-                mode = peer.DNSChanges.ModeFor(peer.Kind);
+                await Track.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
-                if (mode == OnDNSChange.Ignore || !WithinBudget(connection, Track, peer.DNSChanges))
+                try
+                {
+
+                    if (CancellationToken.IsCancellationRequested)
+                        return;
+
+                    // Still the connection, and still up.
+                    if (LiveOf(connection) != Live                                                              ||
+                        Live.Client is not WWCPSshClient client || !client.IsConnected || IsLetGo(client)        ||
+                        AddressOf(client) is not String connectedTo                                              ||
+                        Connections.Peers.FirstOrDefault(peer => peer.Id == Live.PeerId) is not PeerEntry peer)
+                    {
+                        CancelMove(Track);
+                        return;
+                    }
+
+                    var asked = await AddressesOfAsync(connection, connectedTo).ConfigureAwait(false);
+
+                    // Nobody said that the change no longer stands: it stays planned.
+                    if (asked.NotAnswered is String why)
+                    {
+                        wait = MoveStaysPlanned(connection, Track, host, connectedTo, ++unanswered, why);
+                        continue;
+                    }
+
+                    // Its address is back, or none is left to go to.
+                    if (asked.Addresses is IReadOnlyList<String> answered &&
+                        ItStays(connection, Track, host, connectedTo, answered))
+                    {
+                        return;
+                    }
+
+                    CancelMove(Track);
+
+                    // Not validated, and said so.
+                    if (asked.Addresses is not IReadOnlyList<String> addresses)
+                        return;
+
+                    mode = peer.DNSChanges.ModeFor(peer.Kind);
+
+                    if (mode == OnDNSChange.Ignore || !WithinBudget(connection, Track, peer.DNSChanges))
+                        return;
+
+                    old           = client;
+                    oldTarget     = connectedTo;
+                    Track.Moving  = true;
+
+                    break;
+
+                }
+                catch (Exception e)
+                {
+
+                    // Not left planned with nobody waiting for it: no later change would move it.
+                    CancelMove(Track);
+                    Log.Warning($"DNS Push: '{connection.Description.FirstText()}' could not be moved: {e.Message}", "dns", "push", "connections");
                     return;
 
-                old           = client;
-                oldTarget     = connectedTo;
-                Track.Moving  = true;
+                }
+                finally
+                {
+                    Track.Gate.Release();
+                }
 
-            }
-            finally
-            {
-                Track.Gate.Release();
             }
 
             // Whether it moved: dialled again counts, as that is within the budget of moves.
@@ -207,7 +242,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 // The old one comes back by itself where it was lost meanwhile.
                 var target = dial.Target ??
-                             (await AddressesOfAsync(connection).ConfigureAwait(false) is { Count: > 0 } left
+                             ((await AddressesOfAsync(connection, OldTarget).ConfigureAwait(false)).Addresses is { Count: > 0 } left
                                   ? String.Join(", ", left)
                                   : Host);
 

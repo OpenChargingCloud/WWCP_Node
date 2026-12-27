@@ -142,7 +142,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
             public DateTimeOffset?                BudgetSaidAt;
             public Boolean                        IgnoredSaid;
 
+            /// <summary>
+            /// How often in a row a change could not be looked at, as its name was not
+            /// answered, and what waits to look at it again.
+            /// </summary>
+            public Int32                          Unanswered;
+            public CancellationTokenSource?       LookAgain;
+
         }
+
+        /// <summary>
+        /// What the name of a connection resolves to, as far as its name servers answered.
+        /// </summary>
+        /// <param name="Addresses">Its addresses, empty where it has none; null where nothing may be decided on what came.</param>
+        /// <param name="NotAnswered">Why it is not known whether the address of the connection is gone, or whether another is left; null where it is known, or where a validated name did not validate, which is said by itself.</param>
+        private sealed record DNSAddresses(IReadOnlyList<String>?  Addresses,
+                                           String?                 NotAnswered   = null);
 
         private readonly ConcurrentDictionary<String, DNSChangeTrack>  dnsChangeTracks  = new (StringComparer.OrdinalIgnoreCase);
 
@@ -154,7 +169,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// How long the requests sent over a connection that is left are waited for
         /// before it is closed (section 3.4, step 5): their timeout.
         /// </summary>
-        public TimeSpan  DNSMoveDrainTime    { get; set; } = TimeSpan.FromSeconds(30);
+        public TimeSpan  DNSMoveDrainTime       { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// How long a node waits before it asks again for a name whose change it could not
+        /// look at, as no name server answered. Doubled each time, up to ten times this, and
+        /// up to a quarter more at random: a fleet whose name server comes back is not to ask
+        /// it all at once.
+        /// </summary>
+        public TimeSpan  DNSChangeAskAgainAfter { get; set; } = TimeSpan.FromSeconds(30);
 
         #endregion
 
@@ -294,7 +317,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// What a change of its name means for one connection (section 3.3): its address
         /// is still there - nothing; all are gone (C3) - it stays and says so once; its
         /// address is gone (C1) - it moves within the spread, unless its peer says Ignore
-        /// or its moves of the hour are used up.
+        /// or its moves of the hour are used up. Where its name servers do not answer, it is
+        /// not known which of these it is: a planned move stays planned, and the name is
+        /// asked again.
         /// </summary>
         private async Task ReconsiderAsync(LiveEndpoint Live)
         {
@@ -323,55 +348,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 track.DialledThrough = $"{host}, {connectedTo}";
 
-                if (await AddressesOfAsync(connection).ConfigureAwait(false) is not IReadOnlyList<String> addresses)
-                    return;
+                var asked = await AddressesOfAsync(connection, connectedTo).ConfigureAwait(false);
 
-                #region C3: nothing left - it stays
-
-                if (addresses.Count == 0)
+                if (asked.NotAnswered is String why)
                 {
-
-                    CancelMove(track);
-                    track.Current = false;
-
-                    if (!track.NoTargetSaid)
-                    {
-
-                        track.NoTargetSaid = true;
-
-                        DNSChangeEvent(connection,
-                                       "DNSChangeNoTarget",
-                                       $"{host}: no address is left; the connection stays at {connectedTo}",
-                                       $"DNS Push: every address of {host} was removed; '{connection.Description.FirstText()}' stays at {connectedTo}, " +
-                                        "and is dialled with the names as they are when it is dialled again.");
-
-                    }
-
+                    LookAgainLater(Live, track, host, connectedTo, why);
                     return;
-
                 }
 
-                track.NoTargetSaid = false;
+                NoLongerLookedAtAgain(track);
 
-                #endregion
-
-                #region Its address is there: nothing, and a pending move is called off
-
-                if (addresses.Contains(connectedTo))
-                {
-
-                    if (CancelMove(track))
-                        Log.Info($"DNS Push: {connectedTo} is back among the addresses of {host}; '{connection.Description.FirstText()}' stays where it is.",
-                                 "dns", "push", "connections");
-
-                    track.Current      = true;
-                    track.IgnoredSaid  = false;
-
+                if (asked.Addresses is not IReadOnlyList<String> addresses)
                     return;
 
-                }
-
-                #endregion
+                // C3, or its address is there.
+                if (ItStays(connection, track, host, connectedTo, addresses))
+                    return;
 
                 #region C1: its address is gone
 
@@ -440,11 +432,229 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (private) ItStays(Connection, Track, Host, ConnectedTo, Addresses)
+
+        /// <summary>
+        /// Whether a connection stays where it is with the given addresses of its name: none
+        /// is left (C3), which is said once; or its own is among them. A pending move is
+        /// called off.
+        /// </summary>
+        private Boolean ItStays(ConnectionEntry        Connection,
+                                DNSChangeTrack         Track,
+                                String                 Host,
+                                String                 ConnectedTo,
+                                IReadOnlyList<String>  Addresses)
+        {
+
+            #region C3: nothing left - it stays
+
+            if (Addresses.Count == 0)
+            {
+
+                CancelMove(Track);
+                Track.Current = false;
+
+                if (!Track.NoTargetSaid)
+                {
+
+                    Track.NoTargetSaid = true;
+
+                    DNSChangeEvent(Connection,
+                                   "DNSChangeNoTarget",
+                                   $"{Host}: no address is left; the connection stays at {ConnectedTo}",
+                                   $"DNS Push: every address of {Host} was removed; '{Connection.Description.FirstText()}' stays at {ConnectedTo}, " +
+                                    "and is dialled with the names as they are when it is dialled again.");
+
+                }
+
+                return true;
+
+            }
+
+            Track.NoTargetSaid = false;
+
+            #endregion
+
+            #region Its address is there: nothing, and a pending move is called off
+
+            if (Addresses.Contains(ConnectedTo))
+            {
+
+                if (CancelMove(Track))
+                    Log.Info($"DNS Push: {ConnectedTo} is back among the addresses of {Host}; '{Connection.Description.FirstText()}' stays where it is.",
+                             "dns", "push", "connections");
+
+                Track.Current      = true;
+                Track.IgnoredSaid  = false;
+
+                return true;
+
+            }
+
+            #endregion
+
+            return false;
+
+        }
+
+        #endregion
+
+        #region (private) LookAgainLater(Live, Track, Host, ConnectedTo, Why) / NoLongerLookedAtAgain(Track)
+
+        /// <summary>
+        /// A change of its name could not be looked at, as the name was not answered: a move
+        /// already planned stays planned, and asks by itself when it is due; otherwise the
+        /// name is asked again in a while, until it is answered or the connection is gone.
+        /// </summary>
+        private void LookAgainLater(LiveEndpoint    Live,
+                                    DNSChangeTrack  Track,
+                                    String          Host,
+                                    String          ConnectedTo,
+                                    String          Why)
+        {
+
+            var name = Live.Connection.Description.FirstText();
+
+            if (Track.PendingMove is not null)
+            {
+                Log.Info($"DNS Push: {Host} changed again, and could not be asked for its addresses ({Why}); the planned move of '{name}' from {ConnectedTo} stays planned.",
+                         TagsOf(Live.Connection, "dns", "push", "connections"));
+                return;
+            }
+
+            // Looked at again once the move that is tried now is through.
+            if (Track.Moving)
+            {
+                Track.ChangedWhileMoving = true;
+                return;
+            }
+
+            if (Track.LookAgain is not null)
+                return;
+
+            var wait   = AskAgainIn(++Track.Unanswered);
+            var again  = new CancellationTokenSource();
+            var token  = again.Token;
+
+            Track.LookAgain = again;
+
+            var said   = $"DNS Push: {Host} changed, and could not be asked for its addresses ({Why}); " +
+                         $"'{name}' stays at {ConnectedTo} for now, and the name is asked again in {wait.TotalSeconds:F0} s.";
+
+            if (Track.Unanswered == 1)
+                Log.Warning(said, TagsOf(Live.Connection, "dns", "push", "connections"));
+            else
+                Log.Info   (said, TagsOf(Live.Connection, "dns", "push", "connections"));
+
+            _ = Task.Run(async () => {
+
+                try
+                {
+
+                    await Task.Delay(wait, TimeProvider, token).ConfigureAwait(false);
+
+                    await Track.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                    try
+                    {
+
+                        // A later change was answered meanwhile.
+                        if (token.IsCancellationRequested)
+                            return;
+
+                        Track.LookAgain = null;
+                        again.Dispose();
+
+                    }
+                    finally
+                    {
+                        Track.Gate.Release();
+                    }
+
+                    if (LiveOf(Live.Connection) == Live)
+                        await ReconsiderAsync(Live).ConfigureAwait(false);
+
+                }
+                catch (OperationCanceledException)
+                { }
+                catch (Exception e)
+                {
+                    Log.Warning($"DNS Push: '{name}' could not be looked at again after a change of {Host}: {e.Message}", "dns", "push", "connections");
+                }
+
+            });
+
+        }
+
+        /// <summary>
+        /// The name was answered: what waits to ask it again is called off.
+        /// </summary>
+        private static void NoLongerLookedAtAgain(DNSChangeTrack Track)
+        {
+
+            Track.Unanswered = 0;
+
+            if (Track.LookAgain is not CancellationTokenSource again)
+                return;
+
+            Track.LookAgain = null;
+
+            again.Cancel();
+            again.Dispose();
+
+        }
+
+        #endregion
+
+        #region (private) MoveStaysPlanned(Connection, Track, Host, ConnectedTo, Unanswered, Why) / AskAgainIn(Unanswered)
+
+        /// <summary>
+        /// A move is due, and the name was not answered: whether its address is still gone,
+        /// and where else to go, nobody said. The move stays planned; how long until it is
+        /// tried again.
+        /// </summary>
+        private TimeSpan MoveStaysPlanned(ConnectionEntry  Connection,
+                                          DNSChangeTrack   Track,
+                                          String           Host,
+                                          String           ConnectedTo,
+                                          Int32            Unanswered,
+                                          String           Why)
+        {
+
+            var wait = AskAgainIn(Unanswered);
+
+            Track.MoveAt   = TimeProvider.GetUtcNow() + wait;
+            Track.Pending  = $"{ConnectedTo} was removed from {Host}, which could not be asked for its addresses since";
+
+            var said       = $"DNS Push: '{Connection.Description.FirstText()}' is due to move from {ConnectedTo}, which was removed from {Host}, " +
+                             $"and the name could not be asked for its addresses ({Why}); the move stays planned, and is tried again in {wait.TotalSeconds:F0} s.";
+
+            if (Unanswered == 1)
+                Log.Warning(said, TagsOf(Connection, "dns", "push", "connections"));
+            else
+                Log.Info   (said, TagsOf(Connection, "dns", "push", "connections"));
+
+            return wait;
+
+        }
+
+        /// <summary>
+        /// How long to wait after the given number of questions in a row that were not
+        /// answered - see <see cref="DNSChangeAskAgainAfter"/>.
+        /// </summary>
+        private TimeSpan AskAgainIn(Int32 Unanswered)
+
+            => DNSChangeAskAgainAfter * Math.Min(10, 1 << Math.Min(Unanswered - 1, 4))
+                                      * (1 + Random.Shared.NextDouble() / 4);
+
+        #endregion
+
         #region (private) MoveLaterAsync(Live, Track, Delay, CancellationToken)
 
         /// <summary>
         /// Wait for the drawn part of the spread, look again whether the change still
-        /// stands, then move - or dial again, where its peer says Reconnect.
+        /// stands, then move - or dial again, where its peer says Reconnect. Where the name
+        /// is not answered then, the move stays planned, and is tried again in a while.
         /// </summary>
         private async Task MoveLaterAsync(LiveEndpoint       Live,
                                           DNSChangeTrack     Track,
@@ -452,64 +662,98 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                           CancellationToken  CancellationToken)
         {
 
-            try
-            {
-
-                if (Delay > TimeSpan.Zero)
-                    await Task.Delay(Delay, TimeProvider, CancellationToken).ConfigureAwait(false);
-
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-
             var connection  = Live.Connection;
             var host        = HostOf(connection)!;
+            var wait        = Delay;
+            var unanswered  = 0;
 
             WebSocketClient?        old;
             String?                 oldTarget;
             IReadOnlyList<String>   left;
             OnDNSChange             mode;
 
-            await Track.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-
-            try
+            while (true)
             {
 
-                if (CancellationToken.IsCancellationRequested)
-                    return;
+                try
+                {
 
-                Track.PendingMove?.Dispose();
-                Track.PendingMove  = null;
-                Track.MoveAt       = null;
-                Track.Pending      = null;
+                    if (wait > TimeSpan.Zero)
+                        await Task.Delay(wait, TimeProvider, CancellationToken).ConfigureAwait(false);
 
-                // Still the connection, still up, its address still gone, and still to be moved.
-                if (LiveOf(connection) != Live                                                              ||
-                    Live.Client is not WebSocketClient client || !client.Connected                       ||
-                    AddressOf(client) is not String connectedTo                                              ||
-                    Connections.Peers.FirstOrDefault(peer => peer.Id == Live.PeerId) is not PeerEntry peer  ||
-                    await AddressesOfAsync(connection).ConfigureAwait(false) is not { Count: > 0 } addresses ||
-                    addresses.Contains(connectedTo))
+                }
+                catch (OperationCanceledException)
                 {
                     return;
                 }
 
-                mode = peer.DNSChanges.ModeFor(peer.Kind);
+                await Track.Gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
 
-                if (mode == OnDNSChange.Ignore || !WithinBudget(connection, Track, peer.DNSChanges))
+                try
+                {
+
+                    if (CancellationToken.IsCancellationRequested)
+                        return;
+
+                    // Still the connection, and still up.
+                    if (LiveOf(connection) != Live                                                              ||
+                        Live.Client is not WebSocketClient client || !client.Connected                       ||
+                        AddressOf(client) is not String connectedTo                                              ||
+                        Connections.Peers.FirstOrDefault(peer => peer.Id == Live.PeerId) is not PeerEntry peer)
+                    {
+                        CancelMove(Track);
+                        return;
+                    }
+
+                    var asked = await AddressesOfAsync(connection, connectedTo).ConfigureAwait(false);
+
+                    // Nobody said that the change no longer stands: it stays planned.
+                    if (asked.NotAnswered is String why)
+                    {
+                        wait = MoveStaysPlanned(connection, Track, host, connectedTo, ++unanswered, why);
+                        continue;
+                    }
+
+                    // Its address is back, or none is left to go to.
+                    if (asked.Addresses is IReadOnlyList<String> answered &&
+                        ItStays(connection, Track, host, connectedTo, answered))
+                    {
+                        return;
+                    }
+
+                    CancelMove(Track);
+
+                    // Not validated, and said so.
+                    if (asked.Addresses is not IReadOnlyList<String> addresses)
+                        return;
+
+                    mode = peer.DNSChanges.ModeFor(peer.Kind);
+
+                    if (mode == OnDNSChange.Ignore || !WithinBudget(connection, Track, peer.DNSChanges))
+                        return;
+
+                    old           = client;
+                    oldTarget     = connectedTo;
+                    left          = addresses;
+                    Track.Moving  = true;
+
+                    break;
+
+                }
+                catch (Exception e)
+                {
+
+                    // Not left planned with nobody waiting for it: no later change would move it.
+                    CancelMove(Track);
+                    Log.Warning($"DNS Push: '{connection.Description.FirstText()}' could not be moved: {e.Message}", "dns", "push", "connections");
                     return;
 
-                old           = client;
-                oldTarget     = connectedTo;
-                left          = addresses;
-                Track.Moving  = true;
+                }
+                finally
+                {
+                    Track.Gate.Release();
+                }
 
-            }
-            finally
-            {
-                Track.Gate.Release();
             }
 
             // Whether it moved: dialled again counts, as that is within the budget of moves.
@@ -1096,41 +1340,100 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) AddressesOfAsync(Connection)
+        #region (private) AddressesOfAsync(Connection, ConnectedTo)
 
         /// <summary>
         /// The addresses of the name a connection is dialled through as the node's DNS
-        /// client answers now - from the pushed records, where it holds a subscription;
-        /// null where it could not be asked.
+        /// client answers now - from the pushed records, where it holds a subscription -,
+        /// or why they are not known.
         /// </summary>
-        private async Task<IReadOnlyList<String>?> AddressesOfAsync(ConnectionEntry Connection)
+        private async Task<DNSAddresses> AddressesOfAsync(ConnectionEntry  Connection,
+                                                          String           ConnectedTo)
 
             // A name of a zone this node validates: asked again with the DO bit
             // ("DNS Push in Operation", sections 4.2 and 4.3).
             => HostOf(Connection) is String host && ValidatesDNSSEC(host)
-                   ? await ValidatedAddressesOfAsync(Connection, host).ConfigureAwait(false)
-                   : await UnvalidatedAddressesOfAsync(Connection).ConfigureAwait(false);
+                   ? await ValidatedAddressesOfAsync(Connection, host, ConnectedTo).ConfigureAwait(false)
+                   : await UnvalidatedAddressesOfAsync(Connection, ConnectedTo).ConfigureAwait(false);
 
         /// <summary>
         /// The addresses of the name a connection is dialled through as the node's DNS
         /// client answers now, unvalidated.
         /// </summary>
-        private async Task<IReadOnlyList<String>?> UnvalidatedAddressesOfAsync(ConnectionEntry Connection)
+        /// <remarks>
+        /// A and AAAA are two questions, and one may be answered without the other. What came
+        /// is enough where it has the address the connection is at; or where it was answered
+        /// for the family of that address, which is then gone, and has another one. That no
+        /// address is left takes both answers.
+        /// </remarks>
+        private async Task<DNSAddresses> UnvalidatedAddressesOfAsync(ConnectionEntry  Connection,
+                                                                     String           ConnectedTo)
         {
+
+            var name   = Connection.URL.Host.DomainName!;
+            var ipv4   = AddressesOfTypeAsync(name, DNSResourceRecordTypes.A);
+            var ipv6   = AddressesOfTypeAsync(name, DNSResourceRecordTypes.AAAA);
+
+            await Task.WhenAll(ipv4, ipv6).ConfigureAwait(false);
+
+            var a      = await ipv4.ConfigureAwait(false);
+            var aaaa   = await ipv6.ConfigureAwait(false);
+
+            String[] addresses = [.. a.Addresses.Concat(aaaa.Addresses).Distinct()];
+
+            if (addresses.Contains(ConnectedTo))
+                return new (addresses);
+
+            var its    = ConnectedTo.Contains(':') ? aaaa : a;
+
+            if (its.NotAnswered is not null ||
+               (addresses.Length == 0 && (a.NotAnswered ?? aaaa.NotAnswered) is not null))
+            {
+                return new (null, String.Join("; ", new[] { a.NotAnswered, aaaa.NotAnswered }.Where(why => why is not null)));
+            }
+
+            return new (addresses);
+
+        }
+
+        /// <summary>
+        /// The addresses of one type a name has, or why that was not answered: only NOERROR
+        /// and NXDOMAIN say what a name has. A stale answer - given as no name server
+        /// answered - may be from before the change that is looked at.
+        /// </summary>
+        private async Task<(IReadOnlyList<String> Addresses, String? NotAnswered)> AddressesOfTypeAsync(DomainName              Name,
+                                                                                                        DNSResourceRecordTypes  Type)
+        {
+
+            DNSInfo response;
 
             try
             {
-
-                var addresses = await NameResolver.Query_IPAddresses(Connection.URL).ConfigureAwait(false);
-
-                return [.. addresses.Select(address => Normalized(address.ToString())!).Distinct()];
-
+                response = await NameResolver.Query(Name, [ Type ]).ConfigureAwait(false);
             }
             catch (Exception e)
             {
-                Log.Debug($"DNS Push: the addresses of {HostOf(Connection)} could not be asked: {e.Message}", "dns", "push");
-                return null;
+                return ([], $"{Type}: {e.Message}");
             }
+
+            var why = response.IsTimeout
+                          ? "no answer in time"
+                          : response.IsStale || !response.IsValid
+                                ? "no name server answered"
+                                : response.ResponseCode is not (DNSResponseCodes.NoError or DNSResponseCodes.NameError)
+                                      ? $"answered {response.ResponseCode}"
+                                      : null;
+
+            if (why is not null)
+                return ([], $"{Type}: {why}");
+
+            return ([.. response.Answers.Select(record => record switch {
+                                                    A    a     => Normalized(a.   IPv4Address.ToString()),
+                                                    AAAA aaaa  => Normalized(aaaa.IPv6Address.ToString()),
+                                                    _          => null
+                                                }).
+                                         OfType<String>().
+                                         Distinct()], null);
 
         }
 

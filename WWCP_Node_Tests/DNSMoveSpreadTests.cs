@@ -616,7 +616,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// What is known of the connections that should have dialled and did not: whether each
         /// still waits, whether it is still up, and what the node said besides the moments
-        /// drawn - a move is given up without a word where its name could not be asked.
+        /// drawn.
         /// </summary>
         private String WhatBecameOf(ANode                Node,
                                     String[]             IDs,

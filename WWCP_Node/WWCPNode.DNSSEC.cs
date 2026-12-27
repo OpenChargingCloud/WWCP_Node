@@ -390,16 +390,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) ValidatedAddressesOfAsync(Connection, Host)
+        #region (private) ValidatedAddressesOfAsync(Connection, Host, ConnectedTo)
 
         /// <summary>
         /// The addresses of a validated name as a move may take them: those of a Secure
         /// answer; those the node's DNS client has, where the chain proves the zone
-        /// unsigned; and null - no move - where the answer is Bogus, none came, or the
-        /// clock cannot judge it (section 4.3).
+        /// unsigned; and none - no move, and none tried again before the next change - where
+        /// the answer is Bogus, none came, or the clock cannot judge it (section 4.3).
         /// </summary>
-        private async Task<IReadOnlyList<String>?> ValidatedAddressesOfAsync(ConnectionEntry  Connection,
-                                                                            String           Host)
+        private async Task<DNSAddresses> ValidatedAddressesOfAsync(ConnectionEntry  Connection,
+                                                                   String           Host,
+                                                                   String           ConnectedTo)
         {
 
             DNSSECAnswer answer;
@@ -432,7 +433,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     if (dnssecBogusSaid.TryRemove(Host, out _))
                         Log.Info($"DNSSEC: {Host} validates again ({answer.AnsweredBy}): {(addresses.Length > 0 ? String.Join(", ", addresses) : "no address")}.", "dns", "dnssec", "push");
 
-                    return addresses;
+                    return new (addresses);
 
                 }
 
@@ -444,7 +445,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                     Log.Debug($"DNSSEC: {Host} is in a zone this {Kind.Name} validates, and is proven unsigned: its pushed changes are taken as they are.", "dns", "dnssec", "push");
 
-                    return await UnvalidatedAddressesOfAsync(Connection).ConfigureAwait(false);
+                    return await UnvalidatedAddressesOfAsync(Connection, ConnectedTo).ConfigureAwait(false);
 
                 default:
 
@@ -461,7 +462,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         Log.Info($"DNSSEC: a pushed change of {Host} did not validate ({answer.Result}): {answer.Why}; '{Connection.Description.FirstText()}' stays where it is.",
                                  "dns", "dnssec", "push");
 
-                    return null;
+                    return new (null);
 
             }
 
