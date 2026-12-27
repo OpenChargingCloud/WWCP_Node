@@ -108,10 +108,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
     /// <param name="Connection">The one connection to it.</param>
     /// <param name="WhyNot">Why the given subsystem may not go over the connection now, or null where it may: a peer whose host key nobody vouched for yet carries what confirms it, and nothing else.</param>
     /// <param name="PublicKey">The public key the node signs in with there, as a line of an authorized_keys file; null where there is none.</param>
+    /// <param name="HeldTo">Whether the given host key is one somebody configured for the peer, or certified by an SSH CA somebody did - not one that is tolerated, learned on first use or adopted from SSHFP records; null where nobody can say, which is taken for no.</param>
     public sealed record SSHPeer(DomainName               Host,
                                  IPPort                   Port,
                                  SshSharedConnection      Connection,
                                  Func<String, String?>?   WhyNot     = null,
-                                 Func<String?>?           PublicKey  = null);
+                                 Func<String?>?           PublicKey  = null,
+                                 Func<Byte[], Boolean>?   HeldTo     = null);
 
 }

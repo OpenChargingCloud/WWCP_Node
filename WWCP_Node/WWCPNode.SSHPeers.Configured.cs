@@ -284,7 +284,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                    entry.Address,
                                    entry.Port,
                                    new SshSharedConnection(cancellationToken => ConnectToSSHPeer(entry, cancellationToken)),
-                                   PublicKey: () => SSHPeerClientPublicKey
+                                   PublicKey: () => SSHPeerClientPublicKey,
+                                   HeldTo:    hostKey => LiveSSHPeerEntry(entry).Trust.IsHeldTo(hostKey, entry.Address.Trimmed, TimeProvider.GetUtcNow())
                                );
 
                     AddSSHPeer(peer);

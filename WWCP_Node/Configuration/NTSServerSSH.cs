@@ -238,6 +238,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Configuration
         #endregion
 
 
+        #region IsHeldTo(HostKeyBlob, Hostname, Now)
+
+        /// <summary>
+        /// Whether the host key a server showed is one somebody configured for
+        /// this entry, or certified by a CA somebody did - and not one adopted
+        /// from SSHFP records, which <see cref="Believes(Byte[], String, DateTimeOffset, out String, out String)"/>
+        /// believes as well.
+        /// </summary>
+        /// <param name="HostKeyBlob">The host key as the server sent it: a key, or a certificate.</param>
+        /// <param name="Hostname">The name it was asked under, which a host certificate has to name.</param>
+        /// <param name="Now">The time a certificate has to be valid at.</param>
+        public Boolean IsHeldTo(Byte[]          HostKeyBlob,
+                                String          Hostname,
+                                DateTimeOffset  Now)
+
+            => IsPinned && Believes(HostKeyBlob, Hostname, Now, out _, out _);
+
+        #endregion
+
         #region Believes(HostKeyBlob, Hostname, Now, out Shown, out Why)
 
         /// <summary>

@@ -17,8 +17,12 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
+
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 
+using cloud.charging.open.protocols.WWCP.Node.Certificates;
+using cloud.charging.open.protocols.WWCP.Node.Configuration;
 using cloud.charging.open.protocols.WWCP.Node.SecureShell;
 
 #endregion
@@ -72,6 +76,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// other name servers (<paramref name="NotThrough"/>): its own answer
         /// about its own key would prove nothing.
         /// </para>
+        /// <para>
+        /// At Resolver, the AD bit of a name server counts only where this
+        /// node was told what to hold that server to, and it held: see
+        /// <see cref="WhyItsADBitDoesNotCount"/>.
+        /// </para>
         /// </remarks>
         /// <param name="Host">The name the client dials.</param>
         /// <param name="Level">The level the client asks for; nothing is looked up at Off.</param>
@@ -123,6 +132,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (Level >= SSHFPLevel.Resolver)
                     client.DnssecOK = true;
 
+                // What the certificate of the server is believed by, at the
+                // handshakes of this very lookup: whether its AD bit counts.
+                var handshakes = new ConcurrentQueue<ServerJudgement>();
+
+                if (Level == SSHFPLevel.Resolver &&
+                    client.RemoteCertificateValidator == NameServerValidator)
+                {
+                    client.RemoteCertificateValidator = (asked, certificate, chain, policyErrors) => {
+
+                                                            var judgement = JudgeNameServer(asked, certificate, chain, policyErrors);
+
+                                                            handshakes.Enqueue(judgement);
+
+                                                            return ResultOf(asked, judgement);
+
+                                                        };
+                }
+
                 DNSInfo response;
 
                 try
@@ -152,7 +179,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     continue;
                 }
 
-                return await Judged(host, domainName, Level, server, client, response, CancellationToken).ConfigureAwait(false);
+                var adBitDoesNotCount = Level == SSHFPLevel.Resolver
+                                            ? WhyItsADBitDoesNotCount(server, handshakes)
+                                            : null;
+
+                return await Judged(host, domainName, Level, server, client, response, adBitDoesNotCount, CancellationToken).ConfigureAwait(false);
 
             }
 
@@ -162,7 +193,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) Judged(Host, DomainName, Level, Server, Client, Response, CancellationToken)
+        #region (private) Judged(Host, DomainName, Level, Server, Client, Response, ADBitDoesNotCount, CancellationToken)
 
         private async Task<SSHFPAnswer> Judged(String             Host,
                                                DomainName         DomainName,
@@ -170,6 +201,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                DNSServerConfig    Server,
                                                DNSClient          Client,
                                                DNSInfo            Response,
+                                               String?            ADBitDoesNotCount,
                                                CancellationToken  CancellationToken)
         {
 
@@ -229,7 +261,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (validation == DNSSECValidationResult.Bogus && signed)
                 return SSHFPAnswer.None(Host, $"the SSHFP records {answeredBy} gave for {Host} carry signatures that fail (Bogus)", answeredBy, Bogus: true);
 
-            if (Level == SSHFPLevel.Resolver && Response.AuthenticData && IsAuthenticatedTransport(Server.Transport))
+            if (Level == SSHFPLevel.Resolver && Response.AuthenticData && ADBitDoesNotCount is null)
                 return new (Host, fingerprints, SSHFPLevel.Resolver, answeredBy, false,
                             $"{answeredBy} names {fingerprints.Count} SHA-256 SSHFP record(s) for {Host} with the AD bit, over {Server.Transport}");
 
@@ -237,9 +269,77 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         $"{answeredBy} names {fingerprints.Count} SHA-256 SSHFP record(s) for {Host}, which this node could not validate ({validation})" +
                         (Level == SSHFPLevel.Resolver
                              ? Response.AuthenticData
-                                   ? $", and its AD bit came over {Server.Transport}, which is no authenticated transport"
+                                   ? $", and its AD bit does not count: {ADBitDoesNotCount}"
                                    : ", and they carry no AD bit"
                              : ""));
+
+        }
+
+        #endregion
+
+        #region WhyItsADBitDoesNotCount(Server, Handshakes)
+
+        /// <summary>
+        /// Why the AD bit of an answer the given name server just gave does not
+        /// count at Resolver, or null where it does: where the server was
+        /// reached over an authenticated transport, and is believed by a pin, a
+        /// root CA or an SSH CA somebody configured for it on this node (white
+        /// paper "SSH Host Key Fingerprints in the DNS", section 3).
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The AD bit is the word of the name server, and what it vouches for is
+        /// pinned as the host key of another server. So it is not enough that
+        /// the node uses the name server: a mismatch its entry records or
+        /// accepts is used as well, and is whoever answered. Nor is a root this
+        /// machine came with, which vouches for every name server there is; nor
+        /// a host key adopted from SSHFP records, which another answer of the
+        /// DNS vouched for.
+        /// </para>
+        /// <para>
+        /// A certificate learned on trust on first use counts from the next
+        /// handshake on, held to what was learned.
+        /// </para>
+        /// </remarks>
+        /// <param name="Server">The name server that gave the answer.</param>
+        /// <param name="Handshakes">What this node made of the certificates it showed for that answer.</param>
+        public String? WhyItsADBitDoesNotCount(DNSServerConfig               Server,
+                                               IEnumerable<ServerJudgement>  Handshakes)
+        {
+
+            if (!IsAuthenticatedTransport(Server.Transport))
+                return $"it came over {Server.Transport}, which is no authenticated transport";
+
+            if (Server.Transport == DNSTransport.SSH)
+                return dnsSSHHeldTo.TryGetValue(Server, out var heldTo) && heldTo
+                           ? null
+                           : "the name server is not believed by a host key or an SSH CA configured for it";
+
+            var judged = false;
+
+            foreach (var judgement in Handshakes)
+            {
+
+                judged = true;
+
+                if (judgement.Outcome != "accepted")
+                    return $"the certificate of the name server is used without being believed ({judgement.Outcome})";
+
+                var pins = judgement.HeldTo ?? ServerPins.None;
+
+                if (!pins.IsPinned &&
+                    judgement.AnchoredBy is null &&
+                    !AnchorsFor(CertificateUsages.DNS, pins).
+                         Any(anchor => String.Equals(anchor.Thumbprint, judgement.RootFingerprint, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return $"the name server is believed by a root of this machine alone, and by no pin and no root CA of this {Kind.Name}";
+                }
+
+            }
+
+            return judged
+                       ? null
+                       : $"this {Kind.Name} did not judge the certificate of the name server";
 
         }
 
@@ -249,9 +349,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         /// <summary>
         /// Whether the AD bit of a name server reached over this transport may
-        /// count: TLS, HTTPS and SSH, where the node holds the server to its
-        /// certificate or host key - never UDP, TCP, plain HTTP or the JSON
-        /// APIs (section 3).
+        /// count at all: TLS, HTTPS and SSH, where the node can hold the server
+        /// to its certificate or host key - never UDP, TCP, plain HTTP or the
+        /// JSON APIs (section 3). Whether it does is said by
+        /// <see cref="WhyItsADBitDoesNotCount"/>.
         /// </summary>
         public static Boolean IsAuthenticatedTransport(DNSTransport Transport)
 

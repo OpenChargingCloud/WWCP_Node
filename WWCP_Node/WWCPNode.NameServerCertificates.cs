@@ -150,16 +150,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                         X509Certificate2?  Certificate,
                                                         X509Chain?         Chain,
                                                         SslPolicyErrors    PolicyErrors)
-        {
 
-            var judgement = JudgeNameServer(Server, Certificate, Chain, PolicyErrors);
+            => ResultOf(Server, JudgeNameServer(Server, Certificate, Chain, PolicyErrors));
 
-            return judgement.Accepted
-                       ? TLSValidationResult.Success()
-                       : TLSValidationResult.Failed(judgement.Steps.LastOrDefault(step => step.Level == "error").Text
-                                                        ?? $"The certificate of the name server {NameOf(Server)} was refused.");
+        #endregion
 
-        }
+        #region (private static) ResultOf(Server, Judgement)
+
+        /// <summary>
+        /// What a judgement of a name server's certificate means for the
+        /// handshake it was asked in.
+        /// </summary>
+        private static TLSValidationResult ResultOf(DNSServerConfig  Server,
+                                                    ServerJudgement  Judgement)
+
+            => Judgement.Accepted
+                   ? TLSValidationResult.Success()
+                   : TLSValidationResult.Failed(Judgement.Steps.LastOrDefault(step => step.Level == "error").Text
+                                                    ?? $"The certificate of the name server {NameOf(Server)} was refused.");
 
         #endregion
 

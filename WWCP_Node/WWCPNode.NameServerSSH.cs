@@ -266,6 +266,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private readonly ConcurrentDictionary<DNSServerConfig, (String Shown, Boolean Matched, String Why)>  dnsSSHShown  = new ();
 
         /// <summary>
+        /// Whether the host key of the connection each server was asked on last
+        /// is one somebody configured for it, or certified by an SSH CA
+        /// somebody did: not one that is only tolerated, nor one adopted from
+        /// SSHFP records - see <see cref="WhyItsADBitDoesNotCount"/>.
+        /// </summary>
+        private readonly ConcurrentDictionary<DNSServerConfig, Boolean>               dnsSSHHeldTo         = new ();
+
+        /// <summary>
         /// The certified key of the host certificate each server was refused
         /// with last - see <see cref="JudgeNameServerHostKey"/>.
         /// </summary>
@@ -665,6 +673,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             dnsSSHStates.             TryRemove(Server, out _);
             dnsSSHShown.              TryRemove(Server, out _);
+            dnsSSHHeldTo.             TryRemove(Server, out _);
             dnsSSHCertificatesRefused.TryRemove(Server, out _);
 
             if (dnsSSHConnections.TryRemove(Server, out var connection))
@@ -784,6 +793,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
                             : (Shown: FingerprintOf(ssh.ServerHostKey), Matched: true, Why: "its host key was believed");
 
             NameServerSSHCameTo(Server, entry, NameServerSSHStatus.Accepted, shown.Shown, shown.Matched, shown.Why);
+
+            // Asked of the key the connection has, whoever made it: a shared one
+            // is held to what its peer is.
+            dnsSSHHeldTo[Server] = entry.IsShared
+                                       ? SSHPeerHostOf(Server) is DomainName peer && SSHPeerTo(peer)?.HeldTo?.Invoke(ssh.ServerHostKey) == true
+                                       : entry.IsHeldTo(ssh.ServerHostKey, SSHHostOf(Server), TimeProvider.GetUtcNow());
 
             return ssh;
 

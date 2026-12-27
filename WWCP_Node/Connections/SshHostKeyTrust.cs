@@ -738,6 +738,30 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
         #endregion
 
+        #region IsHeldTo(HostKeyBlob)
+
+        /// <summary>
+        /// Whether the given host key is one of those pinned, or certified by
+        /// one of the CAs: not one that is tolerated, learned on first use or
+        /// adopted from SSHFP records. Asks only, and judges nothing.
+        /// </summary>
+        public Boolean IsHeldTo(Byte[] HostKeyBlob)
+        {
+            lock (lockObject)
+            {
+
+                var key = KeyOf(HostKeyBlob);
+
+                return (policy is not null &&
+                        (policy.Verify(Host, Port, HostKeyBlob) ||
+                         (key != HostKeyBlob && policy.Verify(Host, Port, key)))) ||
+                       (CAs.Count > 0 && IsCertified(HostKeyBlob, out _));
+
+            }
+        }
+
+        #endregion
+
         #region TakePins(Pins, CAs = null)
 
         /// <summary>

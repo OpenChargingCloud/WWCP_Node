@@ -85,7 +85,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                          : Trust.Pins.Count == 0
                                                                ? "its host is held to no pinned host key yet, and nothing but what this node connects to goes over it until a signed pin set says which it is."
                                                                : null,
-                            PublicKey:  () => SshKey.PublicKeyLine
+                            PublicKey:  () => SshKey.PublicKeyLine,
+                            HeldTo:     Trust.IsHeldTo
                         );
 
             // Another one became the peer of that host meanwhile.

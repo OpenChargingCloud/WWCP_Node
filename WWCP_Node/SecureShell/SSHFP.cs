@@ -64,7 +64,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.SecureShell
         /// <summary>
         /// An answer counts where it validated as at <see cref="DNSSEC"/>, or
         /// where it carries the AD bit and came from a name server reached over
-        /// an authenticated transport - TLS, HTTPS or SSH, never UDP or TCP.
+        /// an authenticated transport - TLS, HTTPS or SSH, never UDP or TCP -
+        /// and believed by a pin, a root CA or an SSH CA configured on this node.
         /// </summary>
         Resolver  = 2,
 
