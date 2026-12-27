@@ -216,6 +216,112 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ANameServerShownNone_IsShownAnIdentity_OnceItLetsItIn
+
+        /// <summary>
+        /// A name server is to be shown an identity for the first time: its entry names it
+        /// once the node above lets it in, and not before - and where that one is replaced
+        /// before it was let in, the one that follows.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        [CancelAfter(60000)]
+        public async Task ANameServerShownNone_IsShownAnIdentity_OnceItLetsItIn(Boolean ReplacedMeanwhile, CancellationToken CancellationToken)
+        {
+
+            var (above, port)   = await Started();
+            using var old       = Certificate("cs001", Server: false);
+            using var first     = Certificate("cs001", Server: false);
+            using var second    = Certificate("cs001", Server: false);
+
+            Pinned(above, "cs001", old);
+
+            var (below, _)      = await Below(above, port, old);
+
+            Assert.That(below.TryUpdateDNSConfiguration(JObject.Parse($$""" { "servers": [ { "address": "127.0.0.1", "port": {{port}}, "transport": "TLS", "certificateId": null } ] } """), out var error),
+                        Is.True, error);
+
+            var server          = below.DNSServers[0];
+            var now             = Another(below, first,  "the first");
+            var next            = Another(below, second, "the second");
+
+            Assert.That(below.NameServerClientCertificateOf(server), Is.Null);
+
+            below.NameServerIdentityRetryAfter = TimeSpan.FromMilliseconds(300);
+
+            Assert.That(below.ShowNameServers([ server ], now, ChangeOrigin.Renewal), Is.True);
+            Assert.That(await Until(() => Said("the new client certificate 'the first'")), Is.True, String.Join(Environment.NewLine, said));
+
+            Assert.Multiple(() => {
+                Assert.That(below.NameServerClientCertificateOf(server),  Is.Null);
+                Assert.That(Said("It is shown none until it does"),       Is.True, String.Join(Environment.NewLine, said));
+            });
+
+            if (ReplacedMeanwhile)
+                Assert.That(below.ShowNameServersInstead(now, next, ChangeOrigin.Renewal), Is.True);
+
+            Pinned(above, "cs001", first);
+            Pinned(above, "cs001", second);
+
+            var shown = ReplacedMeanwhile ? next : now;
+
+            Assert.That(await Until(() => below.NameServerClientCertificateOf(server) == shown, TimeSpan.FromSeconds(20)), Is.True, String.Join(Environment.NewLine, said));
+
+            Assert.Multiple(() => {
+                Assert.That(ServerInTheFileOf(below).Value<String>("certificateId"),        Is.EqualTo(shown));
+                Assert.That(below.ShowNameServers([ server ], shown),                       Is.False, "it is shown it already");
+            });
+
+            Assert.That(await AddressesOf(below, Name), Is.EqualTo(new[] { "127.0.0.42" }));
+
+        }
+
+        #endregion
+
+        #region OnlyTheNameServersNamed_AreShownIt
+
+        /// <summary>
+        /// Two name servers are shown the same identity, and one of them is to be shown
+        /// another: the other one goes on being shown the one before.
+        /// </summary>
+        [Test]
+        [CancelAfter(60000)]
+        public async Task OnlyTheNameServersNamed_AreShownIt(CancellationToken CancellationToken)
+        {
+
+            var (above,  port)   = await Started();
+            var (beside, port2)  = await Started();
+            using var old        = Certificate("cs001", Server: false);
+            using var renewed    = Certificate("cs001", Server: false);
+
+            foreach (var node in new[] { above, beside })
+            {
+                Pinned(node, "cs001", old);
+                Pinned(node, "cs001", renewed);
+            }
+
+            var (below, before)  = await Below(above, port, old);
+
+            Assert.That(below.TryUpdateDNSConfiguration(JObject.Parse($$"""
+                                                                        { "servers": [ { "address": "127.0.0.1", "port": {{port}},  "transport": "TLS", "certificateId": "{{before}}" },
+                                                                                       { "address": "127.0.0.1", "port": {{port2}}, "transport": "TLS", "certificateId": "{{before}}" } ] }
+                                                                        """), out var error),
+                        Is.True, error);
+
+            var now              = Another(below, renewed, "station, renewed");
+            var servers          = below.DNSServers;
+
+            Assert.That(below.ShowNameServers([ servers[0] ], now), Is.True);
+            Assert.That(await Until(() => below.NameServerClientCertificateOf(servers[0]) == now), Is.True, String.Join(Environment.NewLine, said));
+
+            await Task.Delay(TimeSpan.FromSeconds(1), CancellationToken);
+
+            Assert.That(below.NameServerClientCertificateOf(servers[1]), Is.EqualTo(before));
+
+        }
+
+        #endregion
+
     }
 
 }

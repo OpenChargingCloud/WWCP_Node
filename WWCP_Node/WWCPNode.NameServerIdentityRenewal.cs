@@ -47,6 +47,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// out. What is not done when the node stops is not kept in a file: a node that
     /// renews says it again.
     /// </para>
+    /// <para>
+    /// The same for single name servers that are to be shown an identity, whatever they
+    /// are shown now, or where they are shown none: <see cref="ShowNameServers"/>.
+    /// </para>
     /// </remarks>
     public partial class WWCPNode
     {
@@ -57,6 +61,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// The identity that follows each one replaced, and who replaced it.
         /// </summary>
         private readonly Dictionary<String, (String Now, String? Origin)>  replacedIdentities        = new (StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The name servers that are to be shown an identity each: what they were shown when
+        /// that was said, what they are to be shown, and who said it.
+        /// </summary>
+        private readonly Dictionary<DNSServerConfig, (String? Before, String Now, String? Origin)>  toBeShown  = [];
 
         /// <summary>
         /// What was said of a name server that does not let an identity in: once each.
@@ -118,14 +128,64 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 foreach (var before in waiting)
                     replacedIdentities[before] = (Now, Origin);
 
+                var servers = toBeShown.Where (shown => String.Equals(shown.Value.Now, Before, StringComparison.OrdinalIgnoreCase)).
+                                        Select(shown => shown.Key).
+                                        ToArray();
+
+                foreach (var server in servers)
+                    toBeShown[server] = (toBeShown[server].Before, Now, Origin);
+
                 // And not back to the one before.
                 replacedIdentities.Remove(Now);
 
                 if (NamesIdentity(Before))
                     replacedIdentities[Before] = (Now, Origin);
 
-                else if (waiting.Length == 0)
+                else if (waiting.Length == 0 && servers.Length == 0)
                     return false;
+
+                nameServerFollowingWaits?.Cancel();
+                nameServerFollowing ??= Task.Run(FollowReplacedIdentities);
+
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
+        #region ShowNameServers(Servers, Now, Origin = null)
+
+        /// <summary>
+        /// Have the given name servers be shown a TLS identity, each as soon as it lets that
+        /// one in - in place of the one it is shown, or where it is shown none.
+        /// </summary>
+        /// <param name="Servers">Name servers of this node, asked over TLS; any other is passed over.</param>
+        /// <param name="Now">The id of the identity they are to be shown.</param>
+        /// <param name="Origin">Who or what makes the change - see <see cref="ChangeOrigin"/>.</param>
+        /// <returns>Whether there is a name server that will be shown it.</returns>
+        public Boolean ShowNameServers(IEnumerable<DNSServerConfig>  Servers,
+                                       String                        Now,
+                                       String?                       Origin   = null)
+        {
+
+            lock (replacedIdentities)
+            {
+
+                if (nameServerFollowingEnds.IsCancellationRequested)
+                    return false;
+
+                var asked = Servers.Where(server => server.Transport == DNSTransport.TLS   &&
+                                                    configuredDNSServers.Contains(server)  &&
+                                                    !String.Equals(dnsClientCertificates.GetValueOrDefault(server), Now, StringComparison.OrdinalIgnoreCase)).
+                                    ToArray();
+
+                if (asked.Length == 0)
+                    return false;
+
+                foreach (var server in asked)
+                    toBeShown[server] = (dnsClientCertificates.GetValueOrDefault(server), Now, Origin);
 
                 nameServerFollowingWaits?.Cancel();
                 nameServerFollowing ??= Task.Run(FollowReplacedIdentities);
@@ -149,10 +209,38 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (private) FollowsAt(Server)
+
+        /// <summary>
+        /// The identity the given name server is shown, the one it is to be shown instead,
+        /// and who said so - or null where it is shown what it is to be shown. What was said
+        /// of that one server goes before what was said of an identity.
+        /// </summary>
+        private (String? Before, String Now, String? Origin)? FollowsAt(DNSServerConfig Server)
+        {
+            lock (replacedIdentities)
+            {
+
+                var shown = dnsClientCertificates.GetValueOrDefault(Server);
+
+                if (toBeShown.TryGetValue(Server, out var said) &&
+                    String.Equals(said.Before, shown, StringComparison.OrdinalIgnoreCase))
+                    return said;
+
+                return shown is not null && replacedIdentities.TryGetValue(shown, out var follows)
+                           ? (shown, follows.Now, follows.Origin)
+                           : null;
+
+            }
+        }
+
+        #endregion
+
         #region (private) FollowReplacedIdentities()
 
         /// <summary>
-        /// Ask the name servers with the new identity until no entry names a replaced one.
+        /// Ask the name servers with the new identity until each is shown what it is to be
+        /// shown.
         /// </summary>
         private async Task FollowReplacedIdentities()
         {
@@ -175,7 +263,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                               ToArray())
                         replacedIdentities.Remove(before);
 
-                    if (replacedIdentities.Count == 0 || nameServerFollowingEnds.IsCancellationRequested)
+                    foreach (var server in toBeShown.Where (shown => !configuredDNSServers.Contains(shown.Key)                                                                         ||
+                                                                     !String.Equals(dnsClientCertificates.GetValueOrDefault(shown.Key), shown.Value.Before, StringComparison.OrdinalIgnoreCase) ||
+                                                                     Certificates.Get(shown.Value.Now, CertificateKind.TLSIdentity) is null).
+                                                     Select(shown => shown.Key).
+                                                     ToArray())
+                        toBeShown.Remove(server);
+
+                    if ((replacedIdentities.Count == 0 && toBeShown.Count == 0) || nameServerFollowingEnds.IsCancellationRequested)
                     {
                         nameServerFollowing = null;
                         notLetInSaid.Clear();
@@ -190,18 +285,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 try
                 {
 
-                    foreach (var (server, before) in dnsClientCertificates.ToArray())
-                    {
-
-                        (String Now, String? Origin) follows;
-
-                        lock (replacedIdentities)
-                            if (!replacedIdentities.TryGetValue(before, out follows))
-                                continue;
-
-                        await FollowReplacedIdentity(server, before, follows.Now, follows.Origin);
-
-                    }
+                    foreach (var server in configuredDNSServers.ToArray())
+                        if (FollowsAt(server) is var (before, now, origin))
+                            await FollowReplacedIdentity(server, before, now, origin);
 
                 }
                 catch (Exception e) when (!nameServerFollowingEnds.IsCancellationRequested)
@@ -211,12 +297,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 catch (Exception)
                 { }
 
-                Boolean done;
-
-                lock (replacedIdentities)
-                    done = !replacedIdentities.Keys.Any(NamesIdentity);
-
-                if (!done)
+                if (configuredDNSServers.Any(server => FollowsAt(server) is not null))
                 {
                     try
                     {
@@ -248,7 +329,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// answered.
         /// </summary>
         private async Task FollowReplacedIdentity(DNSServerConfig  Server,
-                                                  String           Before,
+                                                  String?          Before,
                                                   String           Now,
                                                   String?          Origin)
         {
@@ -266,7 +347,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (notLetInSaid.Add((Server, Now)))
                     Log.Warning($"DNS: {NameOf(Server)} does not answer when it is shown the new client certificate '{label}'" +
                                 (problem is not null ? $": {problem}" : "") +
-                                 ". It is shown the one before until it does, and asked again from time to time.",
+                                $". It is shown {(Before is not null ? "the one before" : "none")} until it does, and asked again from time to time.",
                                 "dns", "certificates", "security");
 
                 return;
@@ -280,9 +361,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
             try
             {
 
-                // Somebody was faster.
-                if (!configuredDNSServers.Contains(Server) ||
-                    !String.Equals(dnsClientCertificates.GetValueOrDefault(Server), Before, StringComparison.OrdinalIgnoreCase))
+                // Somebody was faster, or it is to be shown another one by now.
+                if (!configuredDNSServers.Contains(Server)                 ||
+                    FollowsAt(Server) is not var (before, now, _)          ||
+                    !String.Equals(before, Before, StringComparison.OrdinalIgnoreCase) ||
+                    !String.Equals(now,    Now,    StringComparison.OrdinalIgnoreCase))
                     return;
 
                 // The list as a whole, as it is written and read.
