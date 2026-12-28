@@ -480,6 +480,36 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region TheInterfacesOfTheMachineAreListedForWhoeverShowsThem()
+
+        /// <summary>
+        /// The network interfaces the machine has are in the answer of the DNS
+        /// page, and left out for whoever does not show them - and nothing else
+        /// is: the operating system takes a tenth of a second and more for them
+        /// on Windows, and a Device Model reads this once for every variable.
+        /// </summary>
+        [Test]
+        public void TheInterfacesOfTheMachineAreListedForWhoeverShowsThem()
+        {
+
+            var node     = Node("station", "192.0.2.10", """{ "enabled": true, "interfaces": [ "eth7" ] }""");
+            var full     = node.DNSConfigurationJSON();
+            var without  = node.DNSConfigurationJSON(WithAvailableInterfaces: false);
+
+            Assert.Multiple(() => {
+                Assert.That(full   ["multicast"]!["available"],                               Is.InstanceOf<JArray>());
+                Assert.That(without["multicast"]!["available"],                               Is.Null);
+                Assert.That(without["multicast"]!["interfaces"]!.Values<String>(),            Is.EqualTo(new[] { "eth7" }), "those configured are no question to the system");
+            });
+
+            ((JObject) full["multicast"]!).Remove("available");
+
+            Assert.That(without.ToString(), Is.EqualTo(full.ToString()));
+
+        }
+
+        #endregion
+
         #region TheResponderObjectIsReadAndWritten()
 
         /// <summary>

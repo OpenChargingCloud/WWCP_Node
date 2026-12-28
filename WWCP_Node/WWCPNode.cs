@@ -1816,9 +1816,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #region DNSConfigurationJSON()
 
         /// <summary>
-        /// How this node resolves names.
+        /// How this node resolves names, and the network interfaces of its
+        /// machine Multicast DNS could use.
         /// </summary>
         public JObject DNSConfigurationJSON()
+
+            => DNSConfigurationJSON(WithAvailableInterfaces: true);
+
+        #endregion
+
+        #region DNSConfigurationJSON(WithAvailableInterfaces)
+
+        /// <summary>
+        /// How this node resolves names.
+        /// </summary>
+        /// <param name="WithAvailableInterfaces">Whether to list the network interfaces of this machine Multicast DNS could use ("available" within "multicast"). The operating system is asked for them each time, which takes a tenth of a second and more on Windows: whoever reads this often and does not show them leaves them out.</param>
+        public JObject DNSConfigurationJSON(Boolean WithAvailableInterfaces)
 
             => new (
 
@@ -1929,7 +1942,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                    new JProperty("dnssecStatus",      DNSSECStatus),
 
                    // Names under ".local", asked for by Multicast DNS.
-                   new JProperty("multicast",         MulticastDNSJSON()),
+                   new JProperty("multicast",         MulticastDNSJSON(WithAvailableInterfaces)),
 
                    // Whether it answers the DNS queries of the nodes below it
                    // over their OCPP connection, and from which zone.

@@ -937,12 +937,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #endregion
 
 
-        #region (private) MulticastDNSJSON()
+        #region (private) MulticastDNSJSON(WithAvailableInterfaces)
 
         /// <summary>
         /// How Multicast DNS is set, as the DNS page and the API read it.
         /// </summary>
-        private JObject MulticastDNSJSON()
+        /// <param name="WithAvailableInterfaces">Whether to list the network interfaces it could use, for which the operating system is asked.</param>
+        private JObject MulticastDNSJSON(Boolean WithAvailableInterfaces)
 
             => new (
                    new JProperty("enabled",     MulticastDNSEnabled),
@@ -965,10 +966,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                                           new JProperty("text",         new JArray(service.Text))
                                                       ))))
                    )),
-                   new JProperty("available",   new JArray(MulticastInterfaces().Select(available => new JObject(
-                                                    new JProperty("name",       available.Name),
-                                                    new JProperty("addresses",  new JArray(available.Addresses))
-                                                ))))
+                   WithAvailableInterfaces
+                       ? new JProperty[] {
+                             new ("available",   new JArray(MulticastInterfaces().Select(available => new JObject(
+                                                     new JProperty("name",       available.Name),
+                                                     new JProperty("addresses",  new JArray(available.Addresses))
+                                                 ))))
+                         }
+                       : []
                );
 
         /// <summary>
