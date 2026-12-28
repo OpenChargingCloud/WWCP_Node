@@ -67,12 +67,12 @@ jobs:
       # This repository cannot be built on its own. WWCP_Node.csproj references
       # ..\..\Hermod\Hermod\Hermod.csproj, ..\..\Norn\..., ..\..\Styx\..., ..\..\Urdr\...
       # and ..\..\WWCP_Core\WWCP_CoreData\... — SIBLING directories — and Norn, Hermod and WWCP_CoreData reach for
-      # their own siblings the same way. There are no submodules, so all eight
+      # their own siblings the same way. There are no submodules, so all nine
       # repositories are checked out side by side to reproduce the layout those
       # relative paths assume. The same pattern as Norn's workflow, one
       # repository further up the stack.
       #
-      # Note what this does not do: pin any of them. All seven are built from
+      # Note what this does not do: pin any of them. All eight are built from
       # master, so a breaking change in one of them turns this red without
       # anything here having moved. That is the honest signal for a library
       # that has to keep up with its dependencies; EVCLI, which pins all of
@@ -97,6 +97,13 @@ jobs:
         with:
           repository: Vanaheimr/Hermod
           path: Hermod
+
+      # Hermod's own sibling: the core of its time-based one-time passwords lives
+      # there, and Hermod.csproj references ..\..\TOTP.NET.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/TOTP.NET
+          path: TOTP.NET
 
       - uses: actions/checkout@v7
         with:

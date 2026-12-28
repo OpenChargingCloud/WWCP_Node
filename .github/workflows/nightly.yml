@@ -7,7 +7,7 @@ name: Nightly
 # breaking change in one of them is found on the night it lands rather than on
 # the day somebody next touches this repository.
 # Hermod's nightly notices Styx the same way; this one is one repository
-# further up the stack, and has seven to notice.
+# further up the stack, and has eight to notice.
 #
 # Two things worth knowing about scheduled workflows: they only ever run on the
 # default branch, and GitHub disables them after 60 days without any repository
@@ -32,7 +32,7 @@ jobs:
   # ---------------------------------------------------------------------------
   # Everything, against the tips. Same two legs as ci.yml — see there for why
   # it is exactly Windows and a debian:13 container, and for the side-by-side
-  # checkout of the seven repositories this one is built on.
+  # checkout of the eight repositories this one is built on.
   # ---------------------------------------------------------------------------
   full-suite:
     strategy:
@@ -76,6 +76,13 @@ jobs:
         with:
           repository: Vanaheimr/Hermod
           path: Hermod
+
+      # Hermod's own sibling: the core of its time-based one-time passwords lives
+      # there, and Hermod.csproj references ..\..\TOTP.NET.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/TOTP.NET
+          path: TOTP.NET
 
       - uses: actions/checkout@v7
         with:
