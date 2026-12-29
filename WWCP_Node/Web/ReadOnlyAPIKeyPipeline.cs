@@ -34,13 +34,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
     /// API reads it.
     /// </summary>
     /// <remarks>
-    /// The HTTPExt API lets an API key in as its account, whatever the key's
-    /// rights, and its routes - the account, its API keys and SSH keys, the
-    /// password - are Hermod's and many (POI3-ISSUES.md S37). The JSON API holds
-    /// such a key to reading in NodeHTTPAPI.TryAuthorize; this is the same rule
-    /// at "/ext", in one place every request passes before it reaches a handler.
-    /// Hermod itself is left as it is: a key made there is read-only unless said
-    /// otherwise, and its other programs write with such keys.
+    /// The routes of the HTTPExt API - the account, its API keys and SSH keys,
+    /// the password - are Hermod's and many (POI3-ISSUES.md S37). The JSON API
+    /// holds such a key to reading in NodeHTTPAPI.TryAuthorize; this is the same
+    /// rule at "/ext", in one place every request passes before it reaches a
+    /// handler. The HTTPExt API asks the rights of a key as well by now, and
+    /// signs nobody in with a read-only one for anything but a read. It does let
+    /// in whoever sends such a key beside a cookie or a password; here the
+    /// strictest wins.
     /// </remarks>
     /// <param name="RootPath">The path of the HTTPExt API, "/ext".</param>
     /// <param name="ExtAPI">The HTTPExt API whose API keys are judged.</param>

@@ -1352,9 +1352,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
             //    another site's page would reach them - see CrossSitePipeline.
             //    The same rule as the JSON API's; on an API that was handed in,
             //    its owner's to set.
-            //    Nor may a read-only API key change anything there: the HTTPExt
-            //    API lets it in as its account, whatever its rights - see
-            //    ReadOnlyAPIKeyPipeline. The JSON API's rule as well.
+            //    Nor may a read-only API key change anything there, whatever
+            //    else is sent beside it - see ReadOnlyAPIKeyPipeline. The JSON
+            //    API's rule as well.
             if (this.OwnsExtAPI)
             {
 

@@ -372,7 +372,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// Two API keys of root, the system administrator: the read-only one
         /// reads the name resolution, and is refused changing it with a 403
         /// that says why - alone, and sent beside root's password too, where
-        /// the stricter limit wins; the read-write one changes it.
+        /// the stricter limit wins; the read-write one changes it. A key that
+        /// would not even read, unknown or switched off, is a 401 instead.
         /// </summary>
         [Test]
         public async Task AReadOnlyAPIKeyMayOnlyRead_EvenOfTheSystemAdministrator()
@@ -407,6 +408,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var edited        = await Send(anybody, "PUT", "api/v1/configuration/dns", change,     APIKey: readOnly);
             var editedBeside  = await Send(http,    "PUT", "api/v1/configuration/dns", change,     APIKey: readOnly);
             var editedRW      = await Send(anybody, "PUT", "api/v1/configuration/dns", change,     APIKey: readWrite);
+            var unknown       = await Send(anybody, "PUT", "api/v1/configuration/dns", change,     APIKey: "Unknown0key0" + Guid.NewGuid().ToString("N"));
+
+            var off           = await Send(http,    "SET", $"ext/users/root/APIKeys/{APIKey_Id.Of(readOnly)}", new JObject(new JProperty("isDisabled", true)));
+            var editedOff     = await Send(anybody, "PUT", "api/v1/configuration/dns", change,     APIKey: readOnly);
 
             Assert.Multiple(() => {
                 Assert.That(read.Status,          Is.EqualTo(HttpStatusCode.OK),         "the read-only key reads nothing: " + read.Text);
@@ -414,6 +419,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(edited.Text,          Does.Contain("read-only"));
                 Assert.That(editedBeside.Status,  Is.EqualTo(HttpStatusCode.Forbidden),  "a change with the read-only key beside root's password was not refused as read-only: " + editedBeside.Text);
                 Assert.That(editedRW.Status,      Is.EqualTo(HttpStatusCode.OK),         "the read-write key changes nothing: " + editedRW.Text);
+                Assert.That(unknown.Status,       Is.EqualTo(HttpStatusCode.Unauthorized), "an unknown key was not told to sign in: " + unknown.Text);
+                Assert.That(off.Status,           Is.EqualTo(HttpStatusCode.OK),         off.Text);
+                Assert.That(editedOff.Status,     Is.EqualTo(HttpStatusCode.Unauthorized), "a key switched off was not told to sign in: " + editedOff.Text);
             });
 
         }

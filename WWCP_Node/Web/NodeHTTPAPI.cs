@@ -532,7 +532,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             }
 
             if (!TryGetUser(Request, out User, out Refused))
+            {
+
+                // The HTTPExt API signs nobody in with a key that is not for this HTTP method. Such a key is known
+                // all the same, and signing in again would not help: the 403 below, and not the 401 of an unknown one.
+                if (OwnerOfTheKeyThatMayOnlyRead(Request) is User_Id ownerId)
+                    Refused = RefuseReadOnlyAPIKey(Request, ownerId, Required);
+
                 return false;
+
+            }
 
             // A read-only API key may only read, whatever its account's roles allow: the limit of the key itself,
             // on top of the groups. So a key handed to a monitoring job can not change anything, even when it is the
@@ -540,16 +549,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
             if (Required.Any(permission => permission.Operation != Operation.Read) &&
                 ReadOnlyAPIKeyPipeline.BringsAReadOnlyAPIKey(ExtAPI, Request))
             {
-
-                Log.Warning(
-                    $"'{User.Id}' was refused {String.Join(", ", Required)} on {Request.HTTPMethod} {Request.Path}: the API key used is read-only.",
-                    "web", "auth"
-                );
-
-                Refused  = ErrorJSON(Request, HTTPStatusCode.Forbidden, ReadOnlyAPIKeyPipeline.Refusal);
+                Refused  = RefuseReadOnlyAPIKey(Request, User.Id, Required);
                 User     = null;
                 return false;
-
             }
 
             if (!Node.IsAllowed(User, Required))
@@ -561,6 +563,51 @@ namespace cloud.charging.open.protocols.WWCP.Node.Web
 
             Refused = null;
             return true;
+
+        }
+
+        #endregion
+
+        #region (private) OwnerOfTheKeyThatMayOnlyRead(Request)
+
+        /// <summary>
+        /// Whose read-only API key a request brings that nobody is signed in
+        /// for because of the rights of that key - or null, when it brings
+        /// none, or one that would sign nobody in for a read either: unknown,
+        /// disabled, expired, or of an account that is.
+        /// </summary>
+        /// <remarks>
+        /// Which of the two it is, is the HTTPExt API's to say: it answers a
+        /// 403 for the first and a 401 for the second.
+        /// </remarks>
+        private User_Id? OwnerOfTheKeyThatMayOnlyRead(HTTPRequest Request)
+
+            => ReadOnlyAPIKeyPipeline.BringsAReadOnlyAPIKey(ExtAPI, Request)          &&
+              !ExtAPI.TryGetSignedInUser(Request, out _, out _, out var notSignedIn)  &&
+               notSignedIn.HTTPStatusCode == HTTPStatusCode.Forbidden                 &&
+               ExtAPI.TryGetValidAPIKey(Request.API_Key, out var apiKey)
+
+                   ? apiKey?.UserId
+                   : null;
+
+        #endregion
+
+        #region (private) RefuseReadOnlyAPIKey(Request, OwnerId, Required)
+
+        /// <summary>
+        /// The 403 for a request with a read-only API key that is not a read.
+        /// </summary>
+        private HTTPResponse RefuseReadOnlyAPIKey(HTTPRequest                      Request,
+                                                  User_Id                          OwnerId,
+                                                  IReadOnlyCollection<Permission>  Required)
+        {
+
+            Log.Warning(
+                $"'{OwnerId}' was refused {String.Join(", ", Required)} on {Request.HTTPMethod} {Request.Path}: the API key used is read-only.",
+                "web", "auth"
+            );
+
+            return ErrorJSON(Request, HTTPStatusCode.Forbidden, ReadOnlyAPIKeyPipeline.Refusal);
 
         }
 
