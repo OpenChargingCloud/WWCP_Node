@@ -1038,6 +1038,11 @@ export const ntsPage: Page = {
                                      The log says by how much.
                                  </div>`
                           : nothing}
+                    ${group?.setAside?.length
+                          ? html`<div class="small sync-set-aside">
+                                     Not believed: ${group.setAside.join(', ')}.
+                                 </div>`
+                          : nothing}
                 </div>
             `;
 

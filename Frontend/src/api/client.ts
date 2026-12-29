@@ -1387,8 +1387,11 @@ export interface NTSSyncResult {
         name:               string;
         answered:           number;
 
-        /** How many of those that answered lie within the agreed deviation of one another. All of them, as a rule. */
+        /** How many of those that answered can be right at once. All of them, as a rule. */
         agreeing:           number;
+
+        /** The servers that answered and were not believed. A node before December 2026 does not say. */
+        setAside?:          string[];
         required:           number;
         offset_ms:          number | null;
         spread_ms:          number | null;

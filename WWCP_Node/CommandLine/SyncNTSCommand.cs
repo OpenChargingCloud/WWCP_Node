@@ -373,6 +373,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.CommandLine
                                   ? $"  The servers disagree by more than the agreed deviation, and {agreeing} of them agree - see the log."
                                   :  "  The servers disagree by more than the agreed deviation - see the log.");
 
+                if (group?["setAside"] is JArray { Count: > 0 } setAside)
+                    lines.Add($"  Not believed: {String.Join(", ", setAside.Values<String>())} - see the log.");
+
             }
             else
                 lines.Add($"failed{took}: {Result.Value<String>("error") ?? "no reason was given"}");

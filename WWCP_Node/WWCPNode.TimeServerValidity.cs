@@ -278,7 +278,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 if (!changed)
                     break;
 
-                verdict = TimeSyncVerdict.From(results, Group.Sources.MinServers, Group.Sources.MaxDeviation);
+                verdict = TimeSyncVerdict.From(results, Group.Sources.MinServers, Group.Sources.MaxDeviation, Group.Sources.Agreement);
 
             }
 

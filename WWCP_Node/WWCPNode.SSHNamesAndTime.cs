@@ -532,17 +532,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) RememberTheLegalUpstream(Verdict, MaxDeviation)
+        #region (private) RememberTheLegalUpstream(Verdict)
 
         /// <summary>
         /// A check of the legal group produced a time: the server it rests on is what the time
         /// server of the SSH logins names as its reference from now on.
         /// </summary>
-        private void RememberTheLegalUpstream(org.GraphDefined.Vanaheimr.Norn.TimeSync.TimeSyncVerdict  Verdict,
-                                              TimeSpan                                                MaxDeviation)
+        private void RememberTheLegalUpstream(org.GraphDefined.Vanaheimr.Norn.TimeSync.TimeSyncVerdict  Verdict)
         {
 
-            legalTimeUpstream = TimeServerUpstream.Of(Verdict, MaxDeviation);
+            legalTimeUpstream = TimeServerUpstream.Of(Verdict);
 
             DescribeTheTimeServerOfSSHLogins();
 

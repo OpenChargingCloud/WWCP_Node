@@ -3352,7 +3352,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                     Group.Sources.Name,
                                     sources,
                                     NTSConfiguration.QuorumFor(Group.Quorum, sources),
-                                    Configuration.MaxDeviation ?? Group.Sources.MaxDeviation
+                                    Configuration.MaxDeviation ?? Group.Sources.MaxDeviation,
+                                    Group.Sources.Agreement
                                 );
 
             AttachValidators(Group.Sources);

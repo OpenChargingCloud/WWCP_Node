@@ -332,7 +332,7 @@ a group, and what it is when absent:
 | `enabled` | `true` | whether to ask at all |
 | `servers` | the four above | a list, see below |
 | `minServers` | `2`, or all of them when fewer | how many must answer for the group to have a time |
-| `maxDeviationSeconds` | `60` | how far apart they may be before it is written down |
+| `maxDeviationSeconds` | `60` | how far apart they may be before it is written down; not how far apart they may be and be believed, see below |
 | `hostname` | - | one server instead of a list |
 | `ntsKEPort`, `ntpPort` | `4460`, `123` | for that one server |
 | `timeoutSeconds` | `10` | per request |
@@ -620,7 +620,14 @@ The whole group is asked on that interval, authenticated, and **the node's own
 clock is never set from the answer**. What is measured is how far the clock is
 off, and what is reported is what the servers that answered agree on, with a
 line for each of them: two servers that agree catch what one cannot, a server
-that is wrong rather than absent. One measurement engine for the life of the
+that is wrong rather than absent. They agree where they can all be right at
+once, each within the error it admits, its root distance (RFC 5905 § 11.2.1,
+and section 3.2.3 of the white paper): more than half of them have to, and at
+least `minServers`. So a server that is seconds off is not believed by servers
+that are right to milliseconds, and the log, the page and `syncNTS` name it; two
+servers that contradict each other are no time. A server that may be wrong by a
+second or more is not counted at all, and servers that smear leap seconds do not
+belong into one group with servers that do not. One measurement engine for the life of the
 node, because it holds the key exchange of each server between rounds, and a
 new one per check would pay a TLS handshake to every server every time.
 

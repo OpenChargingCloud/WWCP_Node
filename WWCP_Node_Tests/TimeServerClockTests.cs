@@ -254,6 +254,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                   Offset                  = TimeSpan.FromMilliseconds(OffsetMilliseconds),
                                   RemoteAddress           = HermodIPAddress.Parse(Address),
                                   Stratum                 = Stratum,
+                                  Precision               = -20,
                                   RootDelaySeconds        = 0.002,
                                   RootDispersionSeconds   = RootDispersionSeconds,
                                   RoundTripDelay          = TimeSpan.FromMilliseconds(10)
@@ -280,13 +281,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                    Answer("far.example",     "192.0.2.3", 1,      1.5, RootDispersionSeconds: 0.5),
                                    Answer("near.example",    "192.0.2.4", 1,      2.0),
                                    Answer("outlier.example", "192.0.2.5", 1, 120000.0, RootDispersionSeconds: 0.0001),
+                                   Answer("seconds.example", "192.0.2.7", 1,   5000.0, RootDispersionSeconds: 0.0001),
                                    Answer("forged.example",  "192.0.2.6", 1,      1.0, RootDispersionSeconds: 0.0001, Authenticated: false)
                                ],
                                MinServers:    2,
                                MaxDeviation:  TimeSpan.FromSeconds(60)
                            );
 
-            var upstream = TimeServerUpstream.Of(verdict, TimeSpan.FromSeconds(60))!;
+            var upstream = TimeServerUpstream.Of(verdict)!;
 
             Assert.Multiple(() => {
                 Assert.That(upstream.Hostname,        Is.EqualTo("near.example"));
@@ -312,7 +314,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                MaxDeviation:  TimeSpan.FromSeconds(60));
 
             Assert.That(verdict.IsUsable,                                         Is.False);
-            Assert.That(TimeServerUpstream.Of(verdict, TimeSpan.FromSeconds(60)), Is.Null);
+            Assert.That(TimeServerUpstream.Of(verdict),                           Is.Null);
 
         }
 

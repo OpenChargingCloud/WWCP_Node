@@ -49,28 +49,26 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                             Byte                       LeapIndicator)
     {
 
-        #region (static) Of(Verdict, MaxDeviation)
+        #region (static) Of(Verdict)
 
         /// <summary>
         /// The server of a usable round that the time it found rests on best: among those that
-        /// could be trusted and agree with the time of the round - within the group's
-        /// MaxDeviation of it - the one of the lowest stratum, and of these the one closest to
-        /// its reference (RFC 5905 § 11.3's root distance). Null where there is none.
+        /// could be trusted and were not set aside - by whichever rule the group believes them -
+        /// the one of the lowest stratum, and of these the one closest to its reference
+        /// (RFC 5905 § 11.3's root distance). Null where there is none.
         /// </summary>
         /// <param name="Verdict">What a round of the legal group concluded.</param>
-        /// <param name="MaxDeviation">How far apart the group's servers may be and still agree.</param>
-        public static TimeServerUpstream? Of(TimeSyncVerdict  Verdict,
-                                             TimeSpan         MaxDeviation)
+        public static TimeServerUpstream? Of(TimeSyncVerdict Verdict)
         {
 
-            if (!Verdict.IsUsable || Verdict.Offset is not TimeSpan offset)
+            if (!Verdict.IsUsable)
                 return null;
 
             var best = Verdict.Results.
                            Where  (TimeSyncVerdict.CanBeTrusted).
+                           Where  (result => !Verdict.SetAside.Contains(result)).
                            Select (result => (result.ServerHostname, NTP: result.NTP!)).
-                           Where  (result => result.NTP.Stratum is > 0 and < 16 &&
-                                             (result.NTP.Offset - offset).Duration() < MaxDeviation).
+                           Where  (result => result.NTP.Stratum is > 0 and < 16).
                            OrderBy(result => result.NTP.Stratum).
                            ThenBy (result => result.NTP.RootDelaySeconds / 2 +
                                              result.NTP.RootDispersionSeconds +

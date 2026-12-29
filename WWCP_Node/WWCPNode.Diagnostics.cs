@@ -1774,6 +1774,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                     new JProperty("answered",           verdict.Answered),
                                     new JProperty("required",           verdict.Required),
                                     new JProperty("agreeing",           verdict.Agreeing),
+                                    new JProperty("setAside",           new JArray(verdict.SetAside.Select(result => result.ServerHostname.Trimmed))),
                                     new JProperty("offset_ms",          verdict.Offset?.TotalMilliseconds),
                                     new JProperty("spread_ms",          verdict.Spread?.TotalMilliseconds),
                                     new JProperty("deviationExceeded",  verdict.DeviationExceeded)
@@ -1789,6 +1790,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     // the round has a time or not.
                     if (verdict.DeviationExceeded)
                         LogTime(Group, LogLevel.Warning, DeviationWarning(group.Name, verdict.Spread!.Value, group.MaxDeviation), "nts", "test");
+
+                    if (verdict.SetAside.Count > 0)
+                        LogTime(Group, LogLevel.Warning, SetAsideWarning(group.Name, verdict), "nts", "test");
 
                     var failure = Failed(
                                       NoTimeReason(verdict),
@@ -1837,7 +1841,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 // What the time server of the SSH logins says about this clock rests on it.
                 if (Group.IsLegal)
-                    RememberTheLegalUpstream(verdict, group.MaxDeviation);
+                    RememberTheLegalUpstream(verdict);
 
                 // Written down, which is what the white paper asks for: the
                 // disagreement belongs in the metrological log book. That there
@@ -1847,6 +1851,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 // under every culture - see DeviationWarning.
                 if (verdict.DeviationExceeded)
                     LogTime(Group, LogLevel.Warning, DeviationWarning(group.Name, verdict.Spread!.Value, group.MaxDeviation), "nts", "test");
+
+                // And who was not believed, which needs no such distance: a server
+                // seconds off contradicts those that are right to milliseconds.
+                if (verdict.SetAside.Count > 0)
+                    LogTime(Group, LogLevel.Warning, SetAsideWarning(group.Name, verdict), "nts", "test");
 
                 var answer = new JObject(
                                  new JProperty("ok",          true),
@@ -1967,18 +1976,29 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         /// <remarks>
         /// Three different things to go and look at: nobody answered, too few
-        /// answered, or enough answered and they contradict each other.
+        /// answered, or enough answered and they contradict each other. A server
+        /// that answered and may be wrong by a second or more counts as none
+        /// (RFC 5905's MAXDIST), and it is said that this is why.
         /// </remarks>
         /// <param name="Verdict">What the group concluded.</param>
         public static String NoTimeReason(TimeSyncVerdict Verdict)
 
             => Verdict.Outcome switch {
 
+                   TimeSyncOutcome.NothingAnswered when Verdict.SetAside.Count > 0
+                       => $"No time server knows the time to within {TimeSyncVerdict.MaxRootDistance:0} s.",
+
                    TimeSyncOutcome.NothingAnswered
                        => "No time server answered.",
 
+                   TimeSyncOutcome.ServersDisagree when Verdict.Agreement == TimeSourceAgreement.WithinRootDistance
+                       => $"The time servers disagree: only {Verdict.Agreeing} of the {Verdict.Answered} that answered can be right at once.",
+
                    TimeSyncOutcome.ServersDisagree
                        => $"The time servers disagree: only {Verdict.Agreeing} of the {Verdict.Answered} that answered lie within the agreed deviation.",
+
+                   _ when Verdict.SetAside.Count > 0
+                       => $"Only {Verdict.Answered} of {Verdict.Required} time server(s) know the time to within {TimeSyncVerdict.MaxRootDistance:0} s.",
 
                    _   => $"Only {Verdict.Answered} of {Verdict.Required} time server(s) answered."
 
@@ -1999,6 +2019,24 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                           TimeSyncVerdict  Verdict)
 
             => $"NTS: group '{GroupName}' answered in {Milliseconds} ms - {Verdict}.";
+
+        #endregion
+
+        #region (static) SetAsideWarning(GroupName, Verdict)
+
+        /// <summary>
+        /// The warning a synchronisation writes when servers that answered were
+        /// not believed.
+        /// </summary>
+        /// <param name="GroupName">The group that was asked.</param>
+        /// <param name="Verdict">What the group concluded.</param>
+        public static String SetAsideWarning(String           GroupName,
+                                             TimeSyncVerdict  Verdict)
+
+            => $"NTS: group '{GroupName}' does not believe {String.Join(", ", Verdict.SetAside.Select(result => result.ServerHostname.Trimmed))}: " +
+                (Verdict.Agreement == TimeSourceAgreement.WithinRootDistance
+                     ? $"contradicted by the other servers, or possibly wrong by {TimeSyncVerdict.MaxRootDistance:0} s or more."
+                     :  "contradicted by the other servers.");
 
         #endregion
 

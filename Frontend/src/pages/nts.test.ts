@@ -741,12 +741,28 @@ describe('the NTS page', () => {
 
     });
 
+    it('names the servers that were not believed, however close they are', async () => {
+
+        const root = await opened();
+
+        syncResult = { server: 'ptbtime1.ptb.de', ok: true, at: '2026-10-04T12:00:01Z', servers: [],
+                       group: { name: 'ptb', answered: 3, agreeing: 2, setAside: [ 'ptbtime3.ptb.de' ], required: 2,
+                                offset_ms: 0.4, spread_ms: 5000, deviationExceeded: false } };
+
+        root.querySelector<HTMLButtonElement>('#sync')!.click();
+        await until(() => root.querySelector('.sync-verdict') !== null, '"Sync now" was not answered');
+
+        assert.equal(root.querySelector('.sync-set-aside')?.textContent?.replace(/\s+/g, ' ').trim(), 'Not believed: ptbtime3.ptb.de.');
+        assert.ok(root.querySelector('.sync-agreement') === null, 'five seconds are said to be more than the agreed deviation');
+
+    });
+
     it('says how many of the servers agree where that was not enough for a time', async () => {
 
         const root = await opened();
 
         syncResult = { server: 'ptbtime1.ptb.de', ok: false, at: '2026-10-04T12:00:01Z', servers: [],
-                       error: 'The time servers disagree: only 1 of the 2 that answered lie within the agreed deviation.',
+                       error: 'The time servers disagree: only 1 of the 2 that answered can be right at once.',
                        group: { name: 'ptb', answered: 2, agreeing: 1, required: 2, offset_ms: null, spread_ms: 90000, deviationExceeded: true } };
 
         root.querySelector<HTMLButtonElement>('#sync')!.click();
