@@ -732,9 +732,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 #region Who it is
 
-                using var certificate = tls.RemoteCertificate is X509Certificate shownByClient
-                                            ? new X509Certificate2(shownByClient)
-                                            : null;
+                // Not disposed of as the connection ends: a recheck goes through the
+                // connections as they were when it began, and may ask this one just then.
+                // It found the certificate gone, and what had asked for the recheck - a key
+                // pin put in by hand - ended in that exception. Its finalizer lets it go.
+                var certificate = tls.RemoteCertificate is X509Certificate shownByClient
+                                      ? new X509Certificate2(shownByClient)
+                                      : null;
 
                 String? login = null;
 
@@ -743,6 +747,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                     if (!node.WhoIsDNSOverTLSClient(certificate, out login, out var why))
                     {
                         node.Log.Warning($"{DNSOverTLSLabel}: {from} was turned away: {why}.", "dns", "tls", "security");
+                        // Never listed, so nobody asks it again: let go of at once.
+                        certificate.Dispose();
                         return;
                     }
                 }

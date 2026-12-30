@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Authentication;
@@ -26,6 +27,7 @@ using System.Security.Cryptography.X509Certificates;
 using Newtonsoft.Json.Linq;
 
 using NUnit.Framework;
+using NUnit.Framework.Interfaces;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
@@ -248,12 +250,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             }
 
             /// <summary>
-            /// A connection whose handshake went through, or null where it was refused.
+            /// A connection whose handshake went through, or null where it was refused -
+            /// or where nobody listened: why is in the output of the test, as null says
+            /// neither.
             /// </summary>
             public static async Task<DoTConnection?> Open(IPPort Port, X509Certificate2? ClientCertificate)
             {
 
-                var tcp = new TcpClient();
+                var tcp      = new TcpClient();
+                var started  = Stopwatch.StartNew();
 
                 try
                 {
@@ -262,7 +267,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                     var tls = new SslStream(tcp.GetStream(), false, (_, _, _, _) => true);
 
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    using var timeout = new CancellationTokenSource(Patience);
 
                     await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
                                                             TargetHost                         = "localhost",
@@ -277,6 +282,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 }
                 catch (Exception e) when (e is AuthenticationException or IOException or SocketException or OperationCanceledException)
                 {
+                    TestContext.Out.WriteLine($"No connection of DNS over TLS to port {Port} after {started.ElapsedMilliseconds} ms: {e.GetType().Name}: {e.Message}");
                     tcp.Dispose();
                     return null;
                 }
@@ -293,7 +299,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 try
                 {
 
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    using var timeout = new CancellationTokenSource(Patience);
 
                     var query   = DNSPacket.Query(DNSServiceName.Parse(Name), 1232, DNSResourceRecordTypes.A).ToByteArray();
                     var framed  = new Byte[query.Length + 2];
@@ -326,7 +332,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             private async Task Write(Byte[] Message)
             {
 
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var timeout = new CancellationTokenSource(Patience);
 
                 var framed = new Byte[Message.Length + 2];
 
@@ -378,7 +384,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 await Write(DSOMessage.Request(MessageId, new DSOSubscribeTLV(DNSServiceName.Parse(Name), DNSResourceRecordTypes.A)).ToByteArray());
 
-                var deadline  = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+                var deadline  = DateTimeOffset.UtcNow + Patience;
                 var later     = new List<Byte[]>();
 
                 try
@@ -447,6 +453,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private const String           Name        = "csms.example.test";
         private const String           PushedName  = "push.example.test";
 
+        /// <summary>
+        /// How long what is to happen may take: long, as several test runs may share the
+        /// machine. Nothing here waits it out - what is refused is refused at once.
+        /// </summary>
+        private static readonly TimeSpan Patience  = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// How long a whole test may take, in milliseconds: several waits of that length.
+        /// </summary>
+        private const Int32            AtMost      = 180000;
+
         private String                 directory   = "";
         private readonly List<WWCPNode> nodes      = [];
         private readonly List<String>  said        = [];
@@ -484,7 +501,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             nameServerClient = new DNSClient(
                                    IPv4Address.Localhost,
                                    Port:           nameServer.ActiveUDPUnicastSocket!.Value.Port,
-                                   QueryTimeout:   TimeSpan.FromSeconds(3),
+                                   QueryTimeout:   Patience,
                                    UseQueryCache:  false
                                );
 
@@ -513,6 +530,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         [TearDown]
         public async Task TearDown()
         {
+
+            // What the nodes said of the service, where a test failed: a handshake that
+            // failed there, or a port it did not get, is in their log alone.
+            if (TestContext.CurrentContext.Result.Outcome.Status == TestStatus.Failed)
+                lock (said)
+                    foreach (var line in said.Where(line => line.Contains(WWCPNode.DNSOverTLSLabel, StringComparison.Ordinal)))
+                        TestContext.Out.WriteLine(line);
 
             foreach (var node in nodes)
             {
@@ -567,36 +591,57 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                                  String?  Push               = null)
         {
 
-            var port = Port ?? TestPorts.Free();
+            // A port somebody else took before the node could bind it does not keep the node from
+            // starting: it only serves no DNS over TLS. Every connection was refused then, which
+            // looked like a handshake that was - so the port is asked for again as well.
+            for (var attempt = 1; ; attempt++)
+            {
 
-            var node = await TestPorts.StartedOnFreshPorts(() => {
+                var port = IPPort.Zero;
 
-                File.WriteAllText(Path.Combine(directory, WWCPConfigFile.DefaultFileName),
-                                  $$"""
-                                  {
-                                    "nts":   { "groups": { "legal": { "enabled": false } } },
-                                    "dns":   { "tls": { "enabled": true, "port": {{port}}, "clientCertificate": "{{ClientCertificate}}" }{{(Push is null ? "" : $", \"push\": {Push}")}} }
-                                  }
-                                  """);
+                var node = await TestPorts.StartedOnFreshPorts(() => {
 
-                var made = new TestNode(directory, nameServerClient);
+                    port = Port ?? TestPorts.Free();
 
-                made.Log.OnLogged += entry => { lock (said) said.Add(entry.Message); };
+                    File.WriteAllText(Path.Combine(directory, WWCPConfigFile.DefaultFileName),
+                                      $$"""
+                                      {
+                                        "nts":   { "groups": { "legal": { "enabled": false } } },
+                                        "dns":   { "tls": { "enabled": true, "port": {{port}}, "clientCertificate": "{{ClientCertificate}}" }{{(Push is null ? "" : $", \"push\": {Push}")}} }
+                                      }
+                                      """);
 
-                if (WithIdentity)
-                {
-                    using var identity = Certificate("lc.example.test", Server: true);
-                    Assert.That(made.Certificates.Import(identity.Export(X509ContentType.Pkcs12), CertificateKind.TLSServerIdentity, null, "dns-tls", out _, out var refused),
-                                Is.True, refused);
-                }
+                    var made = new TestNode(directory, nameServerClient);
 
-                nodes.Add(made);
+                    made.Log.OnLogged += entry => { lock (said) said.Add(entry.Message); };
 
-                return made;
+                    // Once only: a second start is of the same store.
+                    if (WithIdentity && !made.Certificates.ByKind(CertificateKind.TLSServerIdentity).Any())
+                    {
+                        using var identity = Certificate("lc.example.test", Server: true);
+                        Assert.That(made.Certificates.Import(identity.Export(X509ContentType.Pkcs12), CertificateKind.TLSServerIdentity, null, "dns-tls", out _, out var refused),
+                                    Is.True, refused);
+                    }
 
-            });
+                    nodes.Add(made);
 
-            return (node, port);
+                    return made;
+
+                });
+
+                // Without an identity, or on a port the test chose, not being served is what is tested.
+                if (!WithIdentity || Port is not null || node.DNSOverTLSServedOn is not null)
+                    return (node, port);
+
+                if (attempt == TestPorts.StartAttempts)
+                    Assert.Fail($"DNS over TLS is not served: {node.DNSOverTLSProblem}");
+
+                TestContext.Progress.WriteLine($"{node.DNSOverTLSProblem} - started again on a fresh port, attempt {attempt + 1} of {TestPorts.StartAttempts}.");
+
+                nodes.Remove(node);
+                await node.DisposeAsync();
+
+            }
 
         }
 
@@ -625,7 +670,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private static async Task<Boolean> Until(Func<Boolean> Condition, TimeSpan? Within = null)
         {
 
-            var deadline = DateTimeOffset.UtcNow + (Within ?? TimeSpan.FromSeconds(10));
+            var deadline = DateTimeOffset.UtcNow + (Within ?? Patience);
 
             while (!Condition())
             {
@@ -661,7 +706,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// name servers, and is listed among the connections by its login.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task AStationWhoseKeyIsPinnedResolvesNames(CancellationToken CancellationToken)
         {
 
@@ -702,7 +747,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// neither - and the log says why.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task WithoutACertificateNothingIsAnsweredWhereOneIsRequired(CancellationToken CancellationToken)
         {
 
@@ -734,7 +779,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// without a login; one with a certificate nobody knows is still turned away.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task WithoutACertificateNamesAreAnsweredWhereOneIsOptional(CancellationToken CancellationToken)
         {
 
@@ -761,6 +806,55 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ConnectionsAreAskedAgain_WhileTheyEnd
+
+        /// <summary>
+        /// The connections are asked whether they may go on while they end: a recheck that
+        /// comes upon one just gone goes on with the next, as whoever changed a login waits
+        /// for it.
+        /// </summary>
+        [Test]
+        [CancelAfter(AtMost)]
+        public async Task ConnectionsAreAskedAgain_WhileTheyEnd(CancellationToken CancellationToken)
+        {
+
+            var (node, port)     = await Started();
+            using var station    = Certificate("cs005", Server: false);
+
+            Pinned(node, "cs005", station);
+
+            using var over       = new CancellationTokenSource();
+
+            var asking           = Enumerable.Range(0, 4).Select(_ => Task.Run(() => {
+                                       while (!over.IsCancellationRequested)
+                                           node.RecheckSSHSessions();
+                                   })).ToArray();
+
+            try
+            {
+                for (var round = 0; round < 25; round++)
+                {
+
+                    var connections = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => DoTConnection.Open(port, station)));
+
+                    Assert.That(connections, Has.None.Null);
+                    Assert.That(AddressesIn(await connections[0]!.Ask(Name)), Is.EqualTo(new[] { "127.0.0.42" }));
+
+                    await Task.WhenAll(connections.Select(connection => connection!.DisposeAsync().AsTask()));
+
+                }
+            }
+            finally
+            {
+                over.Cancel();
+            }
+
+            Assert.That(async () => await Task.WhenAll(asking), Throws.Nothing);
+
+        }
+
+        #endregion
+
         #region AGroupWithoutTheChannelIsTurnedAway
 
         /// <summary>
@@ -768,7 +862,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// away, its key pinned or not - and the log names the group.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task AGroupWithoutTheChannelIsTurnedAway(CancellationToken CancellationToken)
         {
 
@@ -804,7 +898,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// key pin taken away, it is let go of at once - and the log says so.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task AConnectionEndsWhenItsKeyIsTakenAway(CancellationToken CancellationToken)
         {
 
@@ -839,7 +933,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// page - the node runs all the same; one put in, it is served without a restart.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task WithoutAnIdentityItIsNotServed_UntilThereIsOne(CancellationToken CancellationToken)
         {
 
@@ -877,7 +971,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// with what took it where the system says; the node starts all the same.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task APortThatIsTakenIsSaid_AndTheNodeRuns(CancellationToken CancellationToken)
         {
 
@@ -920,7 +1014,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// goes with it where no other logins have it.
         /// </summary>
         [Test]
-        [CancelAfter(90000)]
+        [CancelAfter(AtMost)]
         public async Task ALoginSubscribes_AndIsPushedAChange(CancellationToken CancellationToken)
         {
 
@@ -939,11 +1033,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 var subscribed = await connection!.Subscribe(1, PushedName);
 
                 Assert.That(subscribed?.ResponseCode,                        Is.EqualTo(DNSResponseCodes.NoError));
-                Assert.That(await connection.Pushed("127.0.0.50", TimeSpan.FromSeconds(10)), Is.True, "the records were not pushed at once");
+                Assert.That(await connection.Pushed("127.0.0.50", Patience), Is.True, "the records were not pushed at once");
 
                 zone!.Add(PushedA("127.0.0.51"));
 
-                Assert.That(await connection.Pushed("127.0.0.51", TimeSpan.FromSeconds(20)), Is.True, "the change upstream was not pushed");
+                Assert.That(await connection.Pushed("127.0.0.51", Patience), Is.True, "the change upstream was not pushed");
 
                 var status = node.DNSConfigurationJSON()["tlsStatus"]!;
 
@@ -980,7 +1074,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// while a login on the same node subscribes.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task WithoutACertificate_ASubscriptionIsNotImplemented(CancellationToken CancellationToken)
         {
 
@@ -1020,7 +1114,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// and connected again it subscribes.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task ADNSPushChange_EndsTheConnectionsOfLogins_WhichFindItOnTheirReturn(CancellationToken CancellationToken)
         {
 
@@ -1067,7 +1161,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// go of the port.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task ChangedOnThePage_ItIsServedAnew(CancellationToken CancellationToken)
         {
 

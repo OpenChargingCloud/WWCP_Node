@@ -89,7 +89,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                     "nts":   { "groups": { "legal": { "enabled": false } } },
                                     "dns":   { "servers": [ { "id": "above", "address": "127.0.0.1", "port": {{Port}}, "transport": "TLS",
                                                               "certificateId": "{{id}}", "push": true, "pushPort": {{Port}}{{More}} } ],
-                                               "pushNames": [ "{{PushedName}}/A" ], "queryTimeoutSeconds": 3, "maxRetries": 0 }
+                                               "pushNames": [ "{{PushedName}}/A" ], "queryTimeoutSeconds": {{(Int32) Patience.TotalSeconds}}, "maxRetries": 0 }
                                   }
                                   """);
 
@@ -133,7 +133,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// list of name servers: whom it shows itself as and where it subscribes stay in it.
         /// </summary>
         [Test]
-        [CancelAfter(90000)]
+        [CancelAfter(AtMost)]
         public async Task ANodeBelow_ShowsItsIdentity_Subscribes_AndFollowsAChange(CancellationToken CancellationToken)
         {
 
@@ -160,7 +160,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 zone!.Add(PushedA("127.0.0.51"));
 
-                Assert.That(await Until(() => PushesTo(below) > before, TimeSpan.FromSeconds(20)), Is.True, "the change was not pushed to the node below");
+                Assert.That(await Until(() => PushesTo(below) > before), Is.True, "the change was not pushed to the node below");
 
                 Assert.That((await below.DNSClient.Query(DNSServiceName.Parse(PushedName + "."), [ DNSResourceRecordTypes.A ])).Answers.OfType<A>().Select(a => a.IPv4Address.ToString()),
                             Does.Contain("127.0.0.51"));
@@ -195,7 +195,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// below subscribes again at once, not after a retry delay.
         /// </summary>
         [Test]
-        [CancelAfter(90000)]
+        [CancelAfter(AtMost)]
         public async Task AnIdentitySwitchedOff_IsNotShown_AndShownAgainWhenItIsOn(CancellationToken CancellationToken)
         {
 
@@ -236,7 +236,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// does not have is refused; and while a name server is shown it, it cannot be deleted.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task ASaveKeepsTheIdentity_UntilItSaysOtherwise(CancellationToken CancellationToken)
         {
 
@@ -280,7 +280,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// change leaves the server with.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task ADryRun_ShowsTheIdentityASaveWouldShow(CancellationToken CancellationToken)
         {
 
@@ -292,8 +292,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var (below, _)       = await Below(above, port, station);
             var entry            = $$""" "address": "127.0.0.1", "port": {{port}}, "transport": "TLS" """;
 
-            var kept     = await below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}} } ] } """),                        [ Name ], TimeSpan.FromSeconds(10), CancellationToken);
-            var without  = await below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}}, "certificateId": null } ] } """), [ Name ], TimeSpan.FromSeconds(10), CancellationToken);
+            var kept     = await below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}} } ] } """),                        [ Name ], Patience, CancellationToken);
+            var without  = await below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}}, "certificateId": null } ] } """), [ Name ], Patience, CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(kept.   Resolved[Name],  Is.True);

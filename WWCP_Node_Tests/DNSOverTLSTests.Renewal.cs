@@ -63,7 +63,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// file says so - with everything else its entry says.
         /// </summary>
         [Test]
-        [CancelAfter(90000)]
+        [CancelAfter(AtMost)]
         public async Task ARenewedIdentity_IsShown_OnceTheNodeAboveLetsItIn(CancellationToken CancellationToken)
         {
 
@@ -103,12 +103,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Pinned(above, "cs001", renewed);
 
-            Assert.That(await Until(() => below.NameServerClientCertificateOf(server) == now, TimeSpan.FromSeconds(20)), Is.True, String.Join(Environment.NewLine, said));
+            Assert.That(await Until(() => below.NameServerClientCertificateOf(server) == now), Is.True, String.Join(Environment.NewLine, said));
 
             // The old key goes at the node above: what still works does with the new one.
             Assert.That(above.Stations.Logins.TryRemoveKeyPin(User_Id.Parse("cs001"), KeyPin.FromCertificate(old).ToCurl(), out var error), Is.True, error);
 
-            Assert.That(await Until(() => below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed && above.DNSPushSubscriptionsOf("cs001") == 1, TimeSpan.FromSeconds(20)),
+            Assert.That(await Until(() => below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed && above.DNSPushSubscriptionsOf("cs001") == 1),
                         Is.True, String.Join(Environment.NewLine, said));
 
             Assert.That(await AddressesOf(below, Name), Is.EqualTo(new[] { "127.0.0.42" }));
@@ -141,7 +141,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// newest is shown, and nothing is left waiting for the one between.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task RenewedAgainMeanwhile_TheNewestIsShown(CancellationToken CancellationToken)
         {
 
@@ -181,7 +181,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// that one stays.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task WhatSomebodyChoseMeanwhile_Stays(CancellationToken CancellationToken)
         {
 
@@ -225,7 +225,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// </summary>
         [TestCase(false)]
         [TestCase(true)]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task ANameServerShownNone_IsShownAnIdentity_OnceItLetsItIn(Boolean ReplacedMeanwhile, CancellationToken CancellationToken)
         {
 
@@ -265,7 +265,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var shown = ReplacedMeanwhile ? next : now;
 
-            Assert.That(await Until(() => below.NameServerClientCertificateOf(server) == shown, TimeSpan.FromSeconds(20)), Is.True, String.Join(Environment.NewLine, said));
+            Assert.That(await Until(() => below.NameServerClientCertificateOf(server) == shown), Is.True, String.Join(Environment.NewLine, said));
 
             Assert.Multiple(() => {
                 Assert.That(ServerInTheFileOf(below).Value<String>("certificateId"),        Is.EqualTo(shown));
@@ -285,7 +285,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// another: the other one goes on being shown the one before.
         /// </summary>
         [Test]
-        [CancelAfter(60000)]
+        [CancelAfter(AtMost)]
         public async Task OnlyTheNameServersNamed_AreShownIt(CancellationToken CancellationToken)
         {
 
