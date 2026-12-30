@@ -220,7 +220,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         /// Why a connection can not lead to the node of the given name, or
         /// null where it can: asked of a node that connects downwards and
         /// knows what is below it - a CSMS, whose charging stations and
-        /// local controllers are written down with what they may do.
+        /// local controllers are written down with what they may do. Not asked
+        /// of who is at the other end of a connection nothing is routed over,
+        /// a roaming partner over OCPI: that is no node below it.
         /// </summary>
         public Func<String, String?>?              WhyItLeadsToNoSuchNode    { get; set; }
 
@@ -2038,7 +2040,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
             if (!Rules.Check(url, type, ProtocolOf(type, version, ocpiVersion, openADRBinding), inbound, remoteNodeId, out Error, NodeNoun))
                 return false;
 
-            if (remoteNodeId is not null && WhyItLeadsToNoSuchNode?.Invoke(remoteNodeId) is String noSuchNode)
+            if (remoteNodeId is not null &&
+                Rules.RoutesOver.Contains(ProtocolOf(type, version, ocpiVersion, openADRBinding).Use) &&
+                WhyItLeadsToNoSuchNode?.Invoke(remoteNodeId) is String noSuchNode)
             {
                 Error = noSuchNode;
                 return false;
@@ -2413,7 +2417,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                 if (!Rules.Check(url, type, ProtocolOf(type, version, ocpiVersion, openADRBinding), inbound, remoteNodeId, out Error, NodeNoun))
                     return false;
 
-                if (remoteNodeId is not null && WhyItLeadsToNoSuchNode?.Invoke(remoteNodeId) is String noSuchNode)
+                if (remoteNodeId is not null &&
+                    Rules.RoutesOver.Contains(ProtocolOf(type, version, ocpiVersion, openADRBinding).Use) &&
+                    WhyItLeadsToNoSuchNode?.Invoke(remoteNodeId) is String noSuchNode)
                 {
                     Error = noSuchNode;
                     return false;
@@ -5037,7 +5043,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
                            new JProperty("rules",                  new JObject(
                                new JProperty("inbound",                Rules.Inbound),
                                new JProperty("ssh",                    Rules.SSH),
-                               new JProperty("namesTheNodeItLeadsTo",  Rules.NamesTheNodeItLeadsTo))),
+                               new JProperty("namesTheNodeItLeadsTo",  Rules.NamesTheNodeItLeadsTo),
+                               new JProperty("namesWhoIsThereOver",    new JArray(Rules.NamesWhoIsThereOver.Select(use => use.ToString()))))),
 
                            new JProperty("maxDescriptionLength",   AuthenticationEntry.MaxDescriptionLength),
                            new JProperty("minSharedSecretLength",  AuthenticationEntry.MinSharedSecretLength),

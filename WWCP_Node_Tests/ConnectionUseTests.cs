@@ -293,6 +293,51 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region AConnectionOfOCPI_NamesWhoIsThere_WhereTheNodeAsksForIt()
+
+        /// <summary>
+        /// A node that asks for it writes down which party is at the other end of
+        /// a connection of OCPI it makes - no node below it, so nobody asks for a
+        /// login of that name -, and has it after the next start as well. Over
+        /// what it does not name, nobody is named.
+        /// </summary>
+        [Test]
+        public void AConnectionOfOCPI_NamesWhoIsThere_WhereTheNodeAsksForIt()
+        {
+
+            var rules  = new ConnectionRules {
+                             Types                = [ .. ConnectionRules.Every, ConnectionType.EMSP ],
+                             RoutesOver           = new HashSet<ConnectionUse> { ConnectionUse.OCPP },
+                             NamesWhoIsThereOver  = new HashSet<ConnectionUse> { ConnectionUse.OCPI }
+                         };
+
+            var store  = AStore(rules);
+            store.WhyItLeadsToNoSuchNode = node => $"'{node}' is no login!";
+
+            Assert.That(store.TryAddConnection(I18NString.Create("The EMSP"), URL.Parse("wss://emsp.example.org/DE-GEF"), "EMSP", true, null, null,
+                                               out var id, out var error,
+                                               RemoteNodeId:  "DE-GDF",
+                                               OCPIVersion:   "2.3.0"),
+                        Is.True, error);
+
+            Assert.That(store.TryAddConnection(I18NString.Create("A station"), URL.Parse("wss://station.example.org/csms01"), "ChargingStation", true, null, null,
+                                               out _, out error,
+                                               RemoteNodeId:  "cs007"),
+                        Is.False);
+
+            Assert.That(error, Does.Contain("is no login"));
+
+            Assert.That(store.TryAddConnection(I18NString.Create("A meter"), URL.Parse("ws://127.0.0.1:2357/cs001"), "EnergyMeter", true, null, null,
+                                               out _, out error,
+                                               RemoteNodeId:  "meter01"),
+                        Is.False, "Nobody is named over Modbus.");
+
+            Assert.That(AStore(rules).Connections.Single(connection => connection.Id == id).RemoteNodeId,  Is.EqualTo("DE-GDF"));
+
+        }
+
+        #endregion
+
         #region AnEMSP_IsNoKindOfNode_OfEveryNode()
 
         /// <summary>

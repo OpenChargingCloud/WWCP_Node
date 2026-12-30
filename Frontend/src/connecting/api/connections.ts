@@ -593,6 +593,8 @@ export interface StationConnections extends ConnectionStates {
         ssh:                    boolean;
         /** Whether a connection names the node at its other end, and has to. */
         namesTheNodeItLeadsTo:  boolean;
+        /** The protocols over which nothing is routed, and that may name who is there all the same: "OCPI", its party. */
+        namesWhoIsThereOver?:   string[];
     };
     maxDescriptionLength:  number;
     minSharedSecretLength: number;

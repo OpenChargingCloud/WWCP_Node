@@ -175,6 +175,28 @@ describe("the pages of the connections, told they are a CSMS's", () => {
 
     };
 
+    it('ask for the party of a CPO or an EMSP, where that may be named', async () => {
+
+        told();
+
+        const partners = (asked: Asked): unknown => {
+            const said = below(asked) as Record<string, unknown>;
+            return 'rules' in said
+                       ? { ...said, connections: [], connectionTypes: [ 'CPO' ], rules: { inbound: true, ssh: true, namesTheNodeItLeadsTo: true, namesWhoIsThereOver: [ 'OCPI' ] } }
+                       : said;
+        };
+
+        const root  = await open(connectionsPage, '/configuration/connections', [ 'stations:read', 'stations:edit', 'stations:run' ],
+                                 partners, root => root.querySelector('#add-form') !== null);
+        const field = root.querySelector<HTMLInputElement>('#add-form [name="remoteNodeId"]')!;
+        const hint  = field.closest('label')!.querySelector('.hint')!.textContent!.replace(/\s+/g, ' ');
+
+        assert.equal(field.placeholder, 'DE-GEF');
+        assert.match(hint,        /its party in OCPI, the country code and the party id/);
+        assert.doesNotMatch(hint, /charging station/);
+
+    });
+
     it('offer what is below a CSMS, ask for the node at the other end, and offer nothing that connects to it', async () => {
 
         told();

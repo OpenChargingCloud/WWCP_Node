@@ -48,8 +48,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
     /// An EMSP and a CPO are no kinds of node of the network of OCPP, and not
     /// among <see cref="Every"/>: a node that speaks OCPI to them names them in
     /// its <see cref="Types"/> - a CSMS that connects to an EMSP, an EMSP that
-    /// lets a CPO connect to it. A connection to them carries OCPI and names
-    /// no node at its other end: nothing is routed beyond it.
+    /// lets a CPO connect to it. A connection to them carries OCPI, and nothing
+    /// is routed beyond it. One such a node makes may still name who is at its
+    /// other end, where the node says so (<see cref="NamesWhoIsThereOver"/>).
     /// </para>
     /// <para>
     /// What a protocol says of its connections is said here as well, by the
@@ -153,6 +154,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
         public IReadOnlySet<ConnectionUse>    RoutesOver             { get; init; } = new HashSet<ConnectionUse>();
 
         /// <summary>
+        /// The protocols over whose connections nothing is routed, and that may
+        /// name who is at the other end all the same: over OCPI the party of a
+        /// roaming partner, "DE-GEF". One that comes in is known by the name it
+        /// signs in with; a server says of no party by itself, and whoever
+        /// connects to it has to have been told. Untold, none.
+        /// </summary>
+        public IReadOnlySet<ConnectionUse>    NamesWhoIsThereOver    { get; init; } = new HashSet<ConnectionUse>();
+
+        /// <summary>
         /// The protocol whose back end is in charge of this node: the oldest of
         /// its peers that is connected to by itself is made the primary, by
         /// itself, where none is. Untold, none - a primary is only ever one
@@ -231,8 +241,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Connections
 
             // Nothing is routed beyond a connection of a protocol that does not
             // say so - of OCPI, of Modbus, of OpenADR: an EMSP, a CPO, an energy
-            // meter, a grid operator is the end of it.
-            if (!RoutesOver.Contains(Protocol.Use) && RemoteNodeId is not null)
+            // meter, a grid operator is the end of it. Who that is may be named
+            // where the node asks for it.
+            if (!RoutesOver.         Contains(Protocol.Use) &&
+                !NamesWhoIsThereOver.Contains(Protocol.Use) &&
+                RemoteNodeId is not null)
             {
                 Error = $"A connection to what is at the other end, '{Type}', carries {Protocol.Use}, and names no node there: nothing is reached through it.";
                 return false;

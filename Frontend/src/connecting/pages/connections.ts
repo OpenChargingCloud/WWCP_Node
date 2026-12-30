@@ -81,6 +81,11 @@ export function useOf(connectionType: string): 'OCPP' | 'OCPI' | 'Modbus' | 'Ope
     }
 }
 
+/** Whether a connection may lead to a node of OCPP, which is spoken to by its name - and not to roaming partners alone. */
+function namesNodes(state: StationConnections): boolean {
+    return state.connectionTypes.some(type => useOf(type) === 'OCPP');
+}
+
 /** The versions of OCPI a connection of OCPI may speak - ConnectionEntry.OCPIVersions. */
 const ocpiVersions: ReadonlyArray<string> = [ '2.1.1', '2.2.1', '2.3.0' ];
 
@@ -436,13 +441,18 @@ export const connectionsPage: Page = {
                 ${state.rules?.namesTheNodeItLeadsTo === true ? html`
                     <label data-remote-node>Which node is there
                         <input type="text" name="remoteNodeId" class="mono" maxlength="128"
-                               placeholder="cs007" value="${entry?.remoteNodeId ?? ''}"
+                               placeholder="${namesNodes(state) ? 'cs007' : 'DE-GEF'}" value="${entry?.remoteNodeId ?? ''}"
                                ?disabled=${!mayManage} />
-                        <span class="hint">
+                        <span class="hint">${namesNodes(state) ? html`
                             The name of the charging station, the local controller or the gateway at the other end: what
                             this ${nodeNoun()} speaks to it by, as it would be known by the last part of its
                             URL had it connected itself. Nothing in the URL above says it.${state.connectionTypes.includes('CSMS') ? html` Left empty, the
-                            other end is this ${nodeNoun()}'s back end; a charging station has to be named.` : nothing}
+                            other end is this ${nodeNoun()}'s back end; a charging station has to be named.` : nothing}` : nothing}
+                            ${state.rules?.namesWhoIsThereOver?.includes('OCPI') ? html`
+                            <span data-party>For a CPO or an EMSP this ${nodeNoun()} connects to its party in OCPI, the
+                            country code and the party id: <code>DE-GEF</code>. Its server does not say which party it
+                            is. Without it, this ${nodeNoun()} does not know whose requests come over the connection,
+                            and refuses them.</span>` : nothing}
                         </span>
                     </label>
                 ` : nothing}
