@@ -311,6 +311,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var now              = Another(below, renewed, "station, renewed");
             var servers          = below.DNSServers;
 
+            below.NameServerIdentityRetryAfter = TimeSpan.FromMilliseconds(300);
+
             Assert.That(below.ShowNameServers([ servers[0] ], now), Is.True);
             Assert.That(await Until(() => below.NameServerClientCertificateOf(servers[0]) == now), Is.True, String.Join(Environment.NewLine, said));
 
