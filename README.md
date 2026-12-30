@@ -2500,6 +2500,9 @@ public class LocalControllerConformance : NodeConformanceTests
   the machine has no buffer space left for a socket - WSAENOBUFS, 10055,
   seen while the whole suites of several test runs ran at once - `Free()`
   asks again, after a pause that grows, up to five times.
+- **A test that spends a ration of password guesses calls
+  `Rations.HoldStill(node)` first**: a ration gives one guess back every six
+  seconds, and a busy machine takes longer than that for ten of them.
 - **A node is started through `TestPorts.StartedOnFreshPorts(() => ...)`**,
   the kit's own as a kind's own: made again on fresh ports and started
   again, up to three times, where another test run on the same machine took

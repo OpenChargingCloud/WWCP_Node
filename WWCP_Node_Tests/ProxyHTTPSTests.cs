@@ -343,6 +343,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             async Task<(HttpStatusCode Guesser, HttpStatusCode Other)> AfterTenGuesses(WWCPNode Node)
             {
 
+                Rations.HoldStill(Node);
+
                 // Another account for the guesses, so that only the client's
                 // ration is used up and not root's.
                 for (var guess = 1; guess <= 10; guess++)

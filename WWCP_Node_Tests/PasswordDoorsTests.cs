@@ -236,6 +236,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var node           = await Started();
             var authenticator  = new NodeSSHAuthenticator(node, Passwords: true);
 
+            Rations.HoldStill(node);
+
             // Another account's name, so that only the client's ration is used
             // up and not the administrator's.
             var guesses = new List<Boolean>();
@@ -272,6 +274,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var node           = await Started();
             var authenticator  = new NodeSSHAuthenticator(node, Passwords: true);
+
+            Rations.HoldStill(node);
 
             for (var guess = 1; guess <= 10; guess++)
                 Assert.That(await authenticator.AuthorizePasswordAsync(WWCPNode.DefaultAdminUser, $"Not-The-Password-{guess}", IPAddress.Parse($"198.51.100.{guess}")), Is.False);
@@ -363,6 +367,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var session  = SessionOf(node, await SignIn(node, node.GeneratedPassword!));
 
             var answers  = new List<HttpStatusCode>();
+
+            Rations.HoldStill(node);
 
             for (var guess = 1; guess <= 10; guess++)
             {
