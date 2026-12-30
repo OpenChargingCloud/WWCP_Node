@@ -542,10 +542,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 zone.Addresses = [ "127.0.0.2" ];
                 await Node.ReconsiderConnectionsToAsync(Host);
 
-                var moveAt = Node.DNSChangeStatusOf(Connection)!.MoveAt;
-
-                if (moveAt - DateTimeOffset.UtcNow > TimeSpan.FromMilliseconds(300))
-                    return moveAt.Value;
+                if (Node.DNSChangeStatusOf(Connection)!.MoveAt is DateTimeOffset moveAt &&
+                    moveAt - DateTimeOffset.UtcNow > TimeSpan.FromMilliseconds(300))
+                {
+                    return moveAt;
+                }
 
                 // Called off, and drawn anew - whatever came of one drawn too soon.
                 zone.Addresses = [ "127.0.0.1", "127.0.0.2" ];

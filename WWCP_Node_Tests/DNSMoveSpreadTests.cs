@@ -92,9 +92,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private sealed class TheTestsClock(DateTimeOffset Start) : TimeProvider
         {
 
-            private readonly Object         gate    = new ();
-            private readonly List<ItsTimer> timers  = [];
-            private DateTimeOffset          now     = Start;
+            private readonly Object         gate     = new ();
+            private readonly List<ItsTimer> timers   = [];
+            private readonly DateTimeOffset started  = Start;
+            private DateTimeOffset          now      = Start;
 
             public override DateTimeOffset GetUtcNow()
             {
@@ -150,8 +151,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             {
                 lock (gate)
                 {
-                    var waitedFor = timers.Select(timer => (Int64) (timer.DueAt - Start).TotalMilliseconds).ToHashSet();
-                    return Moments.Count(moment => !waitedFor.Contains((Int64) (moment - Start).TotalMilliseconds));
+                    var waitedFor = timers.Select(timer => (Int64) (timer.DueAt - started).TotalMilliseconds).ToHashSet();
+                    return Moments.Count(moment => !waitedFor.Contains((Int64) (moment - started).TotalMilliseconds));
                 }
             }
 
