@@ -62,6 +62,49 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private          DNSServer       nameServer  = default!;
         private readonly List<WWCPNode>  nodes       = [];
 
+        /// <summary>
+        /// The names the name server fails to find out about, as a resolver
+        /// does whose own servers do not answer.
+        /// </summary>
+        private readonly HashSet<String> unanswered  = new (StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Answers of a zone, and a failure for the names given.
+        /// </summary>
+        private sealed class FailingFor(HashSet<String>     Names,
+                                        IDNSRequestHandler  Zone) : IDNSRequestHandler
+        {
+
+            public async Task<DNSResponse?> ProcessDNSRequest(DNSPacket          Request,
+                                                              CancellationToken  CancellationToken = default)
+            {
+
+                var response = await Zone.ProcessDNSRequest(Request, CancellationToken);
+
+                return response is null || !Names.Contains(Request.Questions.First().DomainName.ToString().TrimEnd('.'))
+                           ? response
+                           : new DNSResponse(
+                                 response.Request ?? Request,
+                                 response.TransactionId,
+                                 response.QueryOrResponse,
+                                 response.Opcode,
+                                 response.AuthoritativeAnswer,
+                                 response.Truncation,
+                                 response.RecursionDesired,
+                                 response.RecursionAvailable,
+                                 DNSResponseCodes.ServerFailure,
+                                 response.Questions,
+                                 [],
+                                 [],
+                                 response.AdditionalRRs,
+                                 false,
+                                 response.CheckingDisabled
+                             );
+
+            }
+
+        }
+
         private sealed class PageAPI(WWCPNode TheNode)
             : NodeHTTPAPI(TheNode.HTTPServer, TheNode, TheNode.ExtAPI, TheNode.Log);
 
@@ -77,12 +120,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Directory.CreateDirectory(directory);
 
+            unanswered.Clear();
+
             // Knows A and B, and nothing else.
             nameServer = new DNSServer(
-                             new AuthoritativeDNSRequestHandler(
-                                 new InMemoryDNSZone().
-                                     Add(new A(DomainName.Parse(A + "."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Parse("127.0.0.41"))).
-                                     Add(new A(DomainName.Parse(B + "."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Parse("127.0.0.42")))
+                             new FailingFor(
+                                 unanswered,
+                                 new AuthoritativeDNSRequestHandler(
+                                     new InMemoryDNSZone().
+                                         Add(new A(DomainName.Parse(A + "."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Parse("127.0.0.41"))).
+                                         Add(new A(DomainName.Parse(B + "."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Parse("127.0.0.42")))
+                                 )
                              ),
                              new DNSServerOptions {
                                  EnableUDPUnicast    = false,
@@ -227,6 +275,97 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.Multiple(() => {
                 Assert.That(loss.Refusal,  Is.Null);
                 Assert.That(loss.Lost,     Is.EqualTo(new[] { Z }), "a server that does not resolve now either is not lost by the change");
+            });
+
+        }
+
+        #endregion
+
+        #region ALegalTimeThatHoldsIsNotGivenUpForNamesWithoutAnAnswer(Change, Unanswered)
+
+        /// <summary>
+        /// The clock was checked against the two servers a moment ago, and now
+        /// no name server answers for their names: they may well resolve, and
+        /// a change that could leave fewer of them than the quorum is refused -
+        /// also where nobody answers for the name of the new server either, and
+        /// where only the quorum is raised beyond what is known.
+        /// </summary>
+        [TestCase($$"""{ "servers": [ "{{A}}", "{{X}}" ] }""",                      $"{A} {B}")]
+        [TestCase($$"""{ "servers": [ "{{A}}", "{{X}}" ] }""",                      $"{A} {B} {X}")]
+        [TestCase($$"""{ "servers": [ "{{A}}", "{{B}}", "{{X}}" ], "minServers": 3 }""",  $"{A} {B} {X}")]
+        public async Task ALegalTimeThatHoldsIsNotGivenUpForNamesWithoutAnAnswer(String Change, String Unanswered)
+        {
+
+            await using var node = Node($$"""{ "servers": [ "{{A}}", "{{B}}" ], "minServers": 2 }""");
+
+            node.LegalTime.Checked(node.TimeProvider.GetUtcNow(), TimeSpan.Zero, 2, 2, null);
+            unanswered.UnionWith(Unanswered.Split(' '));
+
+            var loss = await node.LegalTimeServersAfterAsync(JObject.Parse(Change));
+
+            Assert.Multiple(() => {
+                Assert.That(loss.Refusal,  Does.Contain("it would have no legal time").
+                                           And.Contain($"no name server answers for '{A}', '{B}'"));
+                Assert.That(loss.Note,     Is.Null);
+            });
+
+        }
+
+        #endregion
+
+        #region AChangeThatTakesNoServerAwayIsMadeWithoutAnAnswer(Change)
+
+        /// <summary>
+        /// The same moment, and changes that cannot be what costs the legal
+        /// time its quorum, whatever the names resolve to: nothing about the
+        /// servers, one more of them, or a lower quorum.
+        /// </summary>
+        [TestCase("""{ "checkEverySeconds": 600 }""")]
+        [TestCase($$"""{ "servers": [ "{{B}}", "{{A}}" ] }""")]
+        [TestCase($$"""{ "servers": [ "{{A}}", "{{B}}", "{{X}}" ] }""")]
+        [TestCase($$"""{ "servers": [ "{{A}}", "{{B}}" ], "minServers": 1 }""")]
+        [TestCase($$"""{ "servers": [ "192.0.2.7", "192.0.2.8" ] }""")]
+        public async Task AChangeThatTakesNoServerAwayIsMadeWithoutAnAnswer(String Change)
+        {
+
+            await using var node = Node($$"""{ "servers": [ "{{A}}", "{{B}}" ], "minServers": 2 }""");
+
+            node.LegalTime.Checked(node.TimeProvider.GetUtcNow(), TimeSpan.Zero, 2, 2, null);
+            unanswered.UnionWith([ A, B, X ]);
+
+            var loss = await node.LegalTimeServersAfterAsync(JObject.Parse(Change));
+
+            Assert.That(loss.Refusal, Is.Null);
+
+        }
+
+        #endregion
+
+        #region WithoutALegalTimeToLoseNamesWithoutAnAnswerBlockNothing(CheckedBefore)
+
+        /// <summary>
+        /// A node that never found a time, or whose last check is too old to
+        /// count, has no legal time to lose: its time servers can be set while
+        /// nobody answers for any name - before it is connected to a network,
+        /// say.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task WithoutALegalTimeToLoseNamesWithoutAnAnswerBlockNothing(Boolean CheckedBefore)
+        {
+
+            await using var node = Node($$"""{ "servers": [ "{{A}}", "{{B}}" ], "minServers": 2 }""");
+
+            if (CheckedBefore)
+                node.LegalTime.Checked(node.TimeProvider.GetUtcNow() - node.LegalTimeMaxAge - TimeSpan.FromMinutes(1), TimeSpan.Zero, 2, 2, null);
+
+            unanswered.UnionWith([ A, B, X, Y ]);
+
+            var loss = await node.LegalTimeServersAfterAsync(JObject.Parse($$"""{ "servers": [ "{{X}}", "{{Y}}" ] }"""));
+
+            Assert.Multiple(() => {
+                Assert.That(loss.Refusal,  Is.Null);
+                Assert.That(loss.Note,     Does.Contain($"no name server answers for '{X}', '{Y}'"));
             });
 
         }

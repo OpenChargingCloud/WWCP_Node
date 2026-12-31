@@ -37,7 +37,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// by name: a refusal where its quorum would be lost, a note where servers
     /// would be lost and the quorum not - or neither.
     /// </summary>
-    /// <param name="Refusal">Why the change must not be made: the legal time meets its quorum now by servers whose names resolve, and would not afterwards; null where it may be made.</param>
+    /// <param name="Refusal">Why the change must not be made: the legal time meets its quorum now by servers whose names resolve, and would not afterwards - or may be so, where no name server answered for some of the names; null where it may be made.</param>
     /// <param name="Note">Which servers of the legal time would not resolve after the change, where it may be made all the same; null where none would.</param>
     /// <param name="Lost">The servers of the legal time after the change whose names would not resolve, and whose names do not resolve among its servers now.</param>
     public sealed record TimeServerNameLoss(String?                Refusal,
@@ -82,6 +82,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// name - switching it off is said where it is switched - and neither
     /// does one while the legal time does not meet its quorum by name now,
     /// so that a broken configuration can be repaired.
+    /// </para>
+    /// <para>
+    /// A name no name server answered for may resolve or not. While the last
+    /// check of the clock counts, there is a legal time to lose, and a change
+    /// is refused where that could cost it, depending on which of these names
+    /// resolve. One that takes no server away and raises no quorum never
+    /// could. Without such a check there is none to lose, and such a name
+    /// counts as one that does not resolve: the time servers of a node that is
+    /// not connected to a network yet can be set.
     /// </para>
     /// </remarks>
     public partial class WWCPNode
@@ -176,7 +185,17 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                    ? $" ({String.Join(", ", resolved.Judgements.Select(judgement => $"{judgement.Server} {judgement.Outcome}"))})"
                                    : "";
 
-            if (reachedNow.Length >= quorumNow && reachedThen.Length < quorumThen)
+            // Whether the last check of the clock still counts: only then is
+            // there a legal time that a name without an answer could cost.
+            var holds        = group.LastCheck is DateTimeOffset lastCheck &&
+                               TimeProvider.GetUtcNow() - lastCheck <= group.MaxAge;
+
+            var unanswered   = names.Where(resolved.GotNoAnswer).ToArray();
+
+            if (CouldLoseTheQuorum(now, then,
+                                   reachedNow. Length, reachedThen.Length,
+                                   quorumNow,          quorumThen,
+                                   holds ? unanswered : []))
             {
 
                 var named = lost.Length > 0
@@ -184,7 +203,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                 : "";
 
                 return new TimeServerNameLoss(
-                           $"After this change {named}{reachedThen.Length} servers of the legal time would be left whose names resolve, where its quorum is {quorumThen}: it would have no legal time{asked}.",
+                           $"After this change {named}{reachedThen.Length} servers of the legal time would be left whose names resolve, where its quorum is {quorumThen}: it would have no legal time{asked}.{WithoutAnAnswer(unanswered)}",
                            null,
                            lost
                        );
@@ -194,13 +213,81 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (lost.Length == 0)
                 return TimeServerNameLoss.None;
 
+            var openThen     = then.Where (server => lost.Contains(server.Server, StringComparer.OrdinalIgnoreCase)).
+                                    Select(server => server.Name).
+                                    OfType<String>().
+                                    Where (resolved.GotNoAnswer).
+                                    Distinct(StringComparer.OrdinalIgnoreCase);
+
             return new TimeServerNameLoss(
                        null,
-                       $"After this change '{String.Join("', '", lost)}' of the legal time would not resolve; {reachedThen.Length} of its servers still would, and its quorum is {quorumThen}{asked}.",
+                       $"After this change '{String.Join("', '", lost)}' of the legal time would not resolve; {reachedThen.Length} of its servers still would, and its quorum is {quorumThen}{asked}.{WithoutAnAnswer(openThen)}",
                        lost
                    );
 
         }
+
+        #endregion
+
+        #region (private static) CouldLoseTheQuorum(Now, Then, ReachedNow, ReachedThen, QuorumNow, QuorumThen, Unanswered)
+
+        /// <summary>
+        /// Whether the legal time meets its quorum now and would not after the
+        /// change, for at least one way the names without an answer may
+        /// resolve - each of them the same way now and then, as the name
+        /// resolution is not what is changed.
+        /// </summary>
+        /// <param name="Now">The servers now.</param>
+        /// <param name="Then">The servers after the change.</param>
+        /// <param name="ReachedNow">How many of those now are known to be reached.</param>
+        /// <param name="ReachedThen">How many of those after the change are known to be reached.</param>
+        /// <param name="QuorumNow">The quorum now.</param>
+        /// <param name="QuorumThen">The quorum after the change.</param>
+        /// <param name="Unanswered">The names that may resolve or not.</param>
+        private static Boolean CouldLoseTheQuorum(DialledByName[]      Now,
+                                                  DialledByName[]      Then,
+                                                  Int32                ReachedNow,
+                                                  Int32                ReachedThen,
+                                                  UInt32               QuorumNow,
+                                                  UInt32               QuorumThen,
+                                                  IEnumerable<String>  Unanswered)
+        {
+
+            // By how many servers would be reached now: the fewest that would
+            // be reached then. Several servers may share the name of one key
+            // exchange, so a name may count more than once on either side.
+            var fewest = new Dictionary<Int32, Int32> { [ReachedNow] = ReachedThen };
+
+            foreach (var name in Unanswered)
+            {
+
+                var addsNow   = Now. Count(server => String.Equals(server.Name, name, StringComparison.OrdinalIgnoreCase));
+                var addsThen  = Then.Count(server => String.Equals(server.Name, name, StringComparison.OrdinalIgnoreCase));
+
+                foreach (var (reachedNow, reachedThen) in fewest.ToArray())
+                    fewest[reachedNow + addsNow] = Math.Min(reachedThen + addsThen,
+                                                            fewest.GetValueOrDefault(reachedNow + addsNow, Int32.MaxValue));
+
+            }
+
+            return fewest.Any(reached => reached.Key   >= QuorumNow &&
+                                         reached.Value <  QuorumThen);
+
+        }
+
+        #endregion
+
+        #region (private static) WithoutAnAnswer(Names)
+
+        /// <summary>
+        /// The sentence that says for which names no name server answers, or
+        /// nothing where there are none: asked again, the answer may be another.
+        /// </summary>
+        private static String WithoutAnAnswer(IEnumerable<String> Names)
+
+            => Names.Any()
+                   ? $" As things are, no name server answers for '{String.Join("', '", Names)}'."
+                   : "";
 
         #endregion
 
