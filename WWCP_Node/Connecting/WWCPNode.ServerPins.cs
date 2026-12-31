@@ -127,7 +127,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
             if (usage == CertificateUsages.Meter)
                 KeepWhatAMeterShowed(ConnectedURL.Host.ToString(), Certificate, Chain, PolicyErrors);
 
-            return JudgeServer(usage,
+            ServerJudgement Judge()
+
+                => JudgeServer(usage,
                                ConnectedURL.Host.ToString(),
                                pins,
                                Certificate,
@@ -135,6 +137,25 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                PolicyErrors,
                                Evidence:  usage == CertificateUsages.Meter,
                                Learn:     (what, fingerprint) => Connections.TryLearnPin(ConnectionId, ConnectedURL, what, fingerprint));
+
+            var judgement = Judge();
+
+            // How it was believed, to let go of it once its root no longer
+            // vouches for it - see WWCPNode.ConnectionRoots.cs. A root that went
+            // while it was judged is asked about again.
+            if (usage != CertificateUsages.Meter &&
+                judgement.Accepted               &&
+                !KeepHowItWasBelieved(ConnectionId, judgement, pins))
+            {
+
+                judgement = Judge();
+
+                if (judgement.Accepted)
+                    KeepHowItWasBelieved(ConnectionId, judgement, pins);
+
+            }
+
+            return judgement;
 
         }
 

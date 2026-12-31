@@ -545,9 +545,22 @@ namespace cloud.charging.open.protocols.WWCP.Node
             hungUpOnThePKIs = true;
 
             foreach (var id in pkiLinks.Keys.ToArray())
-                if (pkiLinks.TryRemove(id, out var link))
-                    await link.LetGo();
+                await LetGoOfThePKI(id);
 
+        }
+
+        #endregion
+
+        #region (private) LetGoOfThePKI(ConnectionId)
+
+        /// <summary>
+        /// Close the given connection to a PKI, where it is up; it is not
+        /// connected again by itself.
+        /// </summary>
+        private async Task LetGoOfThePKI(String ConnectionId)
+        {
+            if (pkiLinks.TryRemove(ConnectionId, out var link))
+                await link.LetGo();
         }
 
         #endregion

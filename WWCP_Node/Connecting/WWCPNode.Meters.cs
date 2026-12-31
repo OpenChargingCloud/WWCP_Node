@@ -654,14 +654,25 @@ namespace cloud.charging.open.protocols.WWCP.Node
             hungUpOnTheMeters = true;
 
             foreach (var id in meterLinks.Keys.ToArray())
-            {
-                if (meterLinks.TryRemove(id, out var link))
-                {
-                    await link.LetGo();
-                    await DisposeQuietly(link.Client);
-                }
-            }
+                await LetGoOfTheMeter(id);
 
+        }
+
+        #endregion
+
+        #region (private) LetGoOfTheMeter(ConnectionId)
+
+        /// <summary>
+        /// Close the given connection to a meter, where it is up; it is not
+        /// connected again by itself.
+        /// </summary>
+        private async Task LetGoOfTheMeter(String ConnectionId)
+        {
+            if (meterLinks.TryRemove(ConnectionId, out var link))
+            {
+                await link.LetGo();
+                await DisposeQuietly(link.Client);
+            }
         }
 
         #endregion

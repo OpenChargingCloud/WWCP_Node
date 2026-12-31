@@ -735,6 +735,15 @@ written then still means it. The time servers are anchored by the TLS roots
 for `nts`, and by the root a server is held to whatever it is kept for: naming
 it in the server's configuration says the same thing, and more narrowly.
 
+A root that is deleted, switched off or told it is for something else takes
+the connections along that were believed through it, as a certificate is only
+looked at in the handshake: the node lets go of them - to a name server, a
+meter, a back end, a grid operator or a PKI - and makes them anew, judged
+against the store as it is then. Where no other root vouches for the server,
+it stays away. A connection to a back end, a grid operator or a PKI is let go
+of a second later (`LetGoOfConnectionsAfter`), so that a back end that deletes
+its own root still gets its answer.
+
 A TLS server identity is told the same way where it is shown: a node with
 more than one listener - a meter's Modbus/TLS port and its web interface -
 names them in `CertificateListeners` and presents on each the identities for

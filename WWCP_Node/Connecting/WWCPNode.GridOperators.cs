@@ -906,16 +906,30 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             hungUpOnTheGridOperators = true;
 
-            foreach (var id in gridOperatorLinks.Keys.ToArray())
-                if (gridOperatorLinks.TryRemove(id, out var link))
-                    await link.LetGo();
+            foreach (var id in gridOperatorLinks.Keys.Concat(gridOperatorMessageLinks.Keys).ToArray())
+                await LetGoOfTheGridOperator(id);
 
-            foreach (var id in gridOperatorMessageLinks.Keys.ToArray())
-                if (gridOperatorMessageLinks.TryRemove(id, out var messageLink))
-                {
-                    await messageLink.LetGo();
-                    OnGridOperatorMessageLink?.Invoke(id, false);
-                }
+        }
+
+        #endregion
+
+        #region (private) LetGoOfTheGridOperator(ConnectionId)
+
+        /// <summary>
+        /// Close the given connection to a grid operator, in either binding,
+        /// where it is up; it is not connected again by itself.
+        /// </summary>
+        private async Task LetGoOfTheGridOperator(String ConnectionId)
+        {
+
+            if (gridOperatorLinks.TryRemove(ConnectionId, out var link))
+                await link.LetGo();
+
+            if (gridOperatorMessageLinks.TryRemove(ConnectionId, out var messageLink))
+            {
+                await messageLink.LetGo();
+                OnGridOperatorMessageLink?.Invoke(ConnectionId, false);
+            }
 
         }
 

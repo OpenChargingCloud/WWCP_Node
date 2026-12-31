@@ -940,6 +940,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 }
 
+                // What is no client of a networking node: the link to a meter,
+                // to a grid operator or to a PKI.
+                await LetGoOfTheMeter       (Live.Connection.Id);
+                await LetGoOfTheGridOperator(Live.Connection.Id);
+                await LetGoOfThePKI         (Live.Connection.Id);
+
             }
             catch (Exception e)
             {
