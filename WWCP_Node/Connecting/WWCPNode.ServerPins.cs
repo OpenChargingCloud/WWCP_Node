@@ -145,13 +145,14 @@ namespace cloud.charging.open.protocols.WWCP.Node
             // while it was judged is asked about again.
             if (usage != CertificateUsages.Meter &&
                 judgement.Accepted               &&
-                !KeepHowItWasBelieved(ConnectionId, judgement, pins))
+                Certificate is not null          &&
+                !KeepHowItWasBelieved(ConnectionId, judgement, ShownCertificate.Of(Certificate, Chain, PolicyErrors), pins))
             {
 
                 judgement = Judge();
 
                 if (judgement.Accepted)
-                    KeepHowItWasBelieved(ConnectionId, judgement, pins);
+                    KeepHowItWasBelieved(ConnectionId, judgement, ShownCertificate.Of(Certificate, Chain, PolicyErrors), pins);
 
             }
 

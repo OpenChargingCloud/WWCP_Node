@@ -430,6 +430,61 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region ConnectionsLostWithout_NamesThoseARootWouldTakeAlong(What)
+
+        /// <summary>
+        /// Before a root is deleted, the node says which connections it would
+        /// take along: the one believed through it, for the service it was
+        /// believed for - and none once another root vouches for its server.
+        /// </summary>
+        [Test]
+        public async Task ConnectionsLostWithout_NamesThoseARootWouldTakeAlong([Values(CSMS, PKI, GridREST, GridMessage)] String What)
+        {
+
+            using var other  = Root("Another Root");
+
+            var rootId       = Keep(root,  WWCPNode.OCPPCertificateUsage);
+            var otherId      = Keep(other, WWCPNode.OCPPCertificateUsage);
+
+            CertificateEntry TLSRoot(String Id)
+                => node.Certificates.ByKind(CertificateKind.TLSRoot).Single(entry => entry.Id == Id);
+
+            var before       = node.ConnectionsLostWithout(WWCPNode.OCPPCertificateUsage, TLSRoot(rootId));
+            var id           = Connect(What);
+
+            Assert.That(await Until(() => Open == 1),  Is.True,  "never connected: " + Said());
+
+            var without      = node.ConnectionsLostWithout(WWCPNode.OCPPCertificateUsage, TLSRoot(rootId));
+            var ofAnother    = node.ConnectionsLostWithout(WWCPNode.OCPPCertificateUsage, TLSRoot(otherId));
+            var forAnother   = node.ConnectionsLostWithout(CertificateUsages.DNS,         TLSRoot(rootId));
+
+            using var key    = root.GetECDsaPrivateKey()!;
+            var request      = new CertificateRequest(root.SubjectName, key, HashAlgorithmName.SHA256);
+
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+            request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
+
+            using var anew   = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(700));
+
+            Keep(anew, WWCPNode.OCPPCertificateUsage);
+
+            var withAnother  = node.ConnectionsLostWithout(WWCPNode.OCPPCertificateUsage, TLSRoot(rootId));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(before,                                     Is.Empty,                  "nothing was connected yet");
+                Assert.That(without.Select(connection => connection.Id),  Is.EqualTo(new[] { id }),  Said());
+                Assert.That(ofAnother,                                  Is.Empty,                  "the root of another server");
+                Assert.That(forAnother,                                 Is.Empty,                  "believed for another service");
+                Assert.That(withAnother,                                Is.Empty,                  "another root vouches");
+                Assert.That(Open,                                       Is.EqualTo(1),             "asking cost the connection");
+            }
+
+        }
+
+        #endregion
+
         #region AConnectionIsHungUp_OnceItIsTakenAway(What)
 
         /// <summary>

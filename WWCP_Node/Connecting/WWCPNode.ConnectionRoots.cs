@@ -48,6 +48,13 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #region Data
 
         /// <summary>
+        /// How a connection was believed, and what its server showed then -
+        /// kept to judge it again without a connection.
+        /// </summary>
+        private sealed record BelievedConnection(ServerJudgement   Judgement,
+                                                 ShownCertificate  Shown);
+
+        /// <summary>
         /// How each connection was believed at its last handshake that went
         /// ahead, by its identification.
         /// </summary>
@@ -55,7 +62,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// By the connection and not by its server, as <see cref="LastJudgementOf"/>
         /// has it: two connections to one host may be held to different roots.
         /// </remarks>
-        private readonly ConcurrentDictionary<String, ServerJudgement> believedConnections = new ();
+        private readonly ConcurrentDictionary<String, BelievedConnection> believedConnections = new ();
 
         #endregion
 
@@ -91,7 +98,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) KeepHowItWasBelieved(ConnectionId, Judgement, Pins)
+        #region (private) KeepHowItWasBelieved(ConnectionId, Judgement, Shown, Pins)
 
         /// <summary>
         /// Keep how the server of the given connection was believed, and say
@@ -99,14 +106,50 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// that a root going during the handshake is noticed here or by
         /// <see cref="ConnectionRootsChanged"/>, and never by neither.
         /// </summary>
-        private Boolean KeepHowItWasBelieved(String           ConnectionId,
-                                             ServerJudgement  Judgement,
-                                             ServerPins?      Pins)
+        private Boolean KeepHowItWasBelieved(String            ConnectionId,
+                                             ServerJudgement   Judgement,
+                                             ShownCertificate  Shown,
+                                             ServerPins?       Pins)
         {
 
-            believedConnections[ConnectionId] = Judgement;
+            believedConnections[ConnectionId] = new BelievedConnection(Judgement, Shown);
 
             return VouchesStill(Judgement, Pins);
+
+        }
+
+        #endregion
+
+        #region (private) BelievedConnections()
+
+        /// <summary>
+        /// The connections there are, as they are now, whose server was believed
+        /// by its certificate, and how each was.
+        /// </summary>
+        private IReadOnlyList<(ConnectionEntry Connection, BelievedConnection Believed)> BelievedConnections()
+        {
+
+            var connections = new List<(ConnectionEntry, BelievedConnection)>();
+
+            foreach (var believed in believedConnections.ToArray())
+            {
+
+                // Taken away since, or known by its key or as another server
+                // now: made anew for that change, and judged anew then.
+                if (Connections?.CopyOf(believed.Key) is not ConnectionEntry connection ||
+                    !connection.IsSecure                                                ||
+                     connection.IsKeyPinned                                             ||
+                    !String.Equals(connection.URL.Host.ToString().TrimEnd('.'), believed.Value.Judgement.Server, StringComparison.OrdinalIgnoreCase))
+                {
+                    believedConnections.TryRemove(believed);
+                    continue;
+                }
+
+                connections.Add((connection, believed.Value));
+
+            }
+
+            return connections;
 
         }
 
@@ -118,31 +161,86 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// The connections whose server was believed through a root of the store
         /// that no longer vouches for it, and how each was believed.
         /// </summary>
-        private IReadOnlyList<(ConnectionEntry Connection, ServerJudgement Judgement)> ConnectionsNoLongerVouchedFor()
+        private IReadOnlyList<(ConnectionEntry Connection, BelievedConnection Believed)> ConnectionsNoLongerVouchedFor()
+
+            => [.. BelievedConnections().Where(one => !VouchesStill(one.Believed.Judgement, one.Connection.Pins))];
+
+        #endregion
+
+        #region ConnectionsLostWithout(Service, Root, HeldToStays = false)
+
+        /// <summary>
+        /// The connections whose server would be believed again as the store is,
+        /// and would not be were the given root taken away from the given
+        /// service: for a deletion not yet made.
+        /// </summary>
+        /// <remarks>
+        /// Without a connection, as for the meters (see <see cref="MetersNotBelieved"/>):
+        /// what each server showed at its last handshake that went ahead is
+        /// judged again. A connection that was not made since the start is not
+        /// among them: what its server would show is not known, and a deletion
+        /// is not refused on a guess.
+        ///
+        /// Asked of the store as it is, and not of how the server was believed
+        /// then: where one of two roots was deleted a moment ago, the server
+        /// owes being believed again to the other one.
+        /// </remarks>
+        /// <param name="Service">What the servers are to the node, and what the root would no longer vouch for: "ocpp".</param>
+        /// <param name="Root">The root, as the store keeps it.</param>
+        /// <param name="HeldToStays">True where the root stays in the store for other services: a server held to it by its pins is still anchored at it, whatever it is kept for.</param>
+        public IReadOnlyList<ConnectionEntry> ConnectionsLostWithout(String            Service,
+                                                                     CertificateEntry  Root,
+                                                                     Boolean           HeldToStays   = false)
         {
 
-            var lost = new List<(ConnectionEntry, ServerJudgement)>();
+            var lost = new List<ConnectionEntry>();
 
-            foreach (var believed in believedConnections.ToArray())
+            foreach (var (connection, believed) in BelievedConnections())
             {
 
-                // Taken away since, or known by its key or as another server
-                // now: made anew for that change, and judged anew then.
-                if (Connections?.CopyOf(believed.Key) is not ConnectionEntry connection ||
-                    !connection.IsSecure                                                ||
-                     connection.IsKeyPinned                                             ||
-                    !String.Equals(connection.URL.Host.ToString().TrimEnd('.'), believed.Value.Server, StringComparison.OrdinalIgnoreCase))
-                {
-                    believedConnections.TryRemove(believed);
+                if (believed.Judgement.Service != Service)
                     continue;
-                }
 
-                if (!VouchesStill(believed.Value, connection.Pins))
-                    lost.Add((connection, believed.Value));
+                if (HeldToStays && IsHeldTo(connection.Pins, Root))
+                    continue;
+
+                Boolean Believed(IReadOnlyCollection<String>? WithoutRoots)
+                    => BelievedAgain(Service, believed.Judgement.Server, connection.Pins, believed.Shown, WithoutRoots);
+
+                if (Believed(null) && !Believed([ Root.Thumbprint ]))
+                    lost.Add(connection);
 
             }
 
             return lost;
+
+        }
+
+        #endregion
+
+        #region (private) IsHeldTo(Pins, Root)
+
+        /// <summary>
+        /// Whether these pins anchor a server at the given root whatever the
+        /// store keeps it for - by its fingerprint or by its key. A server held
+        /// to a group of roots is anchored at those of the group alone, see
+        /// <see cref="AnchorsFor"/>.
+        /// </summary>
+        private Boolean IsHeldTo(ServerPins?       Pins,
+                                 CertificateEntry  Root)
+        {
+
+            if (Pins is null || Pins.RootGroup is not null)
+                return false;
+
+            if (Pins.Roots.Contains(Root.Thumbprint, StringComparer.OrdinalIgnoreCase))
+                return true;
+
+            if (!Pins.Roots.Any(ServerPins.IsKeyPin) || !Certificates.TryLoad(Root, out var certificate, out _))
+                return false;
+
+            using (certificate)
+                return Pins.Roots.Contains(ServerPins.KeyPinOf(certificate), StringComparer.OrdinalIgnoreCase);
 
         }
 
@@ -169,10 +267,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                     await Task.Delay(LetGoOfConnectionsAfter);
 
-                    foreach (var (connection, judgement) in ConnectionsNoLongerVouchedFor())
+                    foreach (var (connection, believed) in ConnectionsNoLongerVouchedFor())
                     {
 
-                        if (!believedConnections.TryRemove(KeyValuePair.Create(connection.Id, judgement)))
+                        var judgement = believed.Judgement;
+
+                        if (!believedConnections.TryRemove(KeyValuePair.Create(connection.Id, believed)))
                             continue;
 
                         judgements.TryRemove((judgement.Service, judgement.Server.ToLowerInvariant()), out _);

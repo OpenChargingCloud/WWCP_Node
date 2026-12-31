@@ -79,13 +79,28 @@ namespace cloud.charging.open.protocols.WWCP.Node
         #region Data
 
         /// <summary>
-        /// What a time server showed at its last handshake over TLS: its
+        /// What a server showed at its last handshake over TLS: its
         /// certificate, the certificates it sent beside it, and what the
         /// machine found - kept to judge it again without a connection.
         /// </summary>
         private sealed record ShownCertificate(Byte[]           Certificate,
                                                Byte[][]         Sent,
-                                               SslPolicyErrors  PolicyErrors);
+                                               SslPolicyErrors  PolicyErrors)
+        {
+
+            /// <summary>
+            /// What a handshake handed over, copied: neither the certificate
+            /// nor the chain outlives it.
+            /// </summary>
+            public static ShownCertificate Of(X509Certificate2  Certificate,
+                                              X509Chain?        Chain,
+                                              SslPolicyErrors   PolicyErrors)
+
+                => new (Certificate.RawData,
+                        Chain?.ChainPolicy.ExtraStore.Select(sent => sent.RawData).ToArray() ?? [],
+                        PolicyErrors);
+
+        }
 
         private readonly ConcurrentDictionary<String, ShownCertificate> shownByTimeServers = new (StringComparer.OrdinalIgnoreCase);
 
@@ -110,11 +125,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return;
             }
 
-            shownByTimeServers[Hostname.Trimmed] = new ShownCertificate(
-                                                       Certificate.RawData,
-                                                       Chain?.ChainPolicy.ExtraStore.Select(sent => sent.RawData).ToArray() ?? [],
-                                                       PolicyErrors
-                                                   );
+            shownByTimeServers[Hostname.Trimmed] = ShownCertificate.Of(Certificate, Chain, PolicyErrors);
 
         }
 

@@ -113,11 +113,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 return;
             }
 
-            shownByMeters[key] = new ShownCertificate(
-                                     Certificate.RawData,
-                                     Chain?.ChainPolicy.ExtraStore.Select(sent => sent.RawData).ToArray() ?? [],
-                                     PolicyErrors
-                                 );
+            shownByMeters[key] = ShownCertificate.Of(Certificate, Chain, PolicyErrors);
 
         }
 
@@ -160,39 +156,58 @@ namespace cloud.charging.open.protocols.WWCP.Node
         private Boolean MeterBelievedAgain(String                        Server,
                                            ServerPins?                   Pins,
                                            IReadOnlyCollection<String>?  WithoutRoots)
-        {
 
             // Believed now and nothing known of what it showed: nothing to judge
             // it by, and a deletion is not refused on a guess.
-            if (!shownByMeters.TryGetValue(Server.TrimEnd('.').ToLowerInvariant(), out var shown))
-                return true;
+            => !shownByMeters.TryGetValue(Server.TrimEnd('.').ToLowerInvariant(), out var shown) ||
+               BelievedAgain(CertificateUsages.Meter, Server, Pins, shown, WithoutRoots);
 
-            // A chain the machine trusted, of a meter held to no group of roots:
+        #endregion
+
+        #region (private) BelievedAgain(Service, Server, Pins, Shown, WithoutRoots)
+
+        /// <summary>
+        /// Whether a server would be believed again with what it showed:
+        /// judged without a connection, and nothing of it remembered.
+        /// </summary>
+        /// <param name="Service">What the server is to the node: "meter", "ocpp".</param>
+        /// <param name="Server">The server, by the name it is judged by.</param>
+        /// <param name="Pins">What it is held to.</param>
+        /// <param name="Shown">What it showed.</param>
+        /// <param name="WithoutRoots">The fingerprints of roots of the store to judge without, as if they were deleted; null for the store as it is.</param>
+        private Boolean BelievedAgain(String                        Service,
+                                      String                        Server,
+                                      ServerPins?                   Pins,
+                                      ShownCertificate              Shown,
+                                      IReadOnlyCollection<String>?  WithoutRoots)
+        {
+
+            // A chain the machine trusted, of a server held to no group of roots:
             // the machine's own question, which no root of the store answers.
             if (Pins?.RootGroup is null &&
-                !shown.PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors) &&
-                !shown.PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable))
+                !Shown.PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateChainErrors) &&
+                !Shown.PolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable))
                 return true;
 
-            using var certificate  = X509CertificateLoader.LoadCertificate(shown.Certificate);
+            using var certificate  = X509CertificateLoader.LoadCertificate(Shown.Certificate);
             using var chain        = new X509Chain();
 
             chain.ChainPolicy.RevocationMode               = X509RevocationMode.NoCheck;
             chain.ChainPolicy.DisableCertificateDownloads  = true;
 
-            var sent = shown.Sent.Select(raw => X509CertificateLoader.LoadCertificate(raw)).ToArray();
+            var sent = Shown.Sent.Select(raw => X509CertificateLoader.LoadCertificate(raw)).ToArray();
 
             try
             {
 
                 chain.ChainPolicy.ExtraStore.AddRange(sent);
 
-                return JudgeServer(CertificateUsages.Meter,
+                return JudgeServer(Service,
                                    Server,
                                    Pins,
                                    certificate,
                                    chain,
-                                   shown.PolicyErrors,
+                                   Shown.PolicyErrors,
                                    Evidence:      false,
                                    Learn:         null,
                                    Remember:      false,
