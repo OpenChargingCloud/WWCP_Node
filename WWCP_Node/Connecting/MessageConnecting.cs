@@ -170,6 +170,16 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region (override) RequiresSubprotocol
+
+        /// <summary>
+        /// Yes: only the subprotocol says which version of the protocol is spoken.
+        /// </summary>
+        public override Boolean RequiresSubprotocol
+            => true;
+
+        #endregion
+
         #region (override) ConnectOverSSH(Connection, NetworkingNode, Login, SshConnection, CancellationToken)
 
         /// <summary>
@@ -199,7 +209,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                     WWCPNode.SshPingEvery,
                                     WWCPNode.NameResolver,
                                     SshConnection
-                                ),
+                                ) with { RequireSubprotocol = RequiresSubprotocol },
                                 ConnectAs: WWCPSshClient.ConnectAsFrom(Connection.URL)
                             );
 

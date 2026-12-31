@@ -700,6 +700,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 }
 
+                // A 101 is what the server said. Where the client did not take it -
+                // for a subprotocol nobody offered, say, or none at all - there is
+                // no connection, and none will come.
+                if (client is WWCPWebSocketClient { WebSocketClientConnection: null, ClientCloseMessage: String notTaken })
+                {
+
+                    Fail(Connection,
+                         ConnectionStatus.Refused,
+                         $"{where} took the connection, and this {NodeNoun} did not: {notTaken} It is not tried again.");
+
+                    return;
+
+                }
+
                 // A connection that says "cbor" speaks nothing else. A back end
                 // that took the handshake without agreeing on the CBOR
                 // subprotocol is let go of before anything is said to it.
@@ -3088,7 +3102,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
                 };
 
                 // As the connecting would: over the version of HTTP the form names.
-                client.WebSocketOver = connection.HTTPVersion;
+                client.WebSocketOver       = connection.HTTPVersion;
+                client.RequireSubprotocol  = ConnectingOf(connection).RequiresSubprotocol;
 
                 // One call makes the TLS handshake and the upgrade both. It is
                 // begun in Connection, and what it says of the server and of
@@ -3110,10 +3125,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 EnterStage(TestStages.Handshake);
 
-                var (_, response) = await client.Connect(
-                                              MaxNumberOfRetries:  0,
-                                              CancellationToken:   CancellationToken
-                                          );
+                var (made, response) = await client.Connect(
+                                                 MaxNumberOfRetries:  0,
+                                                 CancellationToken:   CancellationToken
+                                             );
 
                 #endregion
 
@@ -3186,6 +3201,19 @@ namespace cloud.charging.open.protocols.WWCP.Node
                                  "or went away before saying anything.");
 
                     Log.Warning($"The connection test for '{connection.Description.FirstText()}' did not get through: {response.HTTPStatusCode}.",
+                                TagsOf(connection, "connections", "test"));
+
+                    return Done(connection, false);
+
+                }
+
+                // As the connecting would: what this node does not take is no connection.
+                if (made is null && client.ClientCloseMessage is String notTaken)
+                {
+
+                    Step("error", $"The server took the connection, and this {NodeNoun} did not: {notTaken}");
+
+                    Log.Warning($"The connection test for '{connection.Description.FirstText()}' did not get through: {notTaken}",
                                 TagsOf(connection, "connections", "test"));
 
                     return Done(connection, false);
@@ -3439,7 +3467,8 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             var client        = new WWCPSshClient(
                                     ConnectingNodeOf(Connection),
-                                    WWCPSshClient.OptionsFrom(Connection.URL, Login, SshSubsystemOf(Connection) ?? "", subprotocols, PingEvery: SshPingEvery),
+                                    WWCPSshClient.OptionsFrom(Connection.URL, Login, SshSubsystemOf(Connection) ?? "", subprotocols, PingEvery: SshPingEvery)
+                                        with { RequireSubprotocol = ConnectingOf(Connection).RequiresSubprotocol },
                                     ConnectAs: WWCPSshClient.ConnectAsFrom(Connection.URL)
                                 );
 

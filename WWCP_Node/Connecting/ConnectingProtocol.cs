@@ -199,6 +199,20 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
+        #region RequiresSubprotocol
+
+        /// <summary>
+        /// Whether a connection is ended where its server agrees on none of the
+        /// subprotocols offered, as nobody says then what is spoken. The networking
+        /// node of the protocol holds its own WebSockets to it; this is what
+        /// connections over ssh:// and the connection test go by. No, unless the
+        /// protocol says so.
+        /// </summary>
+        public virtual Boolean RequiresSubprotocol
+            => false;
+
+        #endregion
+
         #region SshSubsystem / ConnectOverSSH(Connection, NetworkingNode, Login, SshConnection, CancellationToken)
 
         /// <summary>
