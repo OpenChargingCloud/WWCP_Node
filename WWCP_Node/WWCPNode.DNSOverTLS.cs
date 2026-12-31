@@ -93,6 +93,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// </summary>
         public static readonly TimeSpan DNSOverTLSHandshakeTimeout = TimeSpan.FromSeconds(10);
 
+        /// <summary>
+        /// How long a client of this node may take for it: <see cref="DNSOverTLSHandshakeTimeout"/>,
+        /// unless a test on a busy machine says otherwise.
+        /// </summary>
+        internal TimeSpan DNSOverTLSHandshakeWithin { get; set; } = DNSOverTLSHandshakeTimeout;
+
         private readonly SemaphoreSlim                                    dnsOverTLSLock          = new (1, 1);
         private          DNSOverTLSConfiguration                          dnsOverTLS              = new ();
         private volatile Boolean                                          dnsOverTLSStarted;
@@ -705,7 +711,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
                         return;
 
                     using var handshake = CancellationTokenSource.CreateLinkedTokenSource(asked.Token);
-                    handshake.CancelAfter(DNSOverTLSHandshakeTimeout);
+                    handshake.CancelAfter(node.DNSOverTLSHandshakeWithin);
 
                     await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                                                             ServerCertificateContext        = certificateContext,

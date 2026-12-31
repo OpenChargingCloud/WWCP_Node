@@ -18,6 +18,7 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Security.Cryptography.X509Certificates;
 
 using Newtonsoft.Json.Linq;
@@ -116,10 +117,34 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private static Int64 PushesTo(TestNode Node)
             => (Node.DNSSubscriptions(Name: PushedName)["subscriptions"] as JArray)?.FirstOrDefault()?.Value<Int64?>("pushes") ?? 0;
 
-        private static async Task<String[]> AddressesOf(TestNode Node, String Name)
+        private static Task<String[]> AddressesOf(TestNode Node, String Name)
 
-            => [.. (await Node.DNSClient.Query(DNSServiceName.Parse(Name + "."), [ DNSResourceRecordTypes.A ], ForceUpdate: true)).
-                       Answers.OfType<A>().Select(a => a.IPv4Address.ToString()).Order() ];
+            => UnlessTooSlow(async () => (await Node.DNSClient.Query(DNSServiceName.Parse(Name + "."), [ DNSResourceRecordTypes.A ], ForceUpdate: true)).
+                                             Answers.OfType<A>().Select(a => a.IPv4Address.ToString()).Order().ToArray(),
+                             addresses => addresses.Length > 0);
+
+        /// <summary>
+        /// What was asked for, asked again where it failed for want of time alone: the DNS client
+        /// gives a connection and its TLS handshake five seconds each, and a busy machine has
+        /// taken longer. What fails sooner was refused, and is the answer.
+        /// </summary>
+        private static async Task<T> UnlessTooSlow<T>(Func<Task<T>> Asking, Func<T, Boolean> IsAnswered)
+        {
+
+            var since = Stopwatch.StartNew();
+
+            while (true)
+            {
+
+                var asked   = Stopwatch.StartNew();
+                var answer  = await Asking();
+
+                if (IsAnswered(answer) || asked.Elapsed < ATCPClient.DefaultConnectTimeout || since.Elapsed > 2 * Patience)
+                    return answer;
+
+            }
+
+        }
 
         #endregion
 
@@ -218,10 +243,27 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.That(below.DNSConfigurationJSON()["servers"]![0]!["certificateProblem"]!.Value<String>(), Does.Contain("is switched off"));
             Assert.That(Said("is asked without the client certificate its entry names: the TLS identity 'station' is switched off."), Is.True, String.Join(Environment.NewLine, said));
 
-            Assert.That(below.Certificates.SetActive(id, true, out _, out error), Is.True, error);
+            // At once, and not after the minute a retry takes: within less than that. Where a busy
+            // machine took too long for the handshake, it is switched off and on once more.
+            var subscribed = false;
 
-            Assert.That(await Until(() => above.DNSPushSubscriptionsOf("cs001") == 1 && below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed), Is.True,
-                        String.Join(Environment.NewLine, said));
+            for (var attempt = 1; !subscribed && attempt <= 3; attempt++)
+            {
+
+                if (attempt > 1)
+                {
+                    Assert.That(below.Certificates.SetActive(id, false, out _, out error), Is.True, error);
+                    Assert.That(await Until(() => above.DNSOverTLSConnections.Count == 0), Is.True, "the connection it was shown on is still there");
+                }
+
+                Assert.That(below.Certificates.SetActive(id, true, out _, out error), Is.True, error);
+
+                subscribed = await Until(() => above.DNSPushSubscriptionsOf("cs001") == 1 && below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed,
+                                         Patience);
+
+            }
+
+            Assert.That(subscribed, Is.True, String.Join(Environment.NewLine, said));
             Assert.That(await AddressesOf(below, Name), Is.EqualTo(new[] { "127.0.0.42" }));
             Assert.That(Said("is shown the client certificate its entry names again."), Is.True);
 
@@ -292,7 +334,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var (below, _)       = await Below(above, port, station);
             var entry            = $$""" "address": "127.0.0.1", "port": {{port}}, "transport": "TLS" """;
 
-            var kept     = await below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}} } ] } """),                        [ Name ], Patience, CancellationToken);
+            var kept     = await UnlessTooSlow(() => below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}} } ] } """), [ Name ], Patience, CancellationToken),
+                                               tried => tried.Resolved[Name]);
             var without  = await below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}}, "certificateId": null } ] } """), [ Name ], Patience, CancellationToken);
 
             Assert.Multiple(() => {

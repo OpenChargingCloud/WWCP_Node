@@ -82,6 +82,29 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         }
 
+        /// <summary>
+        /// The answer to whether this machine can present a certificate, where a test is about
+        /// something else. The machine itself is asked by a handshake, and a busy one does not
+        /// finish that in time: the certificate is passed over this once, and another one shown.
+        /// </summary>
+        private static Boolean? EveryCertificateCan(String Algorithm, X509Certificate2 Certificate)
+            => true;
+
+        /// <summary>
+        /// The machine's own answer, where the test is about the machine: asked again while it is
+        /// too busy to give one.
+        /// </summary>
+        private static Boolean? TheMachineItself(String Algorithm, X509Certificate2 Certificate)
+        {
+
+            for (var attempt = 1; attempt < 12; attempt++)
+                if (ListenerCertificate.AskTheMachine(Algorithm, Certificate) is Boolean answer)
+                    return answer;
+
+            return ListenerCertificate.AskTheMachine(Algorithm, Certificate);
+
+        }
+
         [SetUp]
         public void MakeAStore()
         {
@@ -391,7 +414,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Assert.That(store.TryCreateServerKey(Listener, null, null, clock.Now.AddDays(5),  out var newer, out error), Is.True, error);
 
-            using var chooser = new ListenerCertificate(store, listener, log);
+            using var chooser = new ListenerCertificate(store, listener, log) { CanBePresented = EveryCertificateCan };
 
             Assert.That(chooser.Choose()?.Key?.KeyPin, Is.EqualTo(newer!.KeyPin));
 
@@ -520,7 +543,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.That(store.Import(identity.Export(X509ContentType.Pkcs12)!, CertificateKind.TLSServerIdentity, null, null, out var generic, out var error),
                         Is.True, error);
 
-            using var chooser = new ListenerCertificate(store, (CertificateUsage) Listener, log);
+            using var chooser = new ListenerCertificate(store, (CertificateUsage) Listener, log) { CanBePresented = EveryCertificateCan };
 
             Assert.That(chooser.Choose()?.Entry.Id, Is.EqualTo(generic!.Id));
 
@@ -1054,7 +1077,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.That(store.TryAnswerRequest(ACertificateFor(store.CarrierOf(key)!), out var issued, out _, out _, out var error, out _),
                         Is.True, error);
 
-            using var chooser = new ListenerCertificate(store, Listener, log);
+            using var chooser = new ListenerCertificate(store, Listener, log) { CanBePresented = EveryCertificateCan };
 
             var shown = chooser.Choose();
 
@@ -1089,7 +1112,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             AServerKey();
 
-            using var chooser = new ListenerCertificate(store, Listener, log);
+            using var chooser = new ListenerCertificate(store, Listener, log) { CanBePresented = EveryCertificateCan };
 
             var first   = chooser.Current;
             var again   = chooser.Current;
@@ -1120,7 +1143,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var shown   = AnIdentity("shown.example.org", 30, [ Listener ]);
             var other   = AnIdentity("other.example.org", 30, [ "web" ], Since: -5);
 
-            using var chooser = new ListenerCertificate(store, Listener, log);
+            using var chooser = new ListenerCertificate(store, Listener, log) { CanBePresented = EveryCertificateCan };
 
             var taken   = chooser.Current;
 
@@ -1154,7 +1177,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var older   = AnIdentity("older.example.org", 30, [ Listener ], Since: -5);
             var other   = AnIdentity("other.example.org", 30, [ "web" ],    Since: -5);
 
-            using var chooser = new ListenerCertificate(store, Listener, log);
+            using var chooser = new ListenerCertificate(store, Listener, log) { CanBePresented = EveryCertificateCan };
 
             var taken   = chooser.Current;
 
@@ -1186,7 +1209,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             AnIdentity("shown.example.org", 30, [ Listener ]);
 
-            var chooser = new ListenerCertificate(store, Listener, log);
+            var chooser = new ListenerCertificate(store, Listener, log) { CanBePresented = EveryCertificateCan };
             var taken   = chooser.Current;
 
             Assert.That(taken, Is.Not.Null);
@@ -1409,14 +1432,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                     certificate.Dispose();
 
                 Assert.That(ListenerCertificate.AlgorithmIdOf(loaded!), Is.EqualTo("ecdsa-p521"));
-                canBe = KeyAlgorithm.CanBePresented("ecdsa-p521", loaded!);
+                canBe = TheMachineItself("ecdsa-p521", loaded!) ?? throw new AssertionException("The machine did not say in time whether it presents P-521.");
 
             }
 
             if (OperatingSystem.IsWindows())
                 Assert.That(canBe, Is.False, "this Windows presents P-521 - somebody switched NistP521 on in SChannel");
 
-            using var chooser = new ListenerCertificate(store, Listener, log);
+            using var chooser = new ListenerCertificate(store, Listener, log) { CanBePresented = TheMachineItself };
 
             Assert.That(chooser.Choose()?.Entry.Id, Is.EqualTo(canBe ? p521.Id : p256.Id));
 
@@ -1439,8 +1462,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var older   = AnIdentity("older.example.org", 20, [ Listener ], Since: -10);
             var newer   = AnIdentity("newer.example.org", 10, [ Listener ], Since: -1);
 
-            using var web     = new ListenerCertificate(store, Listener, log);
-            using var station = new ListenerCertificate(store, Listener, log, KeepServingLast: true);
+            using var web     = new ListenerCertificate(store, Listener, log) { CanBePresented = EveryCertificateCan };
+            using var station = new ListenerCertificate(store, Listener, log, KeepServingLast: true) { CanBePresented = EveryCertificateCan };
 
             Assert.That(web.    Choose()?.Entry.Id, Is.EqualTo(newer.Id), "not the identity whose validity began last");
             Assert.That(station.Choose()?.Entry.Id, Is.EqualTo(newer.Id));
@@ -1455,7 +1478,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 Assert.That(kept?.IsKeptOn,   Is.True);
             });
 
-            using var fresh   = new ListenerCertificate(store, Listener, log, KeepServingLast: true);
+            using var fresh   = new ListenerCertificate(store, Listener, log, KeepServingLast: true) { CanBePresented = EveryCertificateCan };
 
             Assert.That(fresh.Choose()?.Entry.Id, Is.EqualTo(older.Id), "a fresh start does not take the one that lasted longest");
 

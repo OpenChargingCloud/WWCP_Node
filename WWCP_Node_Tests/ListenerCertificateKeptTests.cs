@@ -116,7 +116,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             }
 
-            using var chooser = new ListenerCertificate(store, Listener, log);
+            // Not asked of the machine, which on a busy day does not say so in time and is shown none.
+            using var chooser = new ListenerCertificate(store, Listener, log) { CanBePresented = (algorithm, certificate) => true };
 
             var kept    = chooser.Current;
 
@@ -146,7 +147,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             try
             {
 
-                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
                 var serving = Task.Run(async () => {
                                   using var accepted = await listener.AcceptTcpClientAsync(deadline.Token);

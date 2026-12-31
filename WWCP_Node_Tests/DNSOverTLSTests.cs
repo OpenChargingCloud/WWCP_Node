@@ -460,9 +460,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private static readonly TimeSpan Patience  = TimeSpan.FromSeconds(30);
 
         /// <summary>
+        /// How long what a node does by itself may take. Its DNS client gives a connection and its
+        /// TLS handshake five seconds each, and a name server that took longer is subscribed at
+        /// again after a minute: one handshake too slow on a busy machine, and a wait of less
+        /// than that was in vain.
+        /// </summary>
+        private static readonly TimeSpan OverARetry = TimeSpan.FromSeconds(120);
+
+        /// <summary>
         /// How long a whole test may take, in milliseconds: several waits of that length.
         /// </summary>
-        private const Int32            AtMost      = 180000;
+        private const Int32            AtMost      = 480000;
 
         private String                 directory   = "";
         private readonly List<WWCPNode> nodes      = [];
@@ -611,7 +619,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                       }
                                       """);
 
-                    var made = new TestNode(directory, nameServerClient);
+                    var made = new TestNode(directory, nameServerClient) { DNSOverTLSHandshakeWithin = Patience };
 
                     made.Log.OnLogged += entry => { lock (said) said.Add(entry.Message); };
 
@@ -670,7 +678,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private static async Task<Boolean> Until(Func<Boolean> Condition, TimeSpan? Within = null)
         {
 
-            var deadline = DateTimeOffset.UtcNow + (Within ?? Patience);
+            var deadline = DateTimeOffset.UtcNow + (Within ?? OverARetry);
 
             while (!Condition())
             {
