@@ -105,6 +105,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.TestKit
                 Assert.That(preflight.Error,                                  Is.Null);
                 Assert.That(preflight.Resolved.Keys,                          Is.EqualTo(new[] { "csms.example.org" }));
                 Assert.That(preflight.Resolves("CSMS.example.org"),           Is.False);
+                Assert.That(preflight.GotNoAnswer("CSMS.example.org"),        Is.False, "nobody was to be asked: that is an answer");
                 Assert.That(preflight.Judgements,                             Is.Empty);
                 Assert.That(Node.DNSConfigurationJSON()["enabled"]?.Value<Boolean>(), Is.True, "nothing was put into effect");
             });
@@ -172,6 +173,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.TestKit
             Assert.Multiple(() => {
                 Assert.That(preflight.Error,                                  Is.Null);
                 Assert.That(preflight.Resolves("csms.example.org"),           Is.False);
+                Assert.That(preflight.GotNoAnswer("CSMS.example.org"),        Is.True, "nobody answered for it");
                 Assert.That(watch.Elapsed,                                    Is.LessThan(TimeSpan.FromSeconds(10)));
                 Assert.That(ServersNow(),                                     Is.EqualTo(before), "the node keeps its own servers");
             });

@@ -41,9 +41,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
     /// <param name="Resolved">Every name asked, and whether it resolved to an address.</param>
     /// <param name="Judgements">What was made of the certificates of the name servers asked over TLS or HTTPS, in the order they were asked.</param>
     /// <param name="Error">Why the configuration could not be asked at all: the one sentence a save of it would have been refused with.</param>
+    /// <param name="Unanswered">The names among them that did not resolve because no name server answered: they may resolve, only nobody said so. Not those a name server answered to have no address, those nobody was to be asked for, and those whose name servers were all refused for their certificates - those do not resolve.</param>
     public sealed record DNSPreflight(IReadOnlyDictionary<String, Boolean>  Resolved,
                                       IReadOnlyList<ServerJudgement>        Judgements,
-                                      String?                               Error   = null)
+                                      String?                               Error        = null,
+                                      IReadOnlyCollection<String>?          Unanswered   = null)
     {
 
         /// <summary>
@@ -53,6 +55,25 @@ namespace cloud.charging.open.protocols.WWCP.Node
         public Boolean Resolves(String Name)
 
             => Resolved.Any(name => String.Equals(name.Key, Name, StringComparison.OrdinalIgnoreCase) && name.Value);
+
+        /// <summary>
+        /// Whether no name server answered for the given name, so that nothing
+        /// is known about it.
+        /// </summary>
+        /// <param name="Name">A name that was asked, in any case.</param>
+        public Boolean GotNoAnswer(String Name)
+
+            => Unanswered?.Contains(Name, StringComparer.OrdinalIgnoreCase) == true;
+
+        /// <summary>
+        /// Whether the given name resolved, or may resolve for all that is
+        /// known: what must not be lost is not given up for a name server that
+        /// was slow for a moment.
+        /// </summary>
+        /// <param name="Name">A name that was asked, in any case.</param>
+        public Boolean MayResolve(String Name)
+
+            => Resolves(Name) || GotNoAnswer(Name);
 
     }
 
@@ -109,6 +130,11 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// a server over OCPP there would only be waited for until the time is
         /// up. It is not asked at all, and what only it would resolve does not
         /// resolve here (white paper "DNS over OCPP", section 7.2).
+        /// </para>
+        /// <para>
+        /// A name no name server answered for in time is said to have got no
+        /// answer (<see cref="DNSPreflight.GotNoAnswer"/>), which is not the
+        /// same as not to resolve: the next time it may.
         /// </para>
         /// </remarks>
         /// <param name="Section">A change of the "dns" section, in the shape of the configuration file.</param>
@@ -182,6 +208,10 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             var judged   = new ConcurrentQueue<ServerJudgement>();
 
+            // The servers refused for their certificates, which is an answer
+            // of its own: asked again, they would be refused again.
+            var refused  = new ConcurrentDictionary<String, Boolean>(StringComparer.OrdinalIgnoreCase);
+
             // The servers on the connection of an SSH peer, by the host that
             // connection is connected to by: none of them is asked for that name.
             // The same for a server over a connection of this node: it cannot
@@ -232,6 +262,9 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                                        judged.Enqueue(judgement);
 
+                                       if (!judgement.Accepted)
+                                           refused.TryAdd(NameOf(server), true);
+
                                        return judgement.Accepted
                                                   ? TLSValidationResult.Success()
                                                   : TLSValidationResult.Failed(judgement.Steps.LastOrDefault(step => step.Level == "error").Text
@@ -246,49 +279,67 @@ namespace cloud.charging.open.protocols.WWCP.Node
             using var within = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
             within.CancelAfter(Within);
 
-            async Task<(String Name, Boolean Resolved)> Resolve(String Name)
+            async Task<(String Name, Boolean Resolved, Boolean Unanswered)> Resolve(String Name)
             {
 
                 if (!DNSServiceName.TryParse(Name, out var serviceName, out _))
-                    return (Name, false);
+                    return (Name, false, false);
 
                 // Without the servers that name carries: with none left, it
                 // resolves nowhere.
                 var others  = servers.Where(server => !CarriedBy(server, Name)).ToArray();
 
                 if (others.Length == 0)
-                    return (Name, false);
+                    return (Name, false, false);
 
                 using var without = others.Length < servers.Count
                                         ? ClientAsking(others)
                                         : null;
 
-                try
+                // Each type on its own: put together as one, an answer that there
+                // is no IPv6 address would hide that nobody answered for the
+                // IPv4 address.
+                async Task<DNSInfo?> Ask(DNSResourceRecordTypes Type)
                 {
-
-                    var answer = await (without ?? client).Query(serviceName,
-                                                                 [ DNSResourceRecordTypes.A, DNSResourceRecordTypes.AAAA ],
-                                                                 ForceUpdate:        true,
-                                                                 CancellationToken:  within.Token).ConfigureAwait(false);
-
-                    return (Name, answer.ResponseCode == DNSResponseCodes.NoError &&
-                                  answer.Answers.Any(record => record.Type is DNSResourceRecordTypes.A or DNSResourceRecordTypes.AAAA));
-
+                    try
+                    {
+                        return await (without ?? client).Query(serviceName,
+                                                               [ Type ],
+                                                               ForceUpdate:        true,
+                                                               CancellationToken:  within.Token).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Not answered in time, or not at all: the judgements
+                        // say why where a certificate was the reason.
+                        return null;
+                    }
                 }
-                catch
-                {
-                    // Not answered in time, or not at all: either way it did
-                    // not resolve, and the judgements say why where a
-                    // certificate was the reason.
-                    return (Name, false);
-                }
+
+                var answers     = await Task.WhenAll(Ask(DNSResourceRecordTypes.A),
+                                                     Ask(DNSResourceRecordTypes.AAAA)).ConfigureAwait(false);
+
+                var resolves    = answers.Any(answer => answer?.ResponseCode == DNSResponseCodes.NoError &&
+                                                        answer.Answers.Any(record => record.Type is DNSResourceRecordTypes.A or DNSResourceRecordTypes.AAAA));
+
+                // A server that failed to find out (SERVFAIL) did not answer
+                // the question either; the client reports a timeout and a
+                // connection that failed with the same response code. That
+                // there is no such name is an answer for both types.
+                var unanswered  = !resolves &&
+                                  !answers.Any(answer => answer?.ResponseCode == DNSResponseCodes.NameError) &&
+                                   answers.Any(answer => answer is null || !answer.IsValid || answer.ResponseCode == DNSResponseCodes.ServerFailure) &&
+                                  !others. All(server => refused.ContainsKey(NameOf(server)));
+
+                return (Name, resolves, unanswered);
 
             }
 
             var resolved = await Task.WhenAll(names.Select(Resolve)).ConfigureAwait(false);
 
             return new DNSPreflight(resolved.ToDictionary(name => name.Name, name => name.Resolved, StringComparer.OrdinalIgnoreCase),
-                                    [.. judged]);
+                                    [.. judged],
+                                    Unanswered:  [.. resolved.Where(name => name.Unanswered).Select(name => name.Name)]);
 
         }
 

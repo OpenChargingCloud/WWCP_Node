@@ -300,7 +300,10 @@ encrypted server and a save of `"servers": null` where the servers the node
 was started with are in clear text, as the operating system's are. The
 change line says what is no longer asked: `encrypted only = True, not asking
 udp://192.168.1.1:53`. The pre-flight of a change (`ResolveWithAsync`) asks
-as the change would, and refuses what it would refuse.
+as the change would, and refuses what it would refuse. It says apart which
+names do not resolve and which no name server answered for in time: the
+latter may well resolve, so whoever holds on to a name should not give it up
+for one of them.
 
 A name server reached over TLS or HTTPS shows a certificate, and is judged by
 it at every handshake the way a time server is at its key exchange - see

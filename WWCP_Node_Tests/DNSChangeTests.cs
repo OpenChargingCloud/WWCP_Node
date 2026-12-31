@@ -531,9 +531,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                               );
 
                 var now     = await node.ResolveWithAsync(new JObject(),                             [ "csms.example.test" ], TimeSpan.FromSeconds(5));
-                var back    = await node.ResolveWithAsync(JObject.Parse("""{ "servers": null }"""),  [ "csms.example.test" ], TimeSpan.FromSeconds(5));
+                var back    = await node.ResolveWithAsync(JObject.Parse("""{ "servers": null }"""),  [ "csms.example.test", "nobody.example.test" ], TimeSpan.FromSeconds(5));
+                var cutOff  = await node.ResolveWithAsync(new JObject(),                             [ "csms.example.test" ], TimeSpan.FromMilliseconds(200));
 
                 Assert.Multiple(() => {
+                    Assert.That(now.   GotNoAnswer("csms.example.test"),              Is.True,  "its server's time was up");
+                    Assert.That(cutOff.GotNoAnswer("csms.example.test"),              Is.True,  "the time of the dry run was up");
+                    Assert.That(back.  GotNoAnswer("csms.example.test"),              Is.False, "it was answered for");
+                    Assert.That(back.  Resolves   ("nobody.example.test"),            Is.False);
+                    Assert.That(back.  GotNoAnswer("nobody.example.test"),            Is.False, "that there is no such name is an answer");
                     Assert.That(now. Resolves("csms.example.test"),                   Is.False, "the file's server answers nobody");
                     Assert.That(back.Resolves("csms.example.test"),                   Is.True,  "the one it was started with knows the name");
                     Assert.That(Addresses(node.DNSConfigurationJSON()),               Is.EqualTo(new[] { "192.0.2.1" }), "a dry run");
@@ -543,6 +549,82 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             finally
             {
                 await started.Stop();
+            }
+
+        }
+
+        #endregion
+
+        #region ANameOnlyHalfAnsweredForGotNoAnswer()
+
+        /// <summary>
+        /// Answers for every type but A, and not a word to that one.
+        /// </summary>
+        private sealed class SilentAboutA(IDNSRequestHandler Zone) : IDNSRequestHandler
+        {
+
+            public Task<DNSResponse?> ProcessDNSRequest(DNSPacket          Request,
+                                                        CancellationToken  CancellationToken = default)
+
+                => Request.Questions.First().QueryType == DNSResourceRecordTypes.A
+                       ? Task.FromResult<DNSResponse?>(null)
+                       : Zone.ProcessDNSRequest(Request, CancellationToken);
+
+        }
+
+        /// <summary>
+        /// A name server that says a name has no IPv6 address, and does not
+        /// answer in time for its IPv4 address, did not say that the name does
+        /// not resolve: the dry run tells it got no answer.
+        /// </summary>
+        [Test]
+        public async Task ANameOnlyHalfAnsweredForGotNoAnswer()
+        {
+
+            var server = new DNSServer(
+                             new SilentAboutA(
+                                 new AuthoritativeDNSRequestHandler(
+                                     new InMemoryDNSZone().
+                                         Add(new A(
+                                                 DomainName. Parse("csms.example.test."),
+                                                 DNSQueryClasses.IN,
+                                                 TimeSpan.   FromMinutes(5),
+                                                 IPv4Address.Parse("127.0.0.42")
+                                             ))
+                                 )
+                             ),
+                             new DNSServerOptions {
+                                 EnableUDPUnicast    = false,
+                                 EnableUDPMulticast  = false,
+                                 EnableTCPUnicast    = true,
+                                 TCPUnicastSocket    = new IPSocket(IPv4Address.Localhost, IPPort.Parse(0))
+                             }
+                         );
+
+            await server.Start();
+
+            try
+            {
+
+                await using var node = Node();
+
+                var half = await node.ResolveWithAsync(JObject.Parse($$"""
+                                                           { "servers": [ { "address": "127.0.0.1", "port": {{server.ActiveTCPUnicastSocket!.Value.Port.ToUInt16()}}, "transport": "TCP", "queryTimeoutSeconds": 1 } ], "maxRetries": 0 }
+                                                           """),
+                                                       [ "csms.example.test", "nobody.example.test" ],
+                                                       TimeSpan.FromSeconds(5));
+
+                Assert.Multiple(() => {
+                    Assert.That(half.Resolves   ("csms.example.test"),     Is.False);
+                    Assert.That(half.GotNoAnswer("csms.example.test"),     Is.True,  "nobody said anything about its IPv4 address");
+                    Assert.That(half.Resolves   ("nobody.example.test"),   Is.False);
+                    Assert.That(half.GotNoAnswer("nobody.example.test"),   Is.False, "no such name is an answer for every type");
+                });
+
+            }
+            finally
+            {
+                await server.Stop();
             }
 
         }

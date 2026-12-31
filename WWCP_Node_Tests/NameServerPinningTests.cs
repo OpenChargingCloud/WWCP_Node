@@ -705,6 +705,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.Multiple(() => {
                 Assert.That(with.   Resolves("api.example.test"),                      Is.True);
                 Assert.That(without.Resolves("api.example.test"),                      Is.False);
+                Assert.That(without.GotNoAnswer("api.example.test"),                   Is.False, "a server refused for its certificate is refused the next time as well");
                 Assert.That(without.Judgements.Select(judgement => judgement.Outcome), Has.All.EqualTo("untrusted"));
                 Assert.That(node.Certificates.ByFingerprint(Fingerprint(certificate)), Is.Not.Null, "nothing was deleted");
             });
