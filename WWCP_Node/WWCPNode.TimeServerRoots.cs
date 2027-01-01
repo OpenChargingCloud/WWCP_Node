@@ -138,9 +138,28 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// the legal time - see <see cref="TimeServerRootLoss"/>.
         /// </summary>
         /// <param name="Root">The root, as the store keeps it.</param>
-        /// <param name="HeldToStays">True where the root stays in the store for other services: a server held to it by its pins is still anchored at it, whatever it is kept for.</param>
+        /// <param name="HeldToStays">True where the root stays in the store for other services: a server held to it by its pins is still anchored at it, whatever it is kept for - unless it is held to a group of roots as well, which the root is no longer of.</param>
         public TimeServerRootLoss TimeServersWithout(CertificateEntry  Root,
                                                      Boolean           HeldToStays = false)
+
+            => TimeServersAfter(Root,
+                                HeldToStays,
+                                [.. (Root.Usages ?? []).Where(usage => !IsNTSUsage(usage.ToString()))]);
+
+        #endregion
+
+        #region (private) TimeServersAfter(Root, Stays, UsagesAfter)
+
+        /// <summary>
+        /// What a change of the given root would do to the legal time - see
+        /// <see cref="TimeServerRootLoss"/>.
+        /// </summary>
+        /// <param name="Root">The root, as the store keeps it.</param>
+        /// <param name="Stays">Whether it would be in the store afterwards, and switched on.</param>
+        /// <param name="UsagesAfter">What it would be for afterwards, where it stays; null for every use.</param>
+        private TimeServerRootLoss TimeServersAfter(CertificateEntry                  Root,
+                                                    Boolean                           Stays,
+                                                    IReadOnlyList<CertificateUsage>?  UsagesAfter)
         {
 
             var group = LegalTime;
@@ -173,7 +192,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
                 now.Add(host.Trimmed);
 
-                if (BelievedWithout(host, Root, HeldToStays))
+                if (BelievedAfter(host, Root, Stays, UsagesAfter))
                     then.Add(host.Trimmed);
                 else
                     lost.Add(host.Trimmed);
@@ -202,30 +221,45 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
         #endregion
 
-        #region (private) BelievedWithout(Hostname, Root, HeldToStays)
+        #region (private) AnchorsTimeServerAfter(Pins, Root, UsagesAfter)
+
+        /// <summary>
+        /// Whether a root that stays in the store for the given usages may
+        /// still vouch for a time server held to these pins - see
+        /// <see cref="AnchorsFor"/>: for one held to a group of roots where it
+        /// is marked for that group, and a pin of the root changes nothing of
+        /// it; for any other where it is for the time servers, for
+        /// every use, or what the server is held to.
+        /// </summary>
+        private Boolean AnchorsTimeServerAfter(ServerPins?                       Pins,
+                                               CertificateEntry                  Root,
+                                               IReadOnlyList<CertificateUsage>?  UsagesAfter)
+
+            => Pins?.RootGroup is String group
+                   ? UsagesAfter?.Contains(CertificateUsage.Parse(ServerPins.MarkOf(CertificateUsages.NTS, group))) == true
+                   : NTSUsagesOf(UsagesAfter).Contains(CertificateUsages.NTS) ||
+                     IsHeldTo(Pins, Root);
+
+        #endregion
+
+        #region (private) BelievedAfter(Hostname, Root, Stays, UsagesAfter)
 
         /// <summary>
         /// Whether a time server would still be believed with what it showed
-        /// last, were the root gone: judged again without a connection.
+        /// last, were the root gone or for these usages alone: judged again
+        /// without a connection.
         /// </summary>
-        private Boolean BelievedWithout(DomainName        Hostname,
-                                        CertificateEntry  Root,
-                                        Boolean           HeldToStays)
+        private Boolean BelievedAfter(DomainName                        Hostname,
+                                      CertificateEntry                  Root,
+                                      Boolean                           Stays,
+                                      IReadOnlyList<CertificateUsage>?  UsagesAfter)
         {
 
             var pins = PinsOf(Hostname)?.Pins;
 
-            // Held to it by its pins, and it stays in the store for others: a
-            // root a server is held to is believed whatever it is kept as.
-            if (HeldToStays && pins is not null && pins.Roots.Any(pinned => String.Equals(pinned, Root.Thumbprint, StringComparison.OrdinalIgnoreCase)))
+            // It vouches for the server afterwards as it does now.
+            if (Stays && AnchorsTimeServerAfter(pins, Root, UsagesAfter))
                 return true;
-
-            if (HeldToStays && pins is not null && pins.Roots.Any(ServerPins.IsKeyPin) && Certificates.TryLoad(Root, out var rootCertificate, out _))
-            {
-                using (rootCertificate)
-                    if (pins.Roots.Contains(ServerPins.KeyPinOf(rootCertificate), StringComparer.OrdinalIgnoreCase))
-                        return true;
-            }
 
             // Believed now and nothing known of what it showed: nothing to judge
             // it by, and a deletion is not refused on a guess.
@@ -312,7 +346,7 @@ namespace cloud.charging.open.protocols.WWCP.Node
         /// Asked only where the change takes something away from the time
         /// servers: a root switched off or deleted, or told it is for
         /// something else than "nts" and its groups ("ntsca-...") where it was
-        /// for them. A root told it is for every use loses nothing.
+        /// for them. A root told it is for every use is for none of the groups.
         /// </remarks>
         private String? TimeServersWouldLose(CertificateEntry                  Entry,
                                              Boolean                           ActiveAfter,
@@ -321,13 +355,12 @@ namespace cloud.charging.open.protocols.WWCP.Node
 
             var takenAway = !ActiveAfter
                                 ? Entry.IsActive
-                                : UsagesAfter is not null &&
-                                  NTSUsagesOf(Entry.Usages).Except(NTSUsagesOf(UsagesAfter), StringComparer.OrdinalIgnoreCase).Any();
+                                : NTSUsagesOf(Entry.Usages).Except(NTSUsagesOf(UsagesAfter), StringComparer.OrdinalIgnoreCase).Any();
 
             if (!takenAway)
                 return null;
 
-            return TimeServersWithout(Entry, HeldToStays: ActiveAfter).Refusal;
+            return TimeServersAfter(Entry, ActiveAfter, UsagesAfter).Refusal;
 
         }
 
@@ -341,8 +374,15 @@ namespace cloud.charging.open.protocols.WWCP.Node
             => Usages is null
                    ? [ CertificateUsages.NTS ]
                    : Usages.Select (usage => usage.ToString()).
-                            Where  (usage => usage == CertificateUsages.NTS ||
-                                             usage.StartsWith(ServerPins.MarkOf(CertificateUsages.NTS, ""), StringComparison.Ordinal));
+                            Where  (IsNTSUsage);
+
+        /// <summary>
+        /// Whether a usage is "nts" or the mark of one of its groups.
+        /// </summary>
+        private static Boolean IsNTSUsage(String Usage)
+
+            => Usage == CertificateUsages.NTS ||
+               Usage.StartsWith(ServerPins.MarkOf(CertificateUsages.NTS, ""), StringComparison.Ordinal);
 
         #endregion
 

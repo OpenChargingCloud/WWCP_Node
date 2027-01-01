@@ -305,6 +305,82 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
+        #region WhatIsSaidOfAChangeIsWhatComesOfIt(HeldTo, Before, After, Lost)
+
+        private const String None         = "";
+        private const String Fingerprint  = "fingerprint";
+        private const String Key          = "key";
+        private const String Group        = "group";
+
+        /// <summary>
+        /// Whether a change of what a root is for is refused is whether the one
+        /// server of the legal time would be believed no longer: asked before
+        /// the change, and seen by making it and judging the server again.
+        /// </summary>
+        /// <remarks>
+        /// A server held to a group of roots is anchored at the roots marked
+        /// for it alone: a pin of the root beside it narrows that and never
+        /// widens it, and a root told it is for every use is for no group.
+        /// </remarks>
+        /// <param name="HeldTo">What the server is held to: its root by its fingerprint or key, the group "a", or both.</param>
+        /// <param name="Before">What the root is for, separated by spaces.</param>
+        /// <param name="After">What it is told it is for; "*" for every use.</param>
+        /// <param name="Lost">Whether the server is lost by it.</param>
+        [TestCase(None,                       "nts dns",        "dns",      true)]
+        [TestCase(None,                       "nts ntsca-a",    "ntsca-a",  true)]
+        [TestCase(Fingerprint,                "nts dns",        "dns",      false)]
+        [TestCase(Key,                        "nts dns",        "dns",      false)]
+        [TestCase(Group,                      "ntsca-a dns",    "dns",      true)]
+        [TestCase(Group + " " + Fingerprint,  "ntsca-a dns",    "dns",      true)]
+        [TestCase(Group + " " + Key,          "ntsca-a dns",    "dns",      true)]
+        [TestCase(Group,                      "ntsca-a nts",    "nts",      true)]
+        [TestCase(Group + " " + Fingerprint,  "ntsca-a nts",    "nts",      true)]
+        [TestCase(Group,                      "ntsca-a",        "*",        true)]
+        [TestCase(Group + " " + Fingerprint,  "ntsca-a",        "*",        true)]
+        [TestCase(Group,                      "nts ntsca-a",    "ntsca-a",  false)]
+        [TestCase(Group + " " + Fingerprint,  "nts ntsca-a",    "ntsca-a",  false)]
+        [TestCase(Group,                      "ntsca-a ntsca-b", "ntsca-a", false)]
+        [TestCase(Group,                      "ntsca-a ntsca-b", "ntsca-b", true)]
+        public async Task WhatIsSaidOfAChangeIsWhatComesOfIt(String   HeldTo,
+                                                             String   Before,
+                                                             String   After,
+                                                             Boolean  Lost)
+        {
+
+            var held     = HeldTo.Split(' ');
+            var pins     = (held.Contains(Group)       ? """, "rootGroup": "a" """                                                    : "") +
+                           (held.Contains(Fingerprint) ? $$""", "rootFingerprint": "{{CertificateEntry.ThumbprintOf(caA)}}" """        : "") +
+                           (held.Contains(Key)         ? $$""", "rootFingerprint": "{{ServerPins.KeyPinOf(caA)}}" """                  : "");
+
+            await using var node = Node($$"""{ "servers": [ { "hostname": "{{ServerA.Trimmed}}"{{pins}} } ], "minServers": 1 }""");
+
+            var root     = Root(node, caA, Before.Split(' '));
+            var after    = After == "*" ? null : After.Split(' ');
+
+            Shown(node, ServerA, leafA);
+
+            var refusal  = node.WhatWouldLose(root, true, after?.Select(CertificateUsage.Parse).ToArray());
+
+            Assert.That(node.Certificates.SetUsages(root.Id, after, out _, out var error), Is.True, error);
+
+            using var chain = new X509Chain();
+
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+
+            var errors   = chain.Build(leafA) ? SslPolicyErrors.None : SslPolicyErrors.RemoteCertificateChainErrors;
+            var then     = node.JudgeTimeServer(ServerA, leafA, chain, errors);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(then.Accepted,        Is.EqualTo(!Lost),                 "what came of it: " + String.Join(" | ", then.Steps.Select(step => step.Text)));
+                Assert.That(refusal is not null,  Is.EqualTo(Lost),                  "what was said of it before: " + (refusal ?? "nothing"));
+                Assert.That(refusal ?? "",        Does.Contain(Lost ? ServerA.Trimmed : ""));
+            }
+
+        }
+
+        #endregion
+
         #region ARootOfTheMachineIsNoneOfTheNodesToTakeAway()
 
         /// <summary>
