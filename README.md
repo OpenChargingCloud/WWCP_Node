@@ -1035,6 +1035,19 @@ go of whenever the connections or the logins change: its connection switched
 off, of the other binding now, under another name, over the other transport,
 or its login no longer letting it in.
 
+At every port, whoever is in by what is taken away is let go of as well - a
+partner whose connection is written down, and anybody else the kind lets in,
+such as a charging station at a CSMS. `WebSocketSignIns` keeps what each
+connection was let in by, and asks it again whenever the logins, their groups
+or the accepted chains change: a login removed or switched off, its password,
+its TOTP secret or the pin of its key removed, a group switched off or no
+longer allowing the way, the accepted chain removed or switched off. The
+connection is closed with 1008 (policy violation), and the log says why. A
+connection stays where nothing was taken away: its password is another one
+now, its certificate has expired since, or a key pin was listed for its login
+beside the chain it came in by. All of that is asked the next time it signs
+in.
+
 
 ## Connections to peers, whatever they carry
 

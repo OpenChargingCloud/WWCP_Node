@@ -17,7 +17,10 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 using org.GraphDefined.Vanaheimr.Illias;
@@ -363,6 +366,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                              checksRevocation()
                          );
 
+            // What the client sent beside its certificate is not had again: which
+            // chain it led to is kept, for as long as that one is accepted.
+            if (result.Accepted && result.AnchorId is String anchorId)
+                KeepChainLedTo(Certificate, anchorId);
+
             if (saysSignIns())
                 log.Log(
                     result.Accepted ? LogLevel.Debug : LogLevel.Warning,
@@ -605,6 +613,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             var from     = Connection.RemoteSocket.ToString();
             var tls      = overTLS();
 
+            // The way a credential on this port would be.
+            var way      = tls
+                               ? WebSocketClientAuthentication.HTTPAuthOverTLS
+                               : WebSocketClientAuthentication.HTTPAuthWithoutTLS;
+
             #region An address that guessed too often is told to wait
 
             // Whatever it comes with now - but for a client certificate, which
@@ -652,7 +665,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                     if (!GroupAllows(pinned, AuthMethod.KeyPin, WebSocketClientAuthentication.TLSClientCertificate, out var whyNot))
                         return Refuse(Connection, $"the WebSocket login '{pinned.Login}' {whyNot}");
 
-                    return LetIn(pinned.Login.ToString(), $"its key pin {keyPin}", Words.Authentication(WebSocketClientAuthentication.TLSClientCertificate));
+                    return LetIn(pinned.Login.ToString(), AuthMethod.KeyPin, $"its key pin {keyPin}", Words.Authentication(WebSocketClientAuthentication.TLSClientCertificate));
 
                 }
 
@@ -699,7 +712,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
                 }
 
-                return LetIn(who, "a certificate", Words.Authentication(WebSocketClientAuthentication.TLSClientCertificate), ByCertificate: Connection.ClientCertificate);
+                return LetIn(who, AuthMethod.Certificate, "a certificate", Words.Authentication(WebSocketClientAuthentication.TLSClientCertificate), ByCertificate: Connection.ClientCertificate);
 
             }
 
@@ -712,10 +725,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             #endregion
 
             #region Which way a credential on this port would be
-
-            var way = tls
-                          ? WebSocketClientAuthentication.HTTPAuthOverTLS
-                          : WebSocketClientAuthentication.HTTPAuthWithoutTLS;
 
             if (!allowed.Contains(way))
                 return Refuse(
@@ -762,7 +771,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 if (!GroupAllows(login, method, way, out var why))
                     return Refuse(Connection, $"the WebSocket login '{id}' {why}");
 
-                return LetIn(id, method == AuthMethod.TOTP ? "a one-time password, as its password" : "a password",
+                return LetIn(id, method, method == AuthMethod.TOTP ? "a one-time password, as its password" : "a password",
                              Words.Authentication(way) +
                              (tls ? "" : ", on an unencrypted port, so what it signed in with crossed the network in the clear"));
 
@@ -799,7 +808,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 if (!GroupAllows(login, AuthMethod.TOTP, way, out var why))
                     return Refuse(Connection, $"the WebSocket login '{id}' {why}");
 
-                return LetIn(id, $"a one-time token{(bound ? " bound to its connection" : "")}",
+                return LetIn(id, AuthMethod.TOTP, $"a one-time token{(bound ? " bound to its connection" : "")}",
                              Words.Authentication(way) +
                              (tls ? "" : ", on an unencrypted port, so the token is replayable while it stands"));
 
@@ -829,7 +838,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 if (!GroupAllows(login, AuthMethod.TOTP, way, out var why))
                     return Refuse(Connection, $"the WebSocket login '{byPath}' {why}");
 
-                return LetIn(byPath, $"a one-time password{(bound ? " bound to its TLS session" : "")}",
+                return LetIn(byPath, AuthMethod.TOTP, $"a one-time password{(bound ? " bound to its TLS session" : "")}",
                              Words.Authentication(way) +
                              (tls ? "" : ", on an unencrypted port, so the token is replayable while it stands"));
 
@@ -872,7 +881,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             #endregion
 
-            #region (local) LetIn(LoginId, How, Detail, ByCertificate)
+            #region (local) LetIn(LoginId, Method, How, Detail, ByCertificate)
 
             // Let in under the given WebSocket login: as the back end whose
             // connection the other end makes comes under its name, or as one
@@ -881,6 +890,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             // in as that or not at all - only on its own path, and while it is
             // switched on - and the rest is the kind's to say.
             Task<HTTPResponse?> LetIn(String             LoginId,
+                                      AuthMethod         Method,
                                       String             How,
                                       String             Detail,
                                       X509Certificate2?  ByCertificate = null)
@@ -893,6 +903,25 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                     Logins.WhyMayNotComeInOver(WebSocketLogins.LoginOf(LoginId), protocol) is String notOver)
                 {
                     return Refuse(Connection, notOver);
+                }
+
+                // Kept before the kind hears of it: whatever is taken away from
+                // here on finds it.
+                if (Keep(Connection,
+                         new SignedIn(
+                             Server,
+                             LoginId,
+                             Method,
+                             Connection.ClientCertificate is not null
+                                 ? WebSocketClientAuthentication.TLSClientCertificate
+                                 : way,
+                             // One of its own: the connection's is gone with it.
+                             Connection.ClientCertificate is not null
+                                 ? X509CertificateLoader.LoadCertificate(Connection.ClientCertificate.RawData)
+                                 : null
+                         )) is String takenAway)
+                {
+                    return Refuse(Connection, takenAway);
                 }
 
                 var path     = NameOfPath(Connection.HTTPRequest);
@@ -941,54 +970,6 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             #endregion
 
-            #region (local) GroupAllows(Login, Method, Way, out Why)
-
-            // Whether the group of this login lets it in this way, on this
-            // way of the port.
-            Boolean GroupAllows(WebSocketLogin                 Login,
-                                AuthMethod                     Method,
-                                WebSocketClientAuthentication  Way,
-                                out String                     Why)
-            {
-
-                Why = "";
-
-                var group = Logins.GroupOf(Login);
-
-                // A login whose group has gone missing is refused rather than
-                // waved through: the group is what decides about it, and a
-                // decision that cannot be found is not a yes.
-                if (group is null)
-                {
-                    Why = $"belongs to the login group '{Login.GroupId}', which this {NodeNoun} does not have";
-                    return false;
-                }
-
-                if (!group.Enabled)
-                {
-                    Why = $"is in the login group '{group.Id}', which is switched off";
-                    return false;
-                }
-
-                if (!group.Allows(Method))
-                {
-                    Why = $"is in the login group '{group.Id}', which does not accept {Method.AsText()}";
-                    return false;
-                }
-
-                if (!group.Allows(Way))
-                {
-                    Why = $"is in the login group '{group.Id}', which does not accept {Way.ToText()} ({Words.Authentication(Way)})";
-                    return false;
-                }
-
-                return true;
-
-            }
-
-            #endregion
-
-
             #region (local) TurnAwayForNow(Connection, Because)
 
             // Turn away what signed in rightly, for now: 503 with a Retry-After,
@@ -996,6 +977,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             // against its address, as it guessed nothing.
             Task<HTTPResponse?> TurnAwayForNow(WebSocketServerConnection Connection, String Because)
             {
+
+                signedIn.Remove(Connection);
 
                 if (saysSignIns())
                     log.Info($"{Words.Who} at {Connection.RemoteSocket} was turned away for now: {Because}; it is asked to try again in {(Int64) Math.Ceiling(ASwitchedOffConnectionTriesAgainAfter.TotalSeconds)} s.",
@@ -1022,6 +1005,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
 
             Task<HTTPResponse?> Refuse(WebSocketServerConnection Connection, String Because)
             {
+
+                signedIn.Remove(Connection);
 
                 // A guess, where it came with something: counted against its
                 // address, by the node's sign-in brake.
@@ -1072,6 +1057,294 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 return Task.FromResult<HTTPResponse?>(refusal.AsImmutable);
 
             }
+
+        }
+
+        #endregion
+
+        #region (private) GroupAllows(Login, Method, Way, out Why)
+
+        /// <summary>
+        /// Whether the group of this login lets it in with this method, on
+        /// this way of the port.
+        /// </summary>
+        private Boolean GroupAllows(WebSocketLogin                 Login,
+                                    AuthMethod                     Method,
+                                    WebSocketClientAuthentication  Way,
+                                    out String                     Why)
+        {
+
+            Why = "";
+
+            var group = Logins.GroupOf(Login);
+
+            // A login whose group has gone missing is refused rather than
+            // waved through: the group is what decides about it, and a
+            // decision that cannot be found is not a yes.
+            if (group is null)
+            {
+                Why = $"belongs to the login group '{Login.GroupId}', which this {NodeNoun} does not have";
+                return false;
+            }
+
+            if (!group.Enabled)
+            {
+                Why = $"is in the login group '{group.Id}', which is switched off";
+                return false;
+            }
+
+            if (!group.Allows(Method))
+            {
+                Why = $"is in the login group '{group.Id}', which does not accept {Method.AsText()}";
+                return false;
+            }
+
+            if (!group.Allows(Way))
+            {
+                Why = $"is in the login group '{group.Id}', which does not accept {Way.ToText()} ({Words.Authentication(Way)})";
+                return false;
+            }
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region (private) SignedIn / Keep(Connection, SignedIn) / WhyNoLongerLetIn(SignedIn)
+
+        /// <summary>
+        /// What let a connection in: what is asked again once the logins or the
+        /// accepted chains change.
+        /// </summary>
+        /// <param name="Server">The server of the port it is in at.</param>
+        /// <param name="Login">The name it was let in under.</param>
+        /// <param name="Method">What it signed in with.</param>
+        /// <param name="Way">The way of the port it came on.</param>
+        /// <param name="Certificate">The certificate it signed in with, where it did.</param>
+        private sealed record SignedIn(AWebSocketEndpoint             Server,
+                                       String                         Login,
+                                       AuthMethod                     Method,
+                                       WebSocketClientAuthentication  Way,
+                                       X509Certificate2?              Certificate);
+
+        /// <summary>
+        /// Who is in, and by what. Held weakly: a connection that is gone is
+        /// gone from here as well.
+        /// </summary>
+        private readonly ConditionalWeakTable<WebSocketServerConnection, SignedIn>  signedIn          = [];
+
+        /// <summary>
+        /// The accepted chain the certificate of a handshake led to, and when
+        /// (in ticks of the process), by the fingerprint of the certificate.
+        /// Found with the certificates the client sent beside its own, which
+        /// nobody has any more afterwards.
+        /// </summary>
+        private readonly ConcurrentDictionary<String, (String Chain, Int64 At)>     chainsLedTo       = new (StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// How many of them there may be before those nobody is in by are
+        /// dropped.
+        /// </summary>
+        private volatile Int32                                                      tidyChainsLedToAt = 1000;
+
+        private static String FingerprintOf(X509Certificate2 Certificate)
+            => Certificate.GetCertHashString(HashAlgorithmName.SHA256);
+
+        /// <summary>
+        /// Keep which accepted chain the certificate of a handshake led to.
+        /// </summary>
+        private void KeepChainLedTo(X509Certificate2  Certificate,
+                                    String            Chain)
+        {
+
+            chainsLedTo[FingerprintOf(Certificate)] = (Chain, Environment.TickCount64);
+
+            if (chainsLedTo.Count <= tidyChainsLedToAt)
+                return;
+
+            var inUse = signedIn.Select(one => one.Value.Certificate).
+                                 OfType<X509Certificate2>().
+                                 Select(FingerprintOf).
+                                 ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            // A handshake of a moment ago may be about to sign in.
+            var before = Environment.TickCount64 - 300_000;
+
+            foreach (var ledTo in chainsLedTo)
+                if (ledTo.Value.At < before && !inUse.Contains(ledTo.Key))
+                    chainsLedTo.TryRemove(ledTo);
+
+            tidyChainsLedToAt = Math.Max(1000, 2 * chainsLedTo.Count);
+
+        }
+
+        /// <summary>
+        /// Keep what lets a connection in, and ask it once more: a change made
+        /// between the first answer and now found nobody here to let go of.
+        /// </summary>
+        /// <returns>Null where it may come in; why not otherwise.</returns>
+        private String? Keep(WebSocketServerConnection  Connection,
+                             SignedIn                   SignedIn)
+        {
+
+            signedIn.AddOrUpdate(Connection, SignedIn);
+
+            return WhyNoLongerLetIn(SignedIn);
+
+        }
+
+        /// <summary>
+        /// Why what let a connection in was taken away since - or null, where
+        /// it was not.
+        /// </summary>
+        /// <remarks>
+        /// Asked is what somebody took away: a login, its password, its TOTP
+        /// secret or the pin of its key, a group or what it allows, an accepted
+        /// chain. Not asked is what changed by itself or beside it: a
+        /// certificate that has expired since - its client may be getting the
+        /// next one over this very connection -, a password that is another
+        /// one now, a key pin listed for a login that came in by its chain.
+        /// The next time it signs in, all of that is asked.
+        /// </remarks>
+        private String? WhyNoLongerLetIn(SignedIn SignedIn)
+        {
+
+            if (protocolOf?.Invoke(SignedIn.Server) is ConnectionUse protocol &&
+                Logins.WhyMayNotComeInOver(WebSocketLogins.LoginOf(SignedIn.Login), protocol) is String notOver)
+            {
+                return notOver;
+            }
+
+            var known = Logins.TryGet(WebSocketLogins.LoginOf(SignedIn.Login), out var login);
+
+            if (known && !login!.Enabled)
+                return $"the WebSocket login '{SignedIn.Login}' is switched off here";
+
+            var method = SignedIn.Method;
+
+            #region A certificate: by its key pin, or by its chain
+
+            if (SignedIn.Certificate is X509Certificate2 certificate)
+            {
+
+                var pinned = Logins.FindKeyPin(KeyPin.FromCertificate(certificate));
+
+                if (pinned is not null)
+                {
+
+                    if (pinned.Login != WebSocketLogins.LoginOf(SignedIn.Login))
+                        return $"its key pin is the WebSocket login '{pinned.Login}''s now";
+
+                    method = AuthMethod.KeyPin;
+
+                }
+
+                else
+                {
+
+                    // Its pin was taken away: it may stay by its chain alone,
+                    // where that would let it in under the same name.
+                    if (method == AuthMethod.KeyPin &&
+                        (login?.HasKeyPin == true ||
+                         WebSocketLogins.LoginOf(NameIn(certificate)) != WebSocketLogins.LoginOf(SignedIn.Login)))
+                    {
+                        return $"its key pin {KeyPin.FromCertificate(certificate)} is no WebSocket login's any more";
+                    }
+
+                    if (!(chainsLedTo.TryGetValue(FingerprintOf(certificate), out var ledTo) && ClientTrust.IsEnabled(ledTo.Chain)) &&
+                        !ClientTrust.Validate(certificate, null, false).Accepted)
+                    {
+                        return "its certificate does not lead to an accepted chain any more";
+                    }
+
+                    method = AuthMethod.Certificate;
+
+                    // Without a login the chain is the whole of the decision.
+                    if (!known)
+                        return null;
+
+                }
+
+            }
+
+            #endregion
+
+            #region A password, or a one-time password
+
+            else
+            {
+
+                if (!known)
+                    return $"there is no WebSocket login '{SignedIn.Login}' any more";
+
+                if (method == AuthMethod.Basic && !login!.HasPassword)
+                    return $"the WebSocket login '{SignedIn.Login}' has no password any more";
+
+                if (method == AuthMethod.TOTP  && !login!.HasTOTP)
+                    return $"the WebSocket login '{SignedIn.Login}' has no one-time password any more";
+
+            }
+
+            #endregion
+
+            return GroupAllows(login!, method, SignedIn.Way, out var why)
+                       ? null
+                       : $"the WebSocket login '{SignedIn.Login}' {why}";
+
+        }
+
+        /// <summary>
+        /// The name in a client certificate: its common name, or its subject
+        /// where it has none.
+        /// </summary>
+        private static String NameIn(X509Certificate2 Certificate)
+        {
+            var named = Certificate.GetNameInfo(X509NameType.SimpleName, false);
+            return named.IsNullOrEmpty() ? Certificate.Subject : named;
+        }
+
+        #endregion
+
+        #region LetGoOfWhoIsNoLongerLetIn()
+
+        /// <summary>
+        /// Close the connection of everybody who is in by what was taken away
+        /// since: asked whenever the logins or the accepted chains change. Who
+        /// signs in is asked once, and a WebSocket stays open for weeks: without
+        /// this a client nobody trusts any more stays until it hangs up itself.
+        /// </summary>
+        /// <returns>How many were let go of.</returns>
+        public Int32 LetGoOfWhoIsNoLongerLetIn()
+        {
+
+            var letGo = 0;
+
+            foreach (var (connection, by) in signedIn.ToArray())
+            {
+
+                if (connection.IsClosed)
+                {
+                    signedIn.Remove(connection);
+                    continue;
+                }
+
+                if (WhyNoLongerLetIn(by) is not String why ||
+                    !signedIn.Remove(connection))
+                {
+                    continue;
+                }
+
+                log.Notice($"'{by.Login}' at {connection.RemoteSocket} is let go of: {why}.",
+                           AuthTags);
+
+                _ = connection.Close(WebSocketFrame.ClosingStatusCode.PolicyViolation, "No longer let in");
+
+                letGo++;
+
+            }
+
+            return letGo;
 
         }
 

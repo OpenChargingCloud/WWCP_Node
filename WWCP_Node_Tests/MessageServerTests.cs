@@ -49,7 +49,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
     /// node - for a protocol of messages that is OCPI here, as a roaming hub and
     /// an EMSP speak it, with wire names made up for the tests.
     /// </summary>
-    public class MessageServerTests
+    public partial class MessageServerTests
     {
 
         #region (class) TestNetworkingNode
@@ -303,10 +303,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #region (private static) Until(Condition)
 
-        private static async Task<Boolean> Until(Func<Boolean> Condition)
+        private static async Task<Boolean> Until(Func<Boolean> Condition, TimeSpan? Within = null)
         {
 
-            var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
+            var deadline = DateTimeOffset.UtcNow + (Within ?? TimeSpan.FromSeconds(10));
 
             while (!Condition())
             {

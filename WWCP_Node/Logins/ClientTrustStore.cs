@@ -171,6 +171,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         /// </summary>
         public event Action<LogLevel, String>? OnNotice;
 
+        /// <summary>
+        /// Which chains are accepted is another question now: one was added,
+        /// switched on or off, or taken away, or all were read again. Raised
+        /// after the change, with no lock of this store held.
+        /// </summary>
+        public event Action? OnChanged;
+
         #endregion
 
         #region NodeNoun
@@ -263,6 +270,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
         /// Read the directory again, from nothing.
         /// </summary>
         public void Reload()
+        {
+
+            ReadAgain();
+
+            OnChanged?.Invoke();
+
+        }
+
+        private void ReadAgain()
         {
 
             lock (updateLock)
@@ -480,6 +496,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 (Warnings.Count > 0 ? $" {String.Join(" ", Warnings)}" : "")
             );
 
+            OnChanged?.Invoke();
+
             return true;
 
         }
@@ -540,6 +558,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
                 );
 
             }
+
+            OnChanged?.Invoke();
 
             return true;
 
@@ -671,8 +691,24 @@ namespace cloud.charging.open.protocols.WWCP.Node.Logins
             if (Error is not null)
                 return false;
 
+            OnChanged?.Invoke();
+
             return true;
 
+        }
+
+        #endregion
+
+        #region IsEnabled(Id)
+
+        /// <summary>
+        /// Whether the given chain is here, and switched on.
+        /// </summary>
+        /// <param name="Id">The chain, as <see cref="ClientTrustResult.AnchorId"/> names it.</param>
+        public Boolean IsEnabled(String Id)
+        {
+            lock (updateLock)
+                return entries.TryGetValue(Id, out var entry) && entry.Enabled;
         }
 
         #endregion

@@ -488,12 +488,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
 
             }
 
-            this.Logins.OnChanged += () => {
+            this.Logins.OnChanged       += () => {
                 foreach (var server in WebSocketServers)
                     this.SignIns!.ApplyLogins(server);
+                WhoMayComeInChanged();
+            };
+
+            this.ClientTrust.OnChanged  += WhoMayComeInChanged;
+
+            // Whoever is in by what was taken away is let go of: over SSH and
+            // DNS over TLS, over a connection written down, and anybody else -
+            // a charging station at a node of OCPP.
+            void WhoMayComeInChanged()
+            {
                 Node.RecheckSSHSessions();
                 LoginsChanged();
-            };
+                this.SignIns!.LetGoOfWhoIsNoLongerLetIn();
+            }
 
             #endregion
 
@@ -1031,7 +1042,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Serving
         { }
 
         /// <summary>
-        /// The logins changed, and the servers of the port have them already.
+        /// The logins changed, and the servers of the port have them already -
+        /// or the accepted chains did.
         /// </summary>
         protected virtual void LoginsChanged()
         { }
