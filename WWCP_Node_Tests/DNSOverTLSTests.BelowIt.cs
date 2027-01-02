@@ -52,10 +52,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// node's certificate, has the given client certificate as a TLS identity, and
         /// subscribes to the name that is pushed.
         /// </summary>
-        private async Task<(TestNode Node, String IdentityId)> Below(TestNode          Above,
-                                                                     IPPort            Port,
-                                                                     X509Certificate2  Identity,
-                                                                     String            More   = "")
+        private async Task<(TestNode Node, String IdentityId)> Below(TestNode           Above,
+                                                                     IPPort             Port,
+                                                                     X509Certificate2   Identity,
+                                                                     String             More                = "",
+                                                                     CancellationToken  CancellationToken   = default)
         {
 
             var below  = Path.Combine(directory, "below");
@@ -102,7 +103,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 return made;
 
-            });
+            }, CancellationToken);
 
             return (node, id);
 
@@ -117,18 +118,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private static Int64 PushesTo(TestNode Node)
             => (Node.DNSSubscriptions(Name: PushedName)["subscriptions"] as JArray)?.FirstOrDefault()?.Value<Int64?>("pushes") ?? 0;
 
-        private static Task<String[]> AddressesOf(TestNode Node, String Name)
+        private static Task<String[]> AddressesOf(TestNode Node, String Name, CancellationToken CancellationToken)
 
-            => UnlessTooSlow(async () => (await Node.DNSClient.Query(DNSServiceName.Parse(Name + "."), [ DNSResourceRecordTypes.A ], ForceUpdate: true)).
+            => UnlessTooSlow(async () => (await Node.DNSClient.Query(DNSServiceName.Parse(Name + "."), [ DNSResourceRecordTypes.A ], ForceUpdate: true, CancellationToken: CancellationToken)).
                                              Answers.OfType<A>().Select(a => a.IPv4Address.ToString()).Order().ToArray(),
-                             addresses => addresses.Length > 0);
+                             addresses => addresses.Length > 0,
+                             CancellationToken);
 
         /// <summary>
         /// What was asked for, asked again where it failed for want of time alone: the DNS client
         /// gives a connection and its TLS handshake five seconds each, and a busy machine has
         /// taken longer. What fails sooner was refused, and is the answer.
         /// </summary>
-        private static async Task<T> UnlessTooSlow<T>(Func<Task<T>> Asking, Func<T, Boolean> IsAnswered)
+        private static async Task<T> UnlessTooSlow<T>(Func<Task<T>> Asking, Func<T, Boolean> IsAnswered, CancellationToken CancellationToken)
         {
 
             var since = Stopwatch.StartNew();
@@ -138,6 +140,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 var asked   = Stopwatch.StartNew();
                 var answer  = await Asking();
+
+                // Broken off is no answer, whatever was made of it.
+                CancellationToken.ThrowIfCancellationRequested();
 
                 if (IsAnswered(answer) || asked.Elapsed < ATCPClient.DefaultConnectTimeout || since.Elapsed > 2 * Patience)
                     return answer;
@@ -165,29 +170,29 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             try
             {
 
-                var (above, port)    = await Started(Push: """{ "enabled": true }""");
+                var (above, port)    = await Started(Push: """{ "enabled": true }""", CancellationToken: CancellationToken);
                 using var station    = Certificate("cs001", Server: false);
 
                 Pinned(above, "cs001", station);
 
-                var (below, id)      = await Below(above, port, station, """, "trustOnFirstUse": "certificate" """);
+                var (below, id)      = await Below(above, port, station, """, "trustOnFirstUse": "certificate" """, CancellationToken: CancellationToken);
                 var server           = below.DNSServers[0];
 
-                Assert.That(await Until(() => below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed && above.DNSPushSubscriptionsOf("cs001") == 1),
+                Assert.That(await Until(() => below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed && above.DNSPushSubscriptionsOf("cs001") == 1, CancellationToken: CancellationToken),
                             Is.True, $"not subscribed: {below.DNSPushStatusOf(server)}{Environment.NewLine}{String.Join(Environment.NewLine, said)}");
 
-                Assert.That(await AddressesOf(below, Name), Is.EqualTo(new[] { "127.0.0.42" }));
+                Assert.That(await AddressesOf(below, Name, CancellationToken), Is.EqualTo(new[] { "127.0.0.42" }));
 
                 // The records as they are come first: what is counted is the change.
-                Assert.That(await Until(() => PushesTo(below) > 0), Is.True, "the records as they are were not pushed");
+                Assert.That(await Until(() => PushesTo(below) > 0, CancellationToken: CancellationToken), Is.True, "the records as they are were not pushed");
 
                 var before = PushesTo(below);
 
                 zone!.Add(PushedA("127.0.0.51"));
 
-                Assert.That(await Until(() => PushesTo(below) > before), Is.True, "the change was not pushed to the node below");
+                Assert.That(await Until(() => PushesTo(below) > before, CancellationToken: CancellationToken), Is.True, "the change was not pushed to the node below");
 
-                Assert.That((await below.DNSClient.Query(DNSServiceName.Parse(PushedName + "."), [ DNSResourceRecordTypes.A ])).Answers.OfType<A>().Select(a => a.IPv4Address.ToString()),
+                Assert.That((await below.DNSClient.Query(DNSServiceName.Parse(PushedName + "."), [ DNSResourceRecordTypes.A ], CancellationToken: CancellationToken)).Answers.OfType<A>().Select(a => a.IPv4Address.ToString()),
                             Does.Contain("127.0.0.51"));
 
                 var written = ServerInTheFileOf(below);
@@ -224,22 +229,22 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task AnIdentitySwitchedOff_IsNotShown_AndShownAgainWhenItIsOn(CancellationToken CancellationToken)
         {
 
-            var (above, port)    = await Started(Push: """{ "enabled": true }""");
+            var (above, port)    = await Started(Push: """{ "enabled": true }""", CancellationToken: CancellationToken);
             using var station    = Certificate("cs001", Server: false);
 
             Pinned(above, "cs001", station);
 
-            var (below, id)      = await Below(above, port, station);
+            var (below, id)      = await Below(above, port, station, CancellationToken: CancellationToken);
             var server           = below.DNSServers[0];
 
-            Assert.That(await Until(() => below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed), Is.True, String.Join(Environment.NewLine, said));
-            Assert.That(await AddressesOf(below, Name), Is.EqualTo(new[] { "127.0.0.42" }));
+            Assert.That(await Until(() => below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed, CancellationToken: CancellationToken), Is.True, String.Join(Environment.NewLine, said));
+            Assert.That(await AddressesOf(below, Name, CancellationToken), Is.EqualTo(new[] { "127.0.0.42" }));
 
             Assert.That(below.Certificates.SetActive(id, false, out _, out var error), Is.True, error);
 
-            Assert.That(await Until(() => above.DNSOverTLSConnections.Count == 0), Is.True, "the connection it was shown on is still there");
+            Assert.That(await Until(() => above.DNSOverTLSConnections.Count == 0, CancellationToken: CancellationToken), Is.True, "the connection it was shown on is still there");
 
-            Assert.That(await AddressesOf(below, Name), Is.Empty, "answered without the certificate the node above requires");
+            Assert.That(await AddressesOf(below, Name, CancellationToken), Is.Empty, "answered without the certificate the node above requires");
             Assert.That(below.DNSConfigurationJSON()["servers"]![0]!["certificateProblem"]!.Value<String>(), Does.Contain("is switched off"));
             Assert.That(Said("is asked without the client certificate its entry names: the TLS identity 'station' is switched off."), Is.True, String.Join(Environment.NewLine, said));
 
@@ -253,18 +258,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 if (attempt > 1)
                 {
                     Assert.That(below.Certificates.SetActive(id, false, out _, out error), Is.True, error);
-                    Assert.That(await Until(() => above.DNSOverTLSConnections.Count == 0), Is.True, "the connection it was shown on is still there");
+                    Assert.That(await Until(() => above.DNSOverTLSConnections.Count == 0, CancellationToken: CancellationToken), Is.True, "the connection it was shown on is still there");
                 }
 
                 Assert.That(below.Certificates.SetActive(id, true, out _, out error), Is.True, error);
 
                 subscribed = await Until(() => above.DNSPushSubscriptionsOf("cs001") == 1 && below.DNSPushStatusOf(server) == DNSPushStatus.Subscribed,
-                                         Patience);
+                                         Patience, CancellationToken: CancellationToken);
 
             }
 
             Assert.That(subscribed, Is.True, String.Join(Environment.NewLine, said));
-            Assert.That(await AddressesOf(below, Name), Is.EqualTo(new[] { "127.0.0.42" }));
+            Assert.That(await AddressesOf(below, Name, CancellationToken), Is.EqualTo(new[] { "127.0.0.42" }));
             Assert.That(Said("is shown the client certificate its entry names again."), Is.True);
 
         }
@@ -282,15 +287,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ASaveKeepsTheIdentity_UntilItSaysOtherwise(CancellationToken CancellationToken)
         {
 
-            var (above, port)    = await Started();
+            var (above, port)    = await Started(CancellationToken: CancellationToken);
             using var station    = Certificate("cs001", Server: false);
 
             Pinned(above, "cs001", station);
 
-            var (below, id)      = await Below(above, port, station);
+            var (below, id)      = await Below(above, port, station, CancellationToken: CancellationToken);
             var entry            = $$""" "address": "127.0.0.1", "port": {{port}}, "transport": "TLS" """;
 
-            Assert.That(await AddressesOf(below, Name), Is.EqualTo(new[] { "127.0.0.42" }));
+            Assert.That(await AddressesOf(below, Name, CancellationToken), Is.EqualTo(new[] { "127.0.0.42" }));
 
             Assert.That(below.TryUpdateDNSConfiguration(JObject.Parse($$""" { "servers": [ { {{entry}} } ] } """), out var error), Is.True, error);
 
@@ -302,14 +307,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.That(error,                                                    Does.Contain("dns.servers[0].certificateId").And.Contain("has no TLS identity '0123456789abcdef'"));
             Assert.That(ServerInTheFileOf(below).Value<String>("certificateId"),  Is.EqualTo(id));
 
-            Assert.That(await AddressesOf(below, Name), Is.EqualTo(new[] { "127.0.0.42" }));
+            Assert.That(await AddressesOf(below, Name, CancellationToken), Is.EqualTo(new[] { "127.0.0.42" }));
 
             Assert.That(below.TryUpdateDNSConfiguration(JObject.Parse($$""" { "servers": [ { {{entry}}, "certificateId": null } ] } """), out error), Is.True, error);
 
             Assert.That(ServerInTheFileOf(below).ContainsKey("certificateId"),    Is.False);
             Assert.That(below.NameServerClientCertificateOf(below.DNSServers[0]), Is.Null);
             Assert.That(below.WhatUses(id, CertificateKind.TLSIdentity),          Is.Null);
-            Assert.That(await AddressesOf(below, Name),                           Is.Empty, "the certificate is still shown");
+            Assert.That(await AddressesOf(below, Name, CancellationToken),                           Is.Empty, "the certificate is still shown");
 
         }
 
@@ -326,16 +331,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ADryRun_ShowsTheIdentityASaveWouldShow(CancellationToken CancellationToken)
         {
 
-            var (above, port)    = await Started();
+            var (above, port)    = await Started(CancellationToken: CancellationToken);
             using var station    = Certificate("cs001", Server: false);
 
             Pinned(above, "cs001", station);
 
-            var (below, _)       = await Below(above, port, station);
+            var (below, _)       = await Below(above, port, station, CancellationToken: CancellationToken);
             var entry            = $$""" "address": "127.0.0.1", "port": {{port}}, "transport": "TLS" """;
 
             var kept     = await UnlessTooSlow(() => below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}} } ] } """), [ Name ], Patience, CancellationToken),
-                                               tried => tried.Resolved[Name]);
+                                               tried => tried.Resolved[Name], CancellationToken);
             var without  = await below.ResolveWithAsync(JObject.Parse($$""" { "servers": [ { {{entry}}, "certificateId": null } ] } """), [ Name ], Patience, CancellationToken);
 
             Assert.Multiple(() => {

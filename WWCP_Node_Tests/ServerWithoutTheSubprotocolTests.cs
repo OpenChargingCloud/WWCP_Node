@@ -168,7 +168,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         [TestCase(true)]
         [TestCase(false)]
-        public async Task ItsConnection_IsRefused_AndNotConnected(Boolean Required)
+        public async Task ItsConnection_IsRefused_AndNotConnected(Boolean Required, CancellationToken CancellationToken)
         {
 
             node = new TestNode(directory, Required);
@@ -180,7 +180,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                           OCPIVersion: "2.3.0"),
                         Is.True, error);
 
-            await node.Start();
+            await node.Start().WaitAsync(CancellationToken);
 
             var until = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(20);
 
@@ -188,7 +188,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 => node.ConnectionStates.GetValueOrDefault(id!)?.Status;
 
             while (Status() is not (ConnectionStatus.Refused or ConnectionStatus.Connected) && DateTimeOffset.UtcNow < until)
-                await Task.Delay(20);
+                await Task.Delay(20, CancellationToken);
 
             Assert.That(Status(),
                         Is.EqualTo(Required ? ConnectionStatus.Refused : ConnectionStatus.Connected),
@@ -208,7 +208,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// </summary>
         [TestCase(true)]
         [TestCase(false)]
-        public async Task ItsTest_SaysWhy(Boolean Required)
+        public async Task ItsTest_SaysWhy(Boolean Required, CancellationToken CancellationToken)
         {
 
             node = new TestNode(directory, Required);
@@ -218,7 +218,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                   new JProperty("url",             $"ws://127.0.0.1:{server!.IPPort}/DE-GEF"),
                                   new JProperty("connectionType",  "EMSP"),
                                   new JProperty("ocpiVersion",     "2.3.0")
-                              ))).ToString();
+                              ), CancellationToken)).ToString();
 
             Assert.That(said, Required
                                   ? Does.Contain("no WebSocket subprotocol")

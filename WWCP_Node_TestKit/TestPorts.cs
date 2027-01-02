@@ -224,7 +224,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.TestKit
 
         #endregion
 
-        #region StartedOnFreshPorts(Make)
+        #region StartedOnFreshPorts(Make, CancellationToken = default)
 
         /// <summary>
         /// A node that Make makes, started - and where a port it was handed was
@@ -257,8 +257,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.TestKit
         /// </para>
         /// </remarks>
         /// <param name="Make">A new node, on ports nobody has been handed yet.</param>
+        /// <param name="CancellationToken">An optional token to wait for a start no longer, as a test that took too long; the node is let go of then.</param>
         /// <exception cref="PortUnavailableException">A port was taken <see cref="StartAttempts"/> times in a row.</exception>
-        public static async Task<TNode> StartedOnFreshPorts<TNode>(Func<TNode> Make)
+        public static async Task<TNode> StartedOnFreshPorts<TNode>(Func<TNode>        Make,
+                                                                   CancellationToken  CancellationToken   = default)
 
             where TNode : WWCPNode
 
@@ -271,7 +273,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.TestKit
 
                 try
                 {
-                    await node.Start();
+                    await node.Start().WaitAsync(CancellationToken);
                     return node;
                 }
                 catch (PortUnavailableException taken) when (attempt < StartAttempts)

@@ -205,10 +205,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #endregion
 
-        #region (private static) Eventually(Condition, Within)
+        #region (private static) Eventually(Condition, Within, CancellationToken)
 
-        private static async Task<Boolean> Eventually(Func<Boolean>  Condition,
-                                                      TimeSpan       Within)
+        private static async Task<Boolean> Eventually(Func<Boolean>      Condition,
+                                                      TimeSpan           Within,
+                                                      CancellationToken  CancellationToken)
         {
 
             var until = DateTimeOffset.UtcNow + Within;
@@ -219,7 +220,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 if (Condition())
                     return true;
 
-                await Task.Delay(20);
+                await Task.Delay(20, CancellationToken);
 
             }
 
@@ -239,7 +240,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// </summary>
         [Test]
         [CancelAfter(60_000)]
-        public async Task AConnectionSuperseded_IsWarnedOf_AtOnce()
+        public async Task AConnectionSuperseded_IsWarnedOf_AtOnce(CancellationToken CancellationToken)
         {
 
             Serve(WebSocketDuplicatePolicy.Replace);
@@ -249,7 +250,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var own         = ClientOf("cs1", new WebSocketClientReconnectPolicy(InitialDelay:       TimeSpan.FromMilliseconds(100),
                                                                                  MaxDelay:           TimeSpan.FromMilliseconds(200),
                                                                                  SupersededBackOff:  TimeSpan.FromSeconds(30)));
-            var (_, first)  = await own.Connect(HTTPRequestBuilder: Handshakes.Patiently);
+            var (_, first)  = await own.Connect(HTTPRequestBuilder: Handshakes.Patiently, CancellationToken: CancellationToken);
 
             Assert.That(first.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
 
@@ -257,11 +258,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             node.Follows(entry, own, Connected: true);
 
-            var (_, other)  = await ClientOf("cs1", null).Connect(HTTPRequestBuilder: Handshakes.Patiently);
+            var (_, other)  = await ClientOf("cs1", null).Connect(HTTPRequestBuilder: Handshakes.Patiently, CancellationToken: CancellationToken);
 
             Assert.That(other.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
 
-            Assert.That(await Eventually(() => node.StateOf(entry)?.AnotherConnection is not null, TimeSpan.FromSeconds(10)), Is.True,
+            Assert.That(await Eventually(() => node.StateOf(entry)?.AnotherConnection is not null, TimeSpan.FromSeconds(10), CancellationToken), Is.True,
                         $"Nothing was said of the other connection beside the node's own: {node.StateOf(entry)?.Said}");
 
             var state       = node.StateOf(entry)!;
@@ -292,7 +293,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// </summary>
         [Test]
         [CancelAfter(60_000)]
-        public async Task AConnectionRefused_IsWarnedOf_AtItsThirdRefusalInARow_AndStillOnceItIsBack()
+        public async Task AConnectionRefused_IsWarnedOf_AtItsThirdRefusalInARow_AndStillOnceItIsBack(CancellationToken CancellationToken)
         {
 
             Serve(WebSocketDuplicatePolicy.Probe);
@@ -300,13 +301,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             node            = new TestNode(directory);
 
             var other       = ClientOf("cs2", null);
-            var (_, first)  = await other.Connect(HTTPRequestBuilder: Handshakes.Patiently);
+            var (_, first)  = await other.Connect(HTTPRequestBuilder: Handshakes.Patiently, CancellationToken: CancellationToken);
 
             Assert.That(first.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
 
             var own         = ClientOf("cs2", new WebSocketClientReconnectPolicy(InitialDelay: TimeSpan.FromMilliseconds(100),
                                                                                  MaxDelay:     TimeSpan.FromMilliseconds(200)));
-            var (_, refused) = await own.Connect(HTTPRequestBuilder: Handshakes.Patiently);
+            var (_, refused) = await own.Connect(HTTPRequestBuilder: Handshakes.Patiently, CancellationToken: CancellationToken);
 
             Assert.That(refused.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.Conflict));
 
@@ -314,13 +315,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             node.Follows(entry, own, Connected: false);
 
-            Assert.That(await Eventually(() => node.StateOf(entry)?.Said.Contains("refused 2 time(s) in a row (409)") == true, TimeSpan.FromSeconds(10)), Is.True,
+            Assert.That(await Eventually(() => node.StateOf(entry)?.Said.Contains("refused 2 time(s) in a row (409)") == true, TimeSpan.FromSeconds(10), CancellationToken), Is.True,
                         $"The second refusal was not said: {node.StateOf(entry)?.Said}");
 
             Assert.That(node.StateOf(entry)?.AnotherConnection, Is.Null,
                         "Warned of before the third refusal in a row.");
 
-            Assert.That(await Eventually(() => node.StateOf(entry)?.AnotherConnection is not null, TimeSpan.FromSeconds(10)), Is.True,
+            Assert.That(await Eventually(() => node.StateOf(entry)?.AnotherConnection is not null, TimeSpan.FromSeconds(10), CancellationToken), Is.True,
                         $"Not warned of the third refusal in a row: {node.StateOf(entry)?.Said}");
 
             Assert.Multiple(() => {
@@ -330,7 +331,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             await other.DisposeAsync();
 
-            Assert.That(await Eventually(() => node.StateOf(entry)?.Status == ConnectionStatus.Connected, TimeSpan.FromSeconds(15)), Is.True,
+            Assert.That(await Eventually(() => node.StateOf(entry)?.Status == ConnectionStatus.Connected, TimeSpan.FromSeconds(15), CancellationToken), Is.True,
                         $"The node's own connection did not get in once the other was gone: {node.StateOf(entry)?.Said}");
 
             Assert.That(node.StateOf(entry)?.AnotherConnection?.Signal, Is.EqualTo(WebSocketDuplicateSignal.Refused),

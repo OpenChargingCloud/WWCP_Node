@@ -2536,6 +2536,11 @@ public class LocalControllerConformance : NodeConformanceTests
   that the next is a first start too; accounts that were there stay. A node
   given up on, or whose start failed for another reason, is let go of
   before the start ends in what it failed with.
+- **A test with a time limit hands its token on**: `[CancelAfter]` stops
+  nothing by itself. `StartedOnFreshPorts(() => ..., CancellationToken)`
+  takes it, and what takes none is waited for with
+  `WaitAsync(CancellationToken)`. A `catch` around it lets the cancellation
+  through: NUnit takes a test that swallowed it for a passed one.
 - **A stub of a peer is started through
   `TestPorts.StartedOnAFreshPort(port => ..., stub => stub.Start())`**: made
   on a port `Free()` hands out, and made again on a fresh one where starting

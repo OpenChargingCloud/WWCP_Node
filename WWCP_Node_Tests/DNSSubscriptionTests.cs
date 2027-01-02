@@ -185,13 +185,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var (zone, port) = await NameServer();
 
             var node   = await Node($$""" { "address": "127.0.0.1", "port": {{port}}, "transport": "SSH", "push": true, "ssh": { "hostKeyPins": [ "{{print}}" ] } } """,
-                                    """ , "pushNames": [ "host00.example.org/A" ] """);
+                                    """ , "pushNames": [ "host00.example.org/A" ] """, CancellationToken: CancellationToken);
 
             var server = node.DNSServers[0];
 
-            await Eventually(() => node.DNSPushStatusOf(server) == DNSPushStatus.Subscribed, "the subscription at the name server over SSH");
+            await Eventually(() => node.DNSPushStatusOf(server) == DNSPushStatus.Subscribed, "the subscription at the name server over SSH", CancellationToken);
 
-            Assert.That(await Addresses(node), Is.EqualTo(new[] { "192.0.2.100" }));
+            Assert.That(await Addresses(node, CancellationToken), Is.EqualTo(new[] { "192.0.2.100" }));
 
             Assert.Multiple(() => {
                 Assert.That(node.DNSPushSubscriptionsAt(server),                         Is.EqualTo(1));
@@ -206,7 +206,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             zone.Set(new A(Host00, DNSQueryClasses.IN, TimeSpan.FromSeconds(300), IPv4Address.Parse("192.0.2.200")));
 
             // Its TTL is 300 s: only a push makes the client answer otherwise within these seconds.
-            await Eventually(() => Addresses(node).Result.SequenceEqual([ "192.0.2.200" ]), "the pushed change answering the node's DNS client");
+            await Eventually(() => Addresses(node, CancellationToken).Result.SequenceEqual([ "192.0.2.200" ]), "the pushed change answering the node's DNS client", CancellationToken);
 
         }
 
@@ -226,11 +226,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var (_, port) = await NameServer();
 
             var node   = await Node($$""" { "address": "127.0.0.1", "port": {{port}}, "transport": "SSH", "ssh": { "hostKeyPins": [ "{{print}}" ] } } """,
-                                    """ , "pushNames": [ "host00.example.org/A" ] """);
+                                    """ , "pushNames": [ "host00.example.org/A" ] """, CancellationToken: CancellationToken);
 
             var server = node.DNSServers[0];
 
-            Assert.That(await Addresses(node), Is.EqualTo(new[] { "192.0.2.100" }), "asked as before");
+            Assert.That(await Addresses(node, CancellationToken), Is.EqualTo(new[] { "192.0.2.100" }), "asked as before");
 
             await Task.Delay(500, CancellationToken);
 
@@ -260,7 +260,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var (_, port) = await NameServer();
 
-            var node    = await Node($$""" { "address": "127.0.0.1", "port": {{port}}, "transport": "SSH", "push": true, "ssh": { "hostKeyPins": [ "{{print}}" ] } } """);
+            var node    = await Node($$""" { "address": "127.0.0.1", "port": {{port}}, "transport": "SSH", "push": true, "ssh": { "hostKeyPins": [ "{{print}}" ] } } """, CancellationToken: CancellationToken);
 
             var server  = node.DNSServers[0];
             var refused = new List<(DNSServerConfig Server, DNSPushName Name, DNSResponseCodes? Code)>();
@@ -272,7 +272,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Assert.That(node.TryUpdateDNSConfiguration(JObject.Parse("""{ "pushNames": [ "host00.example.net/A" ] }"""), out var error, out _), Is.True, error);
 
-            await Eventually(() => node.DNSPushStatusOf(server) == DNSPushStatus.Refused, "the refusal of the name server");
+            await Eventually(() => node.DNSPushStatusOf(server) == DNSPushStatus.Refused, "the refusal of the name server", CancellationToken);
 
             // Asked again, after a change of the section: no second refusal told.
             Assert.That(node.TryUpdateDNSConfiguration(JObject.Parse("""{ "queryTimeoutSeconds": 4 }"""), out error, out _), Is.True, error);
@@ -306,11 +306,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var entry  = $$""" "address": "127.0.0.1", "port": {{port}}, "transport": "SSH", "ssh": { "hostKeyPins": [ "{{print}}" ] } """;
             var node   = await Node($$""" { {{entry}}, "push": true } """,
-                                    """ , "pushNames": [ "host00.example.org/A" ] """);
+                                    """ , "pushNames": [ "host00.example.org/A" ] """, CancellationToken: CancellationToken);
 
             var server = node.DNSServers[0];
 
-            await Eventually(() => node.DNSPushSubscriptionsAt(server) == 1, "the subscription");
+            await Eventually(() => node.DNSPushSubscriptionsAt(server) == 1, "the subscription", CancellationToken);
 
             Assert.That(node.TryUpdateDNSConfiguration(JObject.Parse($$""" { "servers": [ { {{entry}} } ] } """), out var error, out _), Is.True, error);
 
@@ -321,7 +321,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Assert.That(node.TryUpdateDNSConfiguration(JObject.Parse($$""" { "servers": [ { {{entry}}, "push": false } ] } """), out error, out _), Is.True, error);
 
-            await Eventually(() => node.DNSPushSubscriptionsAt(server) == 0, "the end of the subscription");
+            await Eventually(() => node.DNSPushSubscriptionsAt(server) == 0, "the end of the subscription", CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(node.DNSPushStatusOf(server),                         Is.EqualTo(DNSPushStatus.Off));
@@ -376,7 +376,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 return made;
 
-            });
+            }, CancellationToken);
 
             var server = node.DNSServers[0];
 
@@ -385,19 +385,19 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             // Its status may still be the answer to its own watcher before the start: the
             // subscription of the proxy's is what tells.
             await Eventually(() => node.DNSPushProxy!.Names == 1 && node.DNSPushSubscriptionsAt(server) == 1,
-                             "the node's own name watched through the push proxy");
+                             "the node's own name watched through the push proxy", CancellationToken);
 
             Assert.That(node.DNSPushStatusOf(server), Is.EqualTo(DNSPushStatus.Subscribed));
 
             zone.Set(new A(Host00, DNSQueryClasses.IN, TimeSpan.FromSeconds(300), IPv4Address.Parse("192.0.2.201")));
 
-            await Eventually(() => Addresses(node).Result.SequenceEqual([ "192.0.2.201" ]), "the pushed change answering the node's DNS client");
+            await Eventually(() => Addresses(node, CancellationToken).Result.SequenceEqual([ "192.0.2.201" ]), "the pushed change answering the node's DNS client", CancellationToken);
 
             // No names served to the logins any more: the proxy goes, the node's own watcher comes back.
             Assert.That(node.TryUpdateDNSConfiguration(JObject.Parse("""{ "push": { "enabled": false } }"""), out var error, out _), Is.True, error);
 
             await Eventually(() => node.DNSPushProxy is null && node.DNSPushSubscriptionsAt(server) == 1 && node.DNSSubscribedNames.Count == 1,
-                             "the node's own name watched on a watcher of its own again");
+                             "the node's own name watched on a watcher of its own again", CancellationToken);
 
         }
 
@@ -458,8 +458,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// A node with the given name server and nothing else to ask, with the key the name
         /// server lets in as its key for name servers.
         /// </summary>
-        private async Task<WWCPNode> Node(String  Server,
-                                          String  More = "")
+        private async Task<WWCPNode> Node(String             Server,
+                                          String             More                = "",
+                                          CancellationToken  CancellationToken   = default)
         {
 
             File.WriteAllText(ConfigPath,
@@ -467,7 +468,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             Directory.CreateDirectory(Path.Combine(directory, WWCPNode.DefaultSSHDirectory));
 
-            await SshKeyGenerator.WriteKeyPairAsync(nodeKey, Path.Combine(directory, WWCPNode.DefaultSSHDirectory, WWCPNode.DNSSSHClientKeyFileName));
+            await SshKeyGenerator.WriteKeyPairAsync(nodeKey, Path.Combine(directory, WWCPNode.DefaultSSHDirectory, WWCPNode.DNSSSHClientKeyFileName), CancellationToken: CancellationToken);
 
             var node = new WWCPNode(
                            AccountsPath:      Path.Combine(directory, "accounts"),
@@ -495,14 +496,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// What the node's DNS client answers for host00.example.org.
         /// </summary>
-        private static async Task<String[]> Addresses(WWCPNode Node)
+        private static async Task<String[]> Addresses(WWCPNode Node, CancellationToken CancellationToken)
 
-            => [ .. (await Node.DNSClient.Query(Host00, [ DNSResourceRecordTypes.A ])).Answers.
+            => [ .. (await Node.DNSClient.Query(Host00, [ DNSResourceRecordTypes.A ], CancellationToken: CancellationToken)).Answers.
                         OfType<A>().
                         Select(record => record.IPv4Address.ToString()).
                         Order(StringComparer.Ordinal) ];
 
-        private static async Task Eventually(Func<Boolean> Holds, String What)
+        private static async Task Eventually(Func<Boolean> Holds, String What, CancellationToken CancellationToken)
         {
 
             var since = Stopwatch.GetTimestamp();
@@ -513,7 +514,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 if (Stopwatch.GetElapsedTime(since) > TimeSpan.FromSeconds(20))
                     Assert.Fail($"{What} did not happen within 20 s.");
 
-                await Task.Delay(50);
+                await Task.Delay(50, CancellationToken);
 
             }
 

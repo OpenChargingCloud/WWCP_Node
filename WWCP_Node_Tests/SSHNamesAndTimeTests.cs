@@ -185,7 +185,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task NeitherIsServed_WhereTheFileSaysNothing(CancellationToken CancellationToken)
         {
 
-            var (node, _) = await Started(SSHSection: "");
+            var (node, _) = await Started(SSHSection: "", CancellationToken: CancellationToken);
 
             var json      = node.SSHConfigurationJSON();
 
@@ -211,9 +211,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (node, _)    = await Started(SSHSection: """, "dns": { "enabled": true }""",
-                                             Logins: [ ("cs001", cs001Key, [ DNSServer.SSHSubsystemName ]) ]);
+                                             Logins: [ ("cs001", cs001Key, [ DNSServer.SSHSubsystemName ]) ], CancellationToken: CancellationToken);
 
-            await using var cs001 = await SignIn(node, "cs001", cs001Key);
+            await using var cs001 = await SignIn(node, "cs001", cs001Key, CancellationToken);
             await using var dns   = new DNSSSHClient(_ => ValueTask.FromResult(cs001), QueryTimeout: TimeSpan.FromSeconds(10));
 
             var known        = await dns.Query<A>(DomainName.Parse("csms.example.test."), ForceUpdate: true, CancellationToken: CancellationToken);
@@ -242,9 +242,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (node, _)    = await Started(SSHSection: """, "dns": { "enabled": true }""",
-                                             Logins: [ ("cs002", cs002Key, [ NTSKE_SSH.SubsystemName ]) ]);
+                                             Logins: [ ("cs002", cs002Key, [ NTSKE_SSH.SubsystemName ]) ], CancellationToken: CancellationToken);
 
-            await using var cs002 = await SignIn(node, "cs002", cs002Key);
+            await using var cs002 = await SignIn(node, "cs002", cs002Key, CancellationToken);
 
             Assert.That(async () => await cs002.OpenSubsystem(DNSServer.SSHSubsystemName, CancellationToken),
                         Throws.Exception,
@@ -262,16 +262,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (node, ntpPort) = await Started(SSHSection: """, "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" }""",
-                                                Logins: [ ("cs001", cs001Key, [ NTSKE_SSH.SubsystemName ]) ]);
+                                                Logins: [ ("cs001", cs001Key, [ NTSKE_SSH.SubsystemName ]) ], CancellationToken: CancellationToken);
 
-            await using var cs001 = await SignIn(node, "cs001", cs001Key);
+            await using var cs001 = await SignIn(node, "cs001", cs001Key, CancellationToken);
 
             var ntsClient   = new NTSClient(DomainName.Localhost, NTP_Port: ntpPort, IPVersionPreference: IPVersionPreference.IPv4Only);
             var keys        = await ntsClient.GetNTSKERecordsOverSSH(cs001, CancellationToken: CancellationToken);
 
             Assert.That(keys.Success, Is.True, keys.ErrorMessage);
 
-            var time        = await ntsClient.QueryTime(NTSKEResponse: keys.Response!, Timeout: TimeSpan.FromSeconds(10));
+            var time        = await ntsClient.QueryTime(NTSKEResponse: keys.Response!, Timeout: TimeSpan.FromSeconds(10), CancellationToken: CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(time.Success,                                Is.True, time.ErrorMessage);
@@ -297,15 +297,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task SwitchedOnAndOffWhileRunning_SavedAndInEffect(CancellationToken CancellationToken)
         {
 
-            var (node, ntpPort) = await Started(SSHSection: "");
+            var (node, ntpPort) = await Started(SSHSection: "", CancellationToken: CancellationToken);
 
-            var on        = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "dns": { "enabled": true }, "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" } }"""));
+            var on        = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "dns": { "enabled": true }, "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" } }""")).WaitAsync(CancellationToken);
 
             var servedDNS = node.ServesNamesToSSHLogins;
             var servedNTS = node.TimeServerOfSSHLogins is not null;
             var saved     = JObject.Parse(File.ReadAllText(ConfigPath))["ssh"]!;
 
-            var off       = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "dns": { "enabled": false }, "nts": { "enabled": false } }"""));
+            var off       = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "dns": { "enabled": false }, "nts": { "enabled": false } }""")).WaitAsync(CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(on. IsChanged,                                Is.True, on.Error);
@@ -335,11 +335,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task AnotherPortWithoutAHost_IsRefused_AndNothingSaved(CancellationToken CancellationToken)
         {
 
-            var (node, ntpPort) = await Started(SSHSection: "");
+            var (node, ntpPort) = await Started(SSHSection: "", CancellationToken: CancellationToken);
 
             var before = File.ReadAllText(ConfigPath);
 
-            var change = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "nts": { "enabled": true, "ntpPort": {{ntpPort}} } }"""));
+            var change = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "nts": { "enabled": true, "ntpPort": {{ntpPort}} } }""")).WaitAsync(CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(change.IsChanged,              Is.False);
@@ -359,11 +359,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task APortThatIsTaken_IsSaid_AndTheNodeRunsOn(CancellationToken CancellationToken)
         {
 
-            var (node, ntpPort) = await Started(SSHSection: "");
+            var (node, ntpPort) = await Started(SSHSection: "", CancellationToken: CancellationToken);
 
             using var taker = new UdpClient(new IPEndPoint(ListenAddressOf(node), ntpPort.ToUInt16()));
 
-            var change = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" } }"""));
+            var change = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" } }""")).WaitAsync(CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(change.IsChanged,                 Is.True, change.Error);
@@ -385,11 +385,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task StoppingTheNode_LetsGoOfThePort(CancellationToken CancellationToken)
         {
 
-            var (node, ntpPort) = await Started(SSHSection: """, "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" }""");
+            var (node, ntpPort) = await Started(SSHSection: """, "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" }""", CancellationToken: CancellationToken);
 
             var boundWhileRunning = !UDPPortIsFree(node, ntpPort);
 
-            await node.Stop();
+            await node.Stop().WaitAsync(CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(boundWhileRunning,             Is.True, "the time server never had its port");
@@ -412,7 +412,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var own = new NTSServer(NTSPort: FindFreeUDPPort(), MasterKeysFilePath: null, NTSKEOverTLS: false);
 
             var (node, ntpPort) = await Started(SSHSection: """, "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" }""",
-                                                Prepare: made => made.ServeNTSKEOverSSH(own));
+                                                Prepare: made => made.ServeNTSKEOverSSH(own), CancellationToken: CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(node.TimeServerOfSSHLogins,    Is.Null);
@@ -432,12 +432,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task AHostSentEmpty_IsTakenAway(CancellationToken CancellationToken)
         {
 
-            var (node, ntpPort) = await Started(SSHSection: "");
+            var (node, ntpPort) = await Started(SSHSection: "", CancellationToken: CancellationToken);
 
-            var withHost    = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "nts": { "ntpPort": {{ntpPort}}, "ntpHost": "lc.example.test" } }"""));
+            var withHost    = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "nts": { "ntpPort": {{ntpPort}}, "ntpHost": "lc.example.test" } }""")).WaitAsync(CancellationToken);
             var hostSaved   = JObject.Parse(File.ReadAllText(ConfigPath))["ssh"]!["nts"]!["ntpHost"]?.Value<String>();
 
-            var cleared     = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "nts": { "ntpPort": 123, "ntpHost": "" } }"""));
+            var cleared     = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "nts": { "ntpPort": 123, "ntpHost": "" } }""")).WaitAsync(CancellationToken);
             var nts         = (JObject) JObject.Parse(File.ReadAllText(ConfigPath))["ssh"]!["nts"]!;
 
             Assert.Multiple(() => {
@@ -504,21 +504,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task PlainNTP_IsAnsweredOnlyWhereTheFileSaysSo(CancellationToken CancellationToken)
         {
 
-            var (node, ntpPort) = await Started(SSHSection: """, "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" }""");
+            var (node, ntpPort) = await Started(SSHSection: """, "nts": { "enabled": true, "ntpPort": {{ntpPort}}, "ntpHost": "127.0.0.1" }""", CancellationToken: CancellationToken);
 
-            var byDefault      = await AskPlainAsync(node, ntpPort);
+            var byDefault      = await AskPlainAsync(node, ntpPort, CancellationToken);
             var byDefaultJSON  = node.SSHConfigurationJSON()["nts"]!["plainNTP"]!.Value<Boolean>();
             var ignored        = node.TimeServerOfSSHLogins!.Metrics.NTPPlainRequestsIgnored;
 
-            var on             = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "nts": { "plainNTP": true } }"""));
+            var on             = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "nts": { "plainNTP": true } }""")).WaitAsync(CancellationToken);
 
-            var answered       = await AskPlainAsync(node, ntpPort);
+            var answered       = await AskPlainAsync(node, ntpPort, CancellationToken);
             var onJSON         = node.SSHConfigurationJSON()["nts"]!["plainNTP"]!.Value<Boolean>();
             var saved          = JObject.Parse(File.ReadAllText(ConfigPath))["ssh"]!["nts"]!;
 
-            var off            = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "nts": { "plainNTP": false } }"""));
+            var off            = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "nts": { "plainNTP": false } }""")).WaitAsync(CancellationToken);
 
-            var again          = await AskPlainAsync(node, ntpPort);
+            var again          = await AskPlainAsync(node, ntpPort, CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(byDefault,                                    Is.Null,     "plain NTP answered where the file says nothing");
@@ -552,8 +552,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// before it starts.
         /// </summary>
         private async Task<(WWCPNode Node, IPPort NTPPort)> Started(String                                                      SSHSection,
-                                                                    (String Name, ISshHostKey Key, String[] Subsystems)[]?    Logins    = null,
-                                                                    Action<WWCPNode>?                                           Prepare   = null)
+                                                                    (String Name, ISshHostKey Key, String[] Subsystems)[]?    Logins              = null,
+                                                                    Action<WWCPNode>?                                           Prepare             = null,
+                                                                    CancellationToken                                           CancellationToken   = default)
         {
 
             var ntpPort = FindFreeUDPPort();
@@ -594,7 +595,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 return made;
 
-            });
+            }, CancellationToken);
 
             return (node, ntpPort);
 
@@ -603,9 +604,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// Signed in as the given login with the given key, against the host key the node shows.
         /// </summary>
-        private static ValueTask<SSHClient> SignIn(WWCPNode     Node,
-                                                   String       Username,
-                                                   ISshHostKey  Key)
+        private static ValueTask<SSHClient> SignIn(WWCPNode           Node,
+                                                   String             Username,
+                                                   ISshHostKey        Key,
+                                                   CancellationToken  CancellationToken)
 
             => SSHClient.Connect("127.0.0.1",
                                  Node.SSHPort!.Value,
@@ -613,7 +615,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                      Username       = User_Id.Parse(Username),
                                      VerifyHostKey  = blob => Node.SSHHostKey == $"ssh-ed25519 {SshFingerprint.Sha256(blob)}",
                                      Credentials    = [ Key ]
-                                 });
+                                 },
+                                 CancellationToken);
 
         private Boolean Said(String What)
         {
@@ -625,7 +628,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// The answer of the time server to a plain NTP request - RFC 5905, version 4, mode 3 - or
         /// null where none came within two seconds.
         /// </summary>
-        private static async Task<Byte[]?> AskPlainAsync(WWCPNode Node, IPPort NTPPort)
+        private static async Task<Byte[]?> AskPlainAsync(WWCPNode Node, IPPort NTPPort, CancellationToken CancellationToken)
         {
 
             var address          = ListenAddressOf(Node);
@@ -635,11 +638,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             request[0]           = 0x23;
             Random.Shared.NextBytes(request.AsSpan(40, 8));
 
-            await udpClient.SendAsync(request, new IPEndPoint(address, NTPPort.ToUInt16()));
+            await udpClient.SendAsync(request, new IPEndPoint(address, NTPPort.ToUInt16()), CancellationToken);
 
             try
             {
-                return (await udpClient.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(2))).Buffer;
+                return (await udpClient.ReceiveAsync(CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(2), CancellationToken)).Buffer;
             }
             catch (TimeoutException)
             {

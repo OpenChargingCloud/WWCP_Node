@@ -159,8 +159,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// A node with SSH on, the given limits in its "ssh" section, the stations cs001 to cs003 let in
         /// besides its accounts, and root with a key.
         /// </summary>
-        private async Task<WWCPNode> Started(String?        MaxConnections  = null,
-                                             TimeProvider?  TimeProvider    = null)
+        private async Task<WWCPNode> Started(String?            MaxConnections      = null,
+                                             TimeProvider?      TimeProvider        = null,
+                                             CancellationToken  CancellationToken   = default)
         {
 
             var node = await TestPorts.StartedOnFreshPorts(() => {
@@ -191,9 +192,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 return made;
 
-            });
+            }, CancellationToken);
 
-            var added = await node.AuthorizeSSHKey(WWCPNode.DefaultAdminUser, SshPublicKey.FromHostKey(rootKey).ToAuthorizedKeyLine());
+            var added = await node.AuthorizeSSHKey(WWCPNode.DefaultAdminUser, SshPublicKey.FromHostKey(rootKey).ToAuthorizedKeyLine()).WaitAsync(CancellationToken);
             Assert.That(added.IsAdded || added.Outcome == AddSSHKeyOutcome.AlreadyThere, Is.True, added.Reason);
 
             return node;
@@ -204,9 +205,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// A connection of the given login with the given key that got in, kept open - or null where it
         /// was refused at the door: it then either can not connect or gets no channel.
         /// </summary>
-        private async Task<SSHClient?> Held(WWCPNode     Node,
-                                            String       Username,
-                                            ISshHostKey  Key)
+        private async Task<SSHClient?> Held(WWCPNode           Node,
+                                            String             Username,
+                                            ISshHostKey        Key,
+                                            CancellationToken  CancellationToken)
         {
 
             SSHClient? client = null;
@@ -220,17 +222,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                                           Username       = User_Id.Parse(Username),
                                                           VerifyHostKey  = blob => Node.SSHHostKey == $"ssh-ed25519 {SshFingerprint.Sha256(blob)}",
                                                           Credentials    = [ Key ]
-                                                      }).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                                                      },
+                                                      CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
 
-                var channel = await client.Multiplexer.OpenChannelAsync("session").AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-                await channel.CloseAsync();
+                var channel = await client.Multiplexer.OpenChannelAsync("session", CancellationToken: CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+                await channel.CloseAsync(CancellationToken);
 
                 clients.Add(client);
 
                 return client;
 
             }
-            catch (Exception exception) when (exception is not TimeoutException)
+            catch (Exception exception) when (exception is not TimeoutException && !CancellationToken.IsCancellationRequested)
             {
                 if (client is not null)
                     await client.DisposeAsync();
@@ -245,13 +248,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// Whether the node counts the given number of connections of the given kind within ten seconds.
         /// </summary>
-        private static async Task<Boolean> CountsWithin(WWCPNode Node, String Kind, Int32 Connections)
+        private static async Task<Boolean> CountsWithin(WWCPNode Node, String Kind, Int32 Connections, CancellationToken CancellationToken)
         {
 
             var until = DateTime.UtcNow + TimeSpan.FromSeconds(10);
 
             while (Node.SSHConnectionsOf(Kind) != Connections && DateTime.UtcNow < until)
-                await Task.Delay(50);
+                await Task.Delay(50, CancellationToken);
 
             return Node.SSHConnectionsOf(Kind) == Connections;
 
@@ -266,7 +269,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// How many lines say the given text, once no new one came for a third of a second.
         /// </summary>
-        private async Task<Int32> SettledSaids(String What)
+        private async Task<Int32> SettledSaids(String What, CancellationToken CancellationToken)
         {
 
             var until = DateTime.UtcNow + TimeSpan.FromSeconds(5);
@@ -274,7 +277,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             while (DateTime.UtcNow < until)
             {
-                await Task.Delay(330);
+                await Task.Delay(330, CancellationToken);
                 var now = Saids(What);
                 if (now == count)
                     break;
@@ -305,20 +308,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task EachKind_HasConnectionsOfItsOwn(CancellationToken CancellationToken)
         {
 
-            var node   = await Started(MaxConnections: """{ "account": 1, "station": 2 }""");
+            var node   = await Started(MaxConnections: """{ "account": 1, "station": 2 }""", CancellationToken: CancellationToken);
 
-            var cs001  = await Held(node, "cs001", keys[0]);
-            var cs002  = await Held(node, "cs002", keys[1]);
+            var cs001  = await Held(node, "cs001", keys[0], CancellationToken);
+            var cs002  = await Held(node, "cs002", keys[1], CancellationToken);
 
-            await SettledSaids(", and was refused: ");
+            await SettledSaids(", and was refused: ", CancellationToken);
 
             Assert.That(cs001,                                Is.Not.Null, "the first station");
             Assert.That(cs002,                                Is.Not.Null, "the second station");
-            Assert.That(await Held(node, "cs003", keys[2]),   Is.Null,     "a third station, where two may be");
-            Assert.That(await Held(node, "root",  rootKey),   Is.Not.Null, "an account, beside two stations");
-            Assert.That(await Held(node, "root",  rootKey),   Is.Null,     "a second connection of an account, where one may be");
+            Assert.That(await Held(node, "cs003", keys[2], CancellationToken),   Is.Null,     "a third station, where two may be");
+            Assert.That(await Held(node, "root",  rootKey, CancellationToken),   Is.Not.Null, "an account, beside two stations");
+            Assert.That(await Held(node, "root",  rootKey, CancellationToken),   Is.Null,     "a second connection of an account, where one may be");
 
-            await SettledSaids(", and was refused: ");
+            await SettledSaids(", and was refused: ", CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(node.SSHConnectionsOf("account"),                      Is.EqualTo(1));
@@ -334,8 +337,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             await cs001!.DisposeAsync();
 
-            Assert.That(await CountsWithin(node, "station", 1),  Is.True,     "the station that left, counted out");
-            Assert.That(await Held(node, "cs003", keys[2]),      Is.Not.Null, "a third station, once one left");
+            Assert.That(await CountsWithin(node, "station", 1, CancellationToken),  Is.True,     "the station that left, counted out");
+            Assert.That(await Held(node, "cs003", keys[2], CancellationToken),      Is.Not.Null, "a third station, once one left");
             Assert.That(node.SSHConnectionsOf("station"),        Is.EqualTo(2));
 
         }
@@ -355,8 +358,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             var unauthenticated  = new SshServerLimits().MaxUnauthenticated;
 
-            var byDefault        = await Started();
-            var configured       = await Started(MaxConnections: """{ "account": 5, "station": 7 }""");
+            var byDefault        = await Started(CancellationToken: CancellationToken);
+            var configured       = await Started(MaxConnections: """{ "account": 5, "station": 7 }""", CancellationToken: CancellationToken);
 
             Assert.Multiple(() => {
 
@@ -389,7 +392,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task TheLimits_AreSaved_InEffectAtOnce_AndRefusedWhereWrong(CancellationToken CancellationToken)
         {
 
-            var node = await Started(MaxConnections: """{ "station": 2 }""");
+            var node = await Started(MaxConnections: """{ "station": 2 }""", CancellationToken: CancellationToken);
 
             var wrong = new (String JSON, String Error)[] {
                 ("""{ "maxConnections": 5 }""",                   "'ssh.maxConnections' must be an object"),
@@ -402,7 +405,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             foreach (var (json, error) in wrong)
             {
-                var refused = await node.TryUpdateSSHConfiguration(JObject.Parse(json));
+                var refused = await node.TryUpdateSSHConfiguration(JObject.Parse(json)).WaitAsync(CancellationToken);
                 Assert.That(refused.IsChanged, Is.False,               json);
                 Assert.That(refused.Error,     Does.StartWith(error),  json);
             }
@@ -410,26 +413,26 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             Assert.That(JObject.Parse(File.ReadAllText(ConfigPath))["ssh"]!["maxConnections"]!.ToString(Newtonsoft.Json.Formatting.None),
                         Is.EqualTo("""{"station":2}"""), "nothing saved");
 
-            var cs001 = await Held(node, "cs001", keys[0]);
-            var cs002 = await Held(node, "cs002", keys[1]);
+            var cs001 = await Held(node, "cs001", keys[0], CancellationToken);
+            var cs002 = await Held(node, "cs002", keys[1], CancellationToken);
 
             Assert.That(cs001, Is.Not.Null);
             Assert.That(cs002, Is.Not.Null);
 
             // Fewer than are open: they stay, and the next is refused.
-            var lowered = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "maxConnections": { "account": 3, "station": 1 } }"""));
+            var lowered = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "maxConnections": { "account": 3, "station": 1 } }""")).WaitAsync(CancellationToken);
 
             Assert.That(lowered.IsChanged,                                                       Is.True, lowered.Error);
             Assert.That(lowered.Notice,                                                          Is.Null);
             Assert.That(node.SSHMaxConnectionsOf("station"),                                     Is.EqualTo(1));
             Assert.That(node.SSHMaxConnectionsOf("account"),                                     Is.EqualTo(3));
-            Assert.That(await Held(node, "cs003", keys[2]),                                      Is.Null, "a third station, where one may be now");
-            var stays = await cs001!.Multiplexer.OpenChannelAsync("session").AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-            await stays.CloseAsync();
+            Assert.That(await Held(node, "cs003", keys[2], CancellationToken),                                      Is.Null, "a third station, where one may be now");
+            var stays = await cs001!.Multiplexer.OpenChannelAsync("session", CancellationToken: CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+            await stays.CloseAsync(CancellationToken);
             Assert.That(JToken.DeepEquals(JObject.Parse(File.ReadAllText(ConfigPath))["ssh"]!["maxConnections"], JObject.Parse("""{ "account": 3, "station": 1 }""")), Is.True, "saved");
 
             // A kind not sent keeps what it had, in the file and in effect alike.
-            var accountsOnly = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "maxConnections": { "account": 4 } }"""));
+            var accountsOnly = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "maxConnections": { "account": 4 } }""")).WaitAsync(CancellationToken);
 
             Assert.That(accountsOnly.IsChanged,                Is.True, accountsOnly.Error);
             Assert.That(node.SSHMaxConnectionsOf("account"),  Is.EqualTo(4));
@@ -438,7 +441,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             // More than the running server lets in: said, for until it starts again.
             var running = node.SSHConfigurationJSON()["limits"]!.Value<Int32>("maxConnections");
-            var raised  = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "maxConnections": { "account": 300, "station": 400 } }"""));
+            var raised  = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "maxConnections": { "account": 300, "station": 400 } }""")).WaitAsync(CancellationToken);
 
             Assert.That(raised.IsChanged,  Is.True, raised.Error);
             Assert.That(raised.Notice,     Does.Contain($"The SSH server lets {running} connection(s) in at once until it starts again"));
@@ -461,20 +464,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var unauthenticated  = new SshServerLimits().MaxUnauthenticated;
-            var node             = await Started();
+            var node             = await Started(CancellationToken: CancellationToken);
 
-            var moved = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "port": {{TestPorts.Free()}}, "maxConnections": { "account": 2, "station": 3 } }"""));
+            var moved = await node.TryUpdateSSHConfiguration(JObject.Parse($$"""{ "port": {{TestPorts.Free()}}, "maxConnections": { "account": 2, "station": 3 } }""")).WaitAsync(CancellationToken);
 
             Assert.That(moved.IsChanged,  Is.True, moved.Error);
             Assert.That(moved.Notice,     Is.Null);
             Assert.That(node.SSHConfigurationJSON()["limits"]!.Value<Int32>("maxConnections"), Is.EqualTo(2 + 3 + unauthenticated), "on a new port");
 
-            var rebound = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "passwords": true, "maxConnections": { "account": 4, "station": 5 } }"""));
+            var rebound = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "passwords": true, "maxConnections": { "account": 4, "station": 5 } }""")).WaitAsync(CancellationToken);
 
             Assert.That(rebound.IsChanged,  Is.True, rebound.Error);
             Assert.That(rebound.Notice,     Is.Null);
             Assert.That(node.SSHConfigurationJSON()["limits"]!.Value<Int32>("maxConnections"), Is.EqualTo(4 + 5 + unauthenticated), "on its port again");
-            Assert.That(await Held(node, "cs001", keys[0]), Is.Not.Null, "the server started again lets in");
+            Assert.That(await Held(node, "cs001", keys[0], CancellationToken), Is.Not.Null, "the server started again lets in");
 
         }
 
@@ -492,21 +495,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var clock = new ManualClock();
-            var node  = await Started(MaxConnections: """{ "station": 1 }""", TimeProvider: clock);
+            var node  = await Started(MaxConnections: """{ "station": 1 }""", TimeProvider: clock, CancellationToken: CancellationToken);
 
-            Assert.That(await Held(node, "cs001", keys[0]), Is.Not.Null);
+            Assert.That(await Held(node, "cs001", keys[0], CancellationToken), Is.Not.Null);
 
-            Assert.That(await Held(node, "cs002", keys[1]), Is.Null);
-            Assert.That(await Held(node, "cs003", keys[2]), Is.Null);
-            Assert.That(await Held(node, "cs002", keys[1]), Is.Null);
+            Assert.That(await Held(node, "cs002", keys[1], CancellationToken), Is.Null);
+            Assert.That(await Held(node, "cs003", keys[2], CancellationToken), Is.Null);
+            Assert.That(await Held(node, "cs002", keys[1], CancellationToken), Is.Null);
 
-            Assert.That(await SettledSaids(Full), Is.EqualTo(1), "within a minute");
+            Assert.That(await SettledSaids(Full, CancellationToken), Is.EqualTo(1), "within a minute");
 
             clock.Advance(TimeSpan.FromSeconds(61));
 
-            Assert.That(await Held(node, "cs003", keys[2]), Is.Null);
+            Assert.That(await Held(node, "cs003", keys[2], CancellationToken), Is.Null);
 
-            Assert.That(await SettledSaids(Full), Is.EqualTo(2), "a minute later");
+            Assert.That(await SettledSaids(Full, CancellationToken), Is.EqualTo(2), "a minute later");
             Assert.That(Lines(Full).Last(), Does.Contain("'cs003' signed in over SSH from ").
                                             And.EndsWith($"1 {Full} - and 2 more were refused since that was said last."));
 

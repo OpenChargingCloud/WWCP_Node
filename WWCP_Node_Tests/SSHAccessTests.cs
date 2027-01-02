@@ -100,7 +100,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// A node with SSH and SFTP on, the given rules in its file, root let in with a key.
         /// </summary>
-        private async Task<WWCPNode> Started(String Rules = "[]", IPAddress? Listen = null)
+        private async Task<WWCPNode> Started(String Rules = "[]", IPAddress? Listen = null, CancellationToken CancellationToken = default)
         {
 
             var node = await TestPorts.StartedOnFreshPorts(() => {
@@ -127,9 +127,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 return made;
 
-            });
+            }, CancellationToken);
 
-            var added = await node.AuthorizeSSHKey(WWCPNode.DefaultAdminUser, SshPublicKey.FromHostKey(rootKey).ToAuthorizedKeyLine());
+            var added = await node.AuthorizeSSHKey(WWCPNode.DefaultAdminUser, SshPublicKey.FromHostKey(rootKey).ToAuthorizedKeyLine()).WaitAsync(CancellationToken);
 
             // Started again in the same directory, the account has the key already.
             Assert.That(added.IsAdded || added.Outcome == AddSSHKeyOutcome.AlreadyThere, Is.True, added.Reason);
@@ -138,7 +138,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         }
 
-        private ValueTask<SSHClient> SignIn(WWCPNode Node, String Address = "127.0.0.1")
+        private ValueTask<SSHClient> SignIn(WWCPNode Node, String Address = "127.0.0.1", CancellationToken CancellationToken = default)
 
             => SSHClient.Connect(Address,
                                       Node.SSHPort!.Value,
@@ -146,7 +146,8 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                           Username       = WWCPNode.DefaultAdminUser,
                                           VerifyHostKey  = blob => Node.SSHHostKey == $"ssh-ed25519 {SshFingerprint.Sha256(blob)}",
                                           Credentials    = [ rootKey ]
-                                      });
+                                      },
+                                      CancellationToken);
 
         private Boolean Said(String What)
         {
@@ -158,15 +159,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// Whether a signed-in client gets a session at all: a node that refused it at the door has
         /// disconnected it, and opening anything fails.
         /// </summary>
-        private static async Task<Boolean> GetsASession(SSHClient Client)
+        private static async Task<Boolean> GetsASession(SSHClient Client, CancellationToken CancellationToken)
         {
             try
             {
-                var channel = await Client.Multiplexer.OpenChannelAsync("session").AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-                await channel.CloseAsync();
+                var channel = await Client.Multiplexer.OpenChannelAsync("session", CancellationToken: CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+                await channel.CloseAsync(CancellationToken);
                 return true;
             }
-            catch (Exception exception) when (exception is not TimeoutException)
+            catch (Exception exception) when (exception is not TimeoutException && !CancellationToken.IsCancellationRequested)
             {
                 return false;
             }
@@ -175,15 +176,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// The command line's first words, or its refusal, and its exit status.
         /// </summary>
-        private static async Task<(String Text, Int32? Exit)> ShellOf(SSHClient Client)
+        private static async Task<(String Text, Int32? Exit)> ShellOf(SSHClient Client, CancellationToken CancellationToken)
         {
 
-            await using var shell = await Client.OpenShell(Terminal);
+            await using var shell = await Client.OpenShell(Terminal, CancellationToken: CancellationToken);
 
             var text   = new StringBuilder();
             var buffer = new Byte[4096];
 
-            using var within = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var within = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            within.CancelAfter(TimeSpan.FromSeconds(10));
 
             try
             {
@@ -191,14 +193,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                        await shell.Output.ReadAsync(buffer, within.Token) is var read && read > 0)
                     text.Append(Encoding.UTF8.GetString(buffer, 0, read));
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
             { }
 
             Int32? exit = null;
 
             try
             {
-                exit = await shell.ExitStatus.WaitAsync(TimeSpan.FromSeconds(10));
+                exit = await shell.ExitStatus.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
             }
             catch (TimeoutException)
             { }
@@ -217,11 +219,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ARuleWithoutAService_RefusesAtTheDoor_AndTheLogSaysWhich(CancellationToken CancellationToken)
         {
 
-            var node = await Started("""[ "allow principal=account:nobody", "deny principal=account:root local=127.0.0.1 # not from here" ]""");
+            var node = await Started("""[ "allow principal=account:nobody", "deny principal=account:root local=127.0.0.1 # not from here" ]""", CancellationToken: CancellationToken);
 
-            await using var client = await SignIn(node);
+            await using var client = await SignIn(node, CancellationToken: CancellationToken);
 
-            var session = await GetsASession(client);
+            var session = await GetsASession(client, CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(session,                               Is.False, "refused at the door, it got a session");
@@ -240,11 +242,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ARuleForAService_RefusesThatService_AndNotTheOthers(CancellationToken CancellationToken)
         {
 
-            var node = await Started("""[ "deny principal=account:root service=shell" ]""");
+            var node = await Started("""[ "deny principal=account:root service=shell" ]""", CancellationToken: CancellationToken);
 
-            await using var client = await SignIn(node);
+            await using var client = await SignIn(node, CancellationToken: CancellationToken);
 
-            var (text, exit) = await ShellOf(client);
+            var (text, exit) = await ShellOf(client, CancellationToken);
 
             await using var sftp = await client.OpenSFTPClient(CancellationToken);
             var listed           = await sftp.ListDirectoryAsync("/", CancellationToken);   // served: it does not throw
@@ -267,17 +269,17 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task RulesChanged_EndTheSessionsTheyNowRefuse_AtOnce(CancellationToken CancellationToken)
         {
 
-            var node = await Started();
+            var node = await Started(CancellationToken: CancellationToken);
             node.SSHSessionRecheckEvery = TimeSpan.FromMinutes(10);   // so that nothing but the change can end it
 
-            await using var client = await SignIn(node);
+            await using var client = await SignIn(node, CancellationToken: CancellationToken);
             await using var sftp   = await client.OpenSFTPClient(CancellationToken);
 
             Assert.That(await sftp.ListDirectoryAsync("/", CancellationToken), Is.Not.Null, "SFTP was not served before the rules changed");
 
             Assert.That(SSHAccessRule.TryParseLine("deny service=sftp # no files over SSH any more", out var rule, out var error), Is.True, error);
 
-            var change = await node.TryUpdateSSHAccessRules(new SSHAccessRules([ rule! ]));
+            var change = await node.TryUpdateSSHAccessRules(new SSHAccessRules([ rule! ])).WaitAsync(CancellationToken);
 
             // Ended by the change itself - not by the client's next request, which an SFTP session is
             // asked about as well, and not by the recheck every few seconds, which is ten minutes off.
@@ -337,13 +339,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ALocalAddressRule_TellsTheNetworksApart(CancellationToken CancellationToken)
         {
 
-            var node = await Started("""[ "deny principal=account:* local=127.0.0.2 # the device network" ]""", IPv4Address.Any);
+            var node = await Started("""[ "deny principal=account:* local=127.0.0.2 # the device network" ]""", IPv4Address.Any, CancellationToken: CancellationToken);
 
-            await using var here     = await SignIn(node, "127.0.0.1");
-            await using var there    = await SignIn(node, "127.0.0.2");
+            await using var here     = await SignIn(node, "127.0.0.1", CancellationToken: CancellationToken);
+            await using var there    = await SignIn(node, "127.0.0.2", CancellationToken: CancellationToken);
 
-            var hereGets  = await GetsASession(here);
-            var thereGets = await GetsASession(there);
+            var hereGets  = await GetsASession(here, CancellationToken);
+            var thereGets = await GetsASession(there, CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(hereGets,   Is.True,  "refused on an address no rule names");
@@ -365,7 +367,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task TheRulesAreAsked_WithWhereTheClientCameFrom_AndWhereItCameTo(CancellationToken CancellationToken)
         {
 
-            var node    = await Started("""[ "deny principal=account:root local=10.10.0.1 service=shell", "deny principal=account:root source=10.10.0.1 service=sftp" ]""");
+            var node    = await Started("""[ "deny principal=account:root local=10.10.0.1 service=shell", "deny principal=account:root source=10.10.0.1 service=sftp" ]""", CancellationToken: CancellationToken);
 
             var session = new SshSessionInfo("42",
                                              WWCPNode.DefaultAdminUser,
@@ -393,10 +395,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task RulesThatCannotBeRead_AreNotSaved_AndTheOldOnesStay(CancellationToken CancellationToken)
         {
 
-            var node   = await Started("""[ "deny principal=account:nobody" ]""");
+            var node   = await Started("""[ "deny principal=account:nobody" ]""", CancellationToken: CancellationToken);
             var before = File.ReadAllText(ConfigPath);
 
-            var change = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "accessRules": [ { "action": "deny", "sourse": [ "10.0.0.0/8" ] } ] }"""));
+            var change = await node.TryUpdateSSHConfiguration(JObject.Parse("""{ "accessRules": [ { "action": "deny", "sourse": [ "10.0.0.0/8" ] } ] }""")).WaitAsync(CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(change.IsChanged,                                          Is.False);
@@ -416,18 +418,18 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task RulesSaved_AreInTheFile_OnTheServersPage_AndAtTheNextStart(CancellationToken CancellationToken)
         {
 
-            var node = await Started();
+            var node = await Started(CancellationToken: CancellationToken);
 
             Assert.That(SSHAccessRules.TryParse(JArray.Parse("""[ "deny principal=group:viewer service=sftp # read on the web", "allow" ]"""), "rules", out var rules, out var error), Is.True, error);
 
-            var change = await node.TryUpdateSSHAccessRules(rules!);
+            var change = await node.TryUpdateSSHAccessRules(rules!).WaitAsync(CancellationToken);
             var page   = node.SSHConfigurationJSON();
             var file   = JObject.Parse(File.ReadAllText(ConfigPath));
 
             await node.DisposeAsync();
             nodes.Remove(node);
 
-            var again  = await Started((file["ssh"]?["accessRules"] ?? new JArray()).ToString());
+            var again  = await Started((file["ssh"]?["accessRules"] ?? new JArray()).ToString(), CancellationToken: CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(change.IsChanged,                                                         Is.True, change.Error);
@@ -448,21 +450,21 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task TheCommandLine_AddsListsMovesTestsAndRemovesRules(CancellationToken CancellationToken)
         {
 
-            var node = await Started();
+            var node = await Started(CancellationToken: CancellationToken);
 
             using var cli = new NodeCLI(node);
 
-            var none      = await cli.Execute("sshAccessRules");
-            var first     = await cli.Execute("sshAccessRules add deny principal=account:* service=shell local=10.10.0.1 # the device network");
-            var second    = await cli.Execute("sshAccessRules add at 1 allow principal=account:root");
-            var testRoot  = await cli.Execute("sshAccessRules test account:root service=shell local=10.10.0.1");
-            var testBob   = await cli.Execute("sshAccessRules test account:bob service=shell local=10.10.0.1");
-            var testDoor  = await cli.Execute("sshAccessRules test account:bob local=10.10.0.1");
-            var moved     = await cli.Execute("sshAccessRules move 2 1");
-            var testAgain = await cli.Execute("sshAccessRules test account:root service=shell local=10.10.0.1");
-            var removed   = await cli.Execute("sshAccessRules remove 1");
-            var bad       = await cli.Execute("sshAccessRules add deny service=telnet");
-            var nowhere   = await cli.Execute("sshAccessRules remove 7");
+            var none      = await cli.Execute("sshAccessRules", CancellationToken);
+            var first     = await cli.Execute("sshAccessRules add deny principal=account:* service=shell local=10.10.0.1 # the device network", CancellationToken);
+            var second    = await cli.Execute("sshAccessRules add at 1 allow principal=account:root", CancellationToken);
+            var testRoot  = await cli.Execute("sshAccessRules test account:root service=shell local=10.10.0.1", CancellationToken);
+            var testBob   = await cli.Execute("sshAccessRules test account:bob service=shell local=10.10.0.1", CancellationToken);
+            var testDoor  = await cli.Execute("sshAccessRules test account:bob local=10.10.0.1", CancellationToken);
+            var moved     = await cli.Execute("sshAccessRules move 2 1", CancellationToken);
+            var testAgain = await cli.Execute("sshAccessRules test account:root service=shell local=10.10.0.1", CancellationToken);
+            var removed   = await cli.Execute("sshAccessRules remove 1", CancellationToken);
+            var bad       = await cli.Execute("sshAccessRules add deny service=telnet", CancellationToken);
+            var nowhere   = await cli.Execute("sshAccessRules remove 7", CancellationToken);
 
             Assert.Multiple(() => {
 

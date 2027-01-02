@@ -110,9 +110,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (zone, port) = await NameServer();
-            var node         = await Node(PushServer(port), """ , "pushNames": [ "host00.example.org/A" ] """);
+            var node         = await Node(PushServer(port), """ , "pushNames": [ "host00.example.org/A" ] """, CancellationToken: CancellationToken);
 
-            await Eventually(() => Subscription(node.DNSSubscriptions())?.Value<String>("state") == "Subscribed", "the subscription at the name server over SSH");
+            await Eventually(() => Subscription(node.DNSSubscriptions())?.Value<String>("state") == "Subscribed", "the subscription at the name server over SSH", CancellationToken);
 
             var held = Subscription(node.DNSSubscriptions())!;
 
@@ -128,13 +128,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             });
 
             // The first push of its records, once subscribed, counts as one already.
-            await Eventually(() => Subscription(node.DNSSubscriptions(IncludeRecords: true))?["records"] is JArray { Count: 1 }, "the records of the first push");
+            await Eventually(() => Subscription(node.DNSSubscriptions(IncludeRecords: true))?["records"] is JArray { Count: 1 }, "the records of the first push", CancellationToken);
 
             var before = Subscription(node.DNSSubscriptions())!.Value<Int64>("pushes");
 
             zone.Set(new A(Host00, DNSQueryClasses.IN, TimeSpan.FromSeconds(300), IPv4Address.Parse("192.0.2.200")));
 
-            await Eventually(() => Subscription(node.DNSSubscriptions())?.Value<Int64>("pushes") > before, "the push counted");
+            await Eventually(() => Subscription(node.DNSSubscriptions())?.Value<Int64>("pushes") > before, "the push counted", CancellationToken);
 
             var withRecords = Subscription(node.DNSSubscriptions(IncludeRecords: true))!;
 
@@ -167,10 +167,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (_, port) = await NameServer();
-            var node      = await Node($$""" { "address": "127.0.0.1", "port": {{port}}, "transport": "SSH", "ssh": { "hostKeyPins": [ "{{print}}" ] } } """);
+            var node      = await Node($$""" { "address": "127.0.0.1", "port": {{port}}, "transport": "SSH", "ssh": { "hostKeyPins": [ "{{print}}" ] } } """, CancellationToken: CancellationToken);
 
             Assert.That(node.DNSSubscriptions().              Value<String>("refused"), Is.EqualTo(DNSQueryRefusals.Disabled));
-            Assert.That((await Start(node, 1, Probe)).        Value<String>("refused"), Is.EqualTo(DNSPushTestRefusals.NoPushServer));
+            Assert.That((await Start(node, 1, Probe, CancellationToken: CancellationToken)).        Value<String>("refused"), Is.EqualTo(DNSPushTestRefusals.NoPushServer));
 
         }
 
@@ -214,11 +214,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 disposing.Add(made);
                 return made;
 
-            });
+            }, CancellationToken);
 
             await Eventually(() => node.DNSSubscriptions()["proxied"] is JArray { Count: 1 } proxied &&
                                    proxied[0]!.Value<String>("upstream") == "Subscribed",
-                             "the node's own name held upstream through its push proxy");
+                             "the node's own name held upstream through its push proxy", CancellationToken);
 
             var upstream = (JObject) node.DNSSubscriptions()["proxied"]![0]!;
 
@@ -249,14 +249,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (zone, port) = await NameServer();
-            var node         = await Node(PushServer(port));
+            var node         = await Node(PushServer(port), CancellationToken: CancellationToken);
             var told         = new ConcurrentQueue<JObject>();
 
-            var started = await Start(node, 7, Probe, Told: told);
+            var started = await Start(node, 7, Probe, Told: told, CancellationToken: CancellationToken);
 
             Assert.That(started.Value<Boolean>("accepted"), Is.True, started.ToString());
 
-            await Eventually(() => told.Count >= 1, "Subscribed");
+            await Eventually(() => told.Count >= 1, "Subscribed", CancellationToken);
 
             var subscribed = told.First();
 
@@ -272,7 +272,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             zone.Set(new TXT(Probe, DNSQueryClasses.IN, TimeSpan.FromSeconds(300), "t2"));
 
-            await Eventually(() => told.Count >= 2, "Completed");
+            await Eventually(() => told.Count >= 2, "Completed", CancellationToken);
 
             var completed = told.Last();
 
@@ -286,7 +286,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
             await Eventually(() => node.DNSPushTestState?.Value<Boolean>("running") == false &&
                                    node.DNSPushSubscriptionsAt(node.DNSServers[0]) == 0,
-                             "the probe let go of");
+                             "the probe let go of", CancellationToken);
 
             Assert.That(((JArray) node.DNSPushTestState!["notifications"]!).Count, Is.EqualTo(2));
 
@@ -306,12 +306,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (_, port) = await NameServer();
-            var node      = await Node(PushServer(port));
+            var node      = await Node(PushServer(port), CancellationToken: CancellationToken);
             var told      = new ConcurrentQueue<JObject>();
 
-            Assert.That((await Start(node, 8, Probe, Timeout: TimeSpan.FromSeconds(1), Told: told)).Value<Boolean>("accepted"), Is.True);
+            Assert.That((await Start(node, 8, Probe, Timeout: TimeSpan.FromSeconds(1), Told: told, CancellationToken: CancellationToken)).Value<Boolean>("accepted"), Is.True);
 
-            await Eventually(() => told.Count >= 2, "Completed");
+            await Eventually(() => told.Count >= 2, "Completed", CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(told.Select(notification => notification.Value<String>("stage")), Is.EqualTo(new[] { "Subscribed", "Completed" }));
@@ -336,12 +336,12 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (_, port) = await NameServer();
-            var node      = await Node(PushServer(port));
+            var node      = await Node(PushServer(port), CancellationToken: CancellationToken);
             var told      = new ConcurrentQueue<JObject>();
 
-            Assert.That((await Start(node, 9, DNSServiceName.Parse("probe.elsewhere.test."), Told: told)).Value<Boolean>("accepted"), Is.True);
+            Assert.That((await Start(node, 9, DNSServiceName.Parse("probe.elsewhere.test."), Told: told, CancellationToken: CancellationToken)).Value<Boolean>("accepted"), Is.True);
 
-            await Eventually(() => told.Count >= 1, "Completed");
+            await Eventually(() => told.Count >= 1, "Completed", CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(told.Select(notification => notification.Value<String>("stage")), Is.EqualTo(new[] { "Completed" }));
@@ -366,15 +366,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (_, port) = await NameServer();
-            var node      = await Node(PushServer(port));
+            var node      = await Node(PushServer(port), CancellationToken: CancellationToken);
 
             foreach (var name in new[] { "127.0.0.1", "localhost", "printer.local", "" })
-                Assert.That((await node.StartDNSPushTestAsync(1, name, "t2")).Value<String>("refused"),
+                Assert.That((await node.StartDNSPushTestAsync(1, name, "t2").WaitAsync(CancellationToken)).Value<String>("refused"),
                             Is.EqualTo(DNSPushTestRefusals.NotPermitted), name);
 
-            Assert.That((await node.StartDNSPushTestAsync(1, Probe.FullName, "t2", Type:   "NOPE")).Value<String>("refused"), Is.EqualTo(DNSQueryRefusals.InvalidRecordType));
-            Assert.That((await node.StartDNSPushTestAsync(1, Probe.FullName, "t2", Type:   "ANY")). Value<String>("refused"), Is.EqualTo(DNSQueryRefusals.InvalidRecordType));
-            Assert.That((await node.StartDNSPushTestAsync(1, Probe.FullName, "t2", Server: 3)).     Value<String>("refused"), Is.EqualTo(DNSQueryRefusals.UnknownServer));
+            Assert.That((await node.StartDNSPushTestAsync(1, Probe.FullName, "t2", Type:   "NOPE").WaitAsync(CancellationToken)).Value<String>("refused"), Is.EqualTo(DNSQueryRefusals.InvalidRecordType));
+            Assert.That((await node.StartDNSPushTestAsync(1, Probe.FullName, "t2", Type:   "ANY").WaitAsync(CancellationToken)). Value<String>("refused"), Is.EqualTo(DNSQueryRefusals.InvalidRecordType));
+            Assert.That((await node.StartDNSPushTestAsync(1, Probe.FullName, "t2", Server: 3).WaitAsync(CancellationToken)).     Value<String>("refused"), Is.EqualTo(DNSQueryRefusals.UnknownServer));
 
             Assert.That(node.DNSPushTestState, Is.Null, "nothing was tested");
 
@@ -394,15 +394,15 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var (_, port) = await NameServer();
-            var node      = await Node(PushServer(port), """ , "pushNames": [ "host00.example.org/A" ] """);
+            var node      = await Node(PushServer(port), """ , "pushNames": [ "host00.example.org/A" ] """, CancellationToken: CancellationToken);
 
-            await Eventually(() => Subscription(node.DNSSubscriptions())?.Value<String>("state") == "Subscribed", "the node's own subscription");
+            await Eventually(() => Subscription(node.DNSSubscriptions())?.Value<String>("state") == "Subscribed", "the node's own subscription", CancellationToken);
 
-            Assert.That((await node.StartDNSPushTestAsync(1, Host00.FullName, "192.0.2.200", Type: "A")).Value<String>("refused"), Is.EqualTo(DNSPushTestRefusals.Busy));
+            Assert.That((await node.StartDNSPushTestAsync(1, Host00.FullName, "192.0.2.200", Type: "A").WaitAsync(CancellationToken)).Value<String>("refused"), Is.EqualTo(DNSPushTestRefusals.Busy));
 
-            Assert.That((await Start(node, 2, Probe, Timeout: TimeSpan.FromSeconds(30))).Value<Boolean>("accepted"), Is.True);
+            Assert.That((await Start(node, 2, Probe, Timeout: TimeSpan.FromSeconds(30), CancellationToken: CancellationToken)).Value<Boolean>("accepted"), Is.True);
 
-            var second = await Start(node, 3, Probe);
+            var second = await Start(node, 3, Probe, CancellationToken: CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(second.Value<String>("refused"),  Is.EqualTo(DNSPushTestRefusals.Busy));
@@ -422,8 +422,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private static Task<JObject> Start(WWCPNode                   Node,
                                            Int64                      RequestId,
                                            DNSServiceName             Name,
-                                           TimeSpan?                  Timeout  = null,
-                                           ConcurrentQueue<JObject>?  Told     = null)
+                                           TimeSpan?                  Timeout             = null,
+                                           ConcurrentQueue<JObject>?  Told                = null,
+                                           CancellationToken          CancellationToken   = default)
 
             => Node.StartDNSPushTestAsync(RequestId,
                                           Name.FullName,
@@ -433,7 +434,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                           Notify:   notification => {
                                                         Told?.Enqueue(notification);
                                                         return Task.CompletedTask;
-                                                    });
+                                                    }).WaitAsync(CancellationToken);
 
         /// <summary>
         /// The subscription of the given name - host00.example.org by default - in an
@@ -498,15 +499,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// A node with the given name server and nothing else to ask, with the key the name
         /// server lets in as its key for name servers.
         /// </summary>
-        private async Task<WWCPNode> Node(String  Server,
-                                          String  More = "")
+        private async Task<WWCPNode> Node(String             Server,
+                                          String             More                = "",
+                                          CancellationToken  CancellationToken   = default)
         {
 
             File.WriteAllText(ConfigPath,
                               $$"""{ "nts": { "groups": { "legal": { "enabled": false } } }, "dns": { "servers": [ {{Server}} ], "queryTimeoutSeconds": 5, "maxRetries": 0 {{More}} } }""");
 
             Directory.CreateDirectory(Path.Combine(directory, WWCPNode.DefaultSSHDirectory));
-            await SshKeyGenerator.WriteKeyPairAsync(nodeKey, Path.Combine(directory, WWCPNode.DefaultSSHDirectory, WWCPNode.DNSSSHClientKeyFileName));
+            await SshKeyGenerator.WriteKeyPairAsync(nodeKey, Path.Combine(directory, WWCPNode.DefaultSSHDirectory, WWCPNode.DNSSSHClientKeyFileName), CancellationToken: CancellationToken);
 
             var node = new WWCPNode(
                            AccountsPath:      Path.Combine(directory, "accounts"),
@@ -525,7 +527,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         private String ConfigPath
             => Path.Combine(directory, WWCPConfigFile.DefaultFileName);
 
-        private static async Task Eventually(Func<Boolean> Holds, String What)
+        private static async Task Eventually(Func<Boolean> Holds, String What, CancellationToken CancellationToken)
         {
 
             var since = Stopwatch.GetTimestamp();
@@ -536,7 +538,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                 if (Stopwatch.GetElapsedTime(since) > TimeSpan.FromSeconds(20))
                     Assert.Fail($"{What} did not happen within 20 s.");
 
-                await Task.Delay(50);
+                await Task.Delay(50, CancellationToken);
 
             }
 

@@ -160,8 +160,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// A node with SSH and SFTP on, the given rules, root let in with a key, the role "tester" that
         /// may use Echo and "support" that may not - and, before it starts, what the test adds.
         /// </summary>
-        private async Task<WWCPNode> Started(String              Rules    = "[]",
-                                             Action<WWCPNode>?   Prepare  = null)
+        private async Task<WWCPNode> Started(String              Rules               = "[]",
+                                             Action<WWCPNode>?   Prepare             = null,
+                                             CancellationToken   CancellationToken   = default)
         {
 
             var node = await TestPorts.StartedOnFreshPorts(() => {
@@ -191,9 +192,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 return made;
 
-            });
+            }, CancellationToken);
 
-            var added = await node.AuthorizeSSHKey(WWCPNode.DefaultAdminUser, SshPublicKey.FromHostKey(rootKey).ToAuthorizedKeyLine());
+            var added = await node.AuthorizeSSHKey(WWCPNode.DefaultAdminUser, SshPublicKey.FromHostKey(rootKey).ToAuthorizedKeyLine()).WaitAsync(CancellationToken);
             Assert.That(added.IsAdded || added.Outcome == AddSSHKeyOutcome.AlreadyThere, Is.True, added.Reason);
 
             return node;
@@ -234,9 +235,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         }
 
-        private static ValueTask<SSHClient> SignIn(WWCPNode     Node,
-                                                   String       Username,
-                                                   ISshHostKey  Key)
+        private static ValueTask<SSHClient> SignIn(WWCPNode           Node,
+                                                   String             Username,
+                                                   ISshHostKey        Key,
+                                                   CancellationToken  CancellationToken)
 
             => SSHClient.Connect("127.0.0.1",
                                       Node.SSHPort!.Value,
@@ -244,22 +246,23 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                           Username       = User_Id.Parse(Username),
                                           VerifyHostKey  = blob => Node.SSHHostKey == $"ssh-ed25519 {SshFingerprint.Sha256(blob)}",
                                           Credentials    = [ Key ]
-                                      });
+                                      },
+                                      CancellationToken);
 
         /// <summary>
         /// Whether the given login with the given key gets in at all: refused at the door, it either
         /// can not connect or gets no session.
         /// </summary>
-        private static async Task<Boolean> GetsIn(WWCPNode Node, String Username, ISshHostKey Key)
+        private static async Task<Boolean> GetsIn(WWCPNode Node, String Username, ISshHostKey Key, CancellationToken CancellationToken)
         {
             try
             {
-                await using var client  = await SignIn(Node, Username, Key).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-                var channel             = await client.Multiplexer.OpenChannelAsync("session").AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-                await channel.CloseAsync();
+                await using var client  = await SignIn(Node, Username, Key, CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+                var channel             = await client.Multiplexer.OpenChannelAsync("session", CancellationToken: CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+                await channel.CloseAsync(CancellationToken);
                 return true;
             }
-            catch (Exception exception) when (exception is not TimeoutException)
+            catch (Exception exception) when (exception is not TimeoutException && !CancellationToken.IsCancellationRequested)
             {
                 return false;
             }
@@ -348,13 +351,14 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         /// <summary>
         /// Whether the given subsystem is refused to the given client.
         /// </summary>
-        private static async Task<Boolean> Refused(SSHClient  Client,
-                                                   String     Subsystem)
+        private static async Task<Boolean> Refused(SSHClient          Client,
+                                                   String             Subsystem,
+                                                   CancellationToken  CancellationToken)
         {
             try
             {
-                var channel = await Client.OpenSubsystem(Subsystem).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
-                await channel.CloseAsync();
+                var channel = await Client.OpenSubsystem(Subsystem, CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+                await channel.CloseAsync(CancellationToken);
                 return false;
             }
             catch (SshWireException)
@@ -426,22 +430,22 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var node   = await Started(Prepare: made => {
                              made.AddSSHSubsystem(new SSHSubsystem(Echo,  "Echo",  Echoing(served), UseEcho));
                              made.AddSSHSubsystem(new SSHSubsystem(Other, "Other", Echoing(served)));
-                         });
+                         }, CancellationToken: CancellationToken);
 
             await AccountIn(node, User_Id.Parse("tester"),  "tester",  testerKey);
             await AccountIn(node, User_Id.Parse("support"), "support", supportKey);
 
-            await using var tester   = await SignIn(node, "tester",  testerKey);
-            await using var support  = await SignIn(node, "support", supportKey);
-            await using var root     = await SignIn(node, WWCPNode.DefaultAdminUser.ToString(), rootKey);
+            await using var tester   = await SignIn(node, "tester",  testerKey, CancellationToken);
+            await using var support  = await SignIn(node, "support", supportKey, CancellationToken);
+            await using var root     = await SignIn(node, WWCPNode.DefaultAdminUser.ToString(), rootKey, CancellationToken);
 
             var echo          = await tester.OpenSubsystem(Echo, CancellationToken);
             var echoed        = await EchoOf(echo, "hello");
 
-            var supportEcho   = await Refused(support, Echo);
-            var testerOther   = await Refused(tester,  Other);
-            var rootOther     = await Refused(root,    Other);
-            var unknown       = await Refused(tester,  "nothing@test.open.charging.cloud");
+            var supportEcho   = await Refused(support, Echo, CancellationToken);
+            var testerOther   = await Refused(tester,  Other, CancellationToken);
+            var rootOther     = await Refused(root,    Other, CancellationToken);
+            var unknown       = await Refused(tester,  "nothing@test.open.charging.cloud", CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(echoed,       Is.EqualTo("hello"),  "the account with the permission was not served");
@@ -475,16 +479,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                made.AddSSHSubsystem(new SSHSubsystem(Echo,  "Echo",  Echoing(), UseEcho));
                                made.AddSSHSubsystem(new SSHSubsystem(Other, "Other", Echoing(), UseEcho));
                                made.AddSSHSignIns(stations);
-                           });
+                           }, CancellationToken: CancellationToken);
 
-            var wrongKey = await GetsIn(node, "cs001", cs002Key);
+            var wrongKey = await GetsIn(node, "cs001", cs002Key, CancellationToken);
 
-            await using var station = await SignIn(node, "cs001", cs001Key);
+            await using var station = await SignIn(node, "cs001", cs001Key, CancellationToken);
 
             var echo     = await station.OpenSubsystem(Echo, CancellationToken);
             var echoed   = await EchoOf(echo, "BootNotification");
 
-            var other    = await Refused(station, Other);
+            var other    = await Refused(station, Other, CancellationToken);
             var shell    = await Asks(station, "shell", []);
             var exec     = await Asks(station, "exec",  SshSessionChannel.EncodeString("who"));
 
@@ -534,7 +538,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                made.AddSSHSubsystem(new SSHSubsystem(Echo,  "Echo",  Echoing(), UseEcho));
                                made.AddSSHSubsystem(new SSHSubsystem(Other, "Other", Echoing(), UseEcho));
                                made.AddSSHSignIns(stations);
-                           });
+                           }, CancellationToken: CancellationToken);
 
             var door     = new NodeSSHAuthenticator(node, Passwords: false);
             var before   = door.OfferedMethods.ToArray();
@@ -576,7 +580,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var echo        = await station.OpenSubsystem(Echo, CancellationToken);
             var echoed      = await EchoOf(echo, "BootNotification");
 
-            var other       = await Refused(station, Other);
+            var other       = await Refused(station, Other, CancellationToken);
             var shell       = await Asks(station, "shell", []);
             var exec        = await Asks(station, "exec",  SshSessionChannel.EncodeString("who"));
 
@@ -621,7 +625,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var stations = StationsWith(("cs001", cs001Key, [ Echo, Other, "sftp" ], "north"));
-            var node     = await Started(Prepare: made => made.AddSSHSignIns(stations));
+            var node     = await Started(Prepare: made => made.AddSSHSignIns(stations), CancellationToken: CancellationToken);
 
             var door     = new NodeSSHAuthenticator(node, Passwords: true);
             var request  = new SshPublicKeyAuthRequest(User_Id.Parse("cs001"), "ssh-ed25519", cs001Key.PublicKeyBlob);
@@ -653,10 +657,10 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var node     = await Started(Prepare: made => {
                                made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Echoing(), UseEcho));
                                made.AddSSHSignIns(stations);
-                           });
+                           }, CancellationToken: CancellationToken);
 
-            var asStation = await GetsIn(node, WWCPNode.DefaultAdminUser.ToString(), cs001Key);
-            var asAccount = await GetsIn(node, WWCPNode.DefaultAdminUser.ToString(), rootKey);
+            var asStation = await GetsIn(node, WWCPNode.DefaultAdminUser.ToString(), cs001Key, CancellationToken);
+            var asAccount = await GetsIn(node, WWCPNode.DefaultAdminUser.ToString(), rootKey, CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(asStation, Is.False, "let in as the station");
@@ -684,13 +688,13 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                          made => {
                                              made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Echoing(), UseEcho));
                                              made.AddSSHSignIns(stations);
-                                         });
+                                         }, CancellationToken: CancellationToken);
 
-            await using var north = await SignIn(node, "cs001", cs001Key);
-            await using var south = await SignIn(node, "cs002", cs002Key);
+            await using var north = await SignIn(node, "cs001", cs001Key, CancellationToken);
+            await using var south = await SignIn(node, "cs002", cs002Key, CancellationToken);
 
-            var northRefused = await Refused(north, Echo);
-            var southRefused = await Refused(south, Echo);
+            var northRefused = await Refused(north, Echo, CancellationToken);
+            var southRefused = await Refused(south, Echo, CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(northRefused, Is.False, "a station no rule refuses was refused");
@@ -718,11 +722,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var node     = await Started(Prepare: made => {
                                made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Stubborn(), UseEcho));
                                made.AddSSHSignIns(stations);
-                           });
+                           }, CancellationToken: CancellationToken);
 
             node.SSHSessionRecheckEvery = TimeSpan.FromMinutes(10);   // so that nothing but the kind's asking ends it
 
-            await using var station = await SignIn(node, "cs001", cs001Key);
+            await using var station = await SignIn(node, "cs001", cs001Key, CancellationToken);
 
             var echo    = await station.OpenSubsystem(Echo, CancellationToken);
 
@@ -738,7 +742,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var closed  = await Ends(echo);
             var gone    = await GoneWithin(node, session => session.Kind == WWCPNode.SSHSession.Subsystem, TimeSpan.FromSeconds(10));
 
-            var again   = await GetsIn(node, "cs001", cs001Key);
+            var again   = await GetsIn(node, "cs001", cs001Key, CancellationToken);
 
             var signedOut = await SaidWithin("The station 'cs001' was signed out of Echo over SSH from 127.0.0.1", TimeSpan.FromSeconds(10));
 
@@ -772,11 +776,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                made.AddSSHSubsystem(new SSHSubsystem(Echo,  "Echo",  Echoing(), UseEcho));
                                made.AddSSHSubsystem(new SSHSubsystem(Other, "Other", Echoing(), UseEcho));
                                made.AddSSHSignIns(stations);
-                           });
+                           }, CancellationToken: CancellationToken);
 
             node.SSHSessionRecheckEvery = TimeSpan.FromMinutes(10);
 
-            await using var station = await SignIn(node, "cs001", cs001Key);
+            await using var station = await SignIn(node, "cs001", cs001Key, CancellationToken);
 
             var echo   = await station.OpenSubsystem(Echo,  CancellationToken);
             var other  = await station.OpenSubsystem(Other, CancellationToken);
@@ -815,9 +819,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
                                made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Echoing(), UseEcho));
                                made.AddSSHSignIns(stations);
                                made.SSHSessionRecheckEvery = TimeSpan.FromMilliseconds(200);
-                           });
+                           }, CancellationToken: CancellationToken);
 
-            await using var station = await SignIn(node, "cs001", cs001Key);
+            await using var station = await SignIn(node, "cs001", cs001Key, CancellationToken);
 
             var echo     = await station.OpenSubsystem(Echo, CancellationToken);
             var before   = await EchoOf(echo, "Heartbeat");
@@ -844,20 +848,20 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task ASubsystemRemoved_EndsItsSessions_AndIsRefusedAfter(CancellationToken CancellationToken)
         {
 
-            var node = await Started(Prepare: made => made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Echoing(), UseEcho)));
+            var node = await Started(Prepare: made => made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Echoing(), UseEcho)), CancellationToken: CancellationToken);
 
             node.SSHSessionRecheckEvery = TimeSpan.FromMinutes(10);
 
             await AccountIn(node, User_Id.Parse("tester"), "tester", testerKey);
 
-            await using var tester = await SignIn(node, "tester", testerKey);
+            await using var tester = await SignIn(node, "tester", testerKey, CancellationToken);
 
             var echo    = await tester.OpenSubsystem(Echo, CancellationToken);
             var before  = await EchoOf(echo, "hello");
 
             var removed = node.RemoveSSHSubsystem(Echo);
             var closed  = await Ends(echo);
-            var after   = await Refused(tester, Echo);
+            var after   = await Refused(tester, Echo, CancellationToken);
             var twice   = node.RemoveSSHSubsystem(Echo);
 
             Assert.Multiple(() => {
@@ -886,9 +890,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             var node     = await Started(Prepare: made => {
                                made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Echoing(), UseEcho));
                                made.AddSSHSignIns(stations);
-                           });
+                           }, CancellationToken: CancellationToken);
 
-            await using var station = await SignIn(node, "cs001", cs001Key);
+            await using var station = await SignIn(node, "cs001", cs001Key, CancellationToken);
 
             var echo     = await station.OpenSubsystem(Echo, CancellationToken);
             Assert.That(await EchoOf(echo, "hello"), Is.EqualTo("hello"));
@@ -922,7 +926,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task SubsystemsAndLogins_ThatCannotBe_AreRefused(CancellationToken CancellationToken)
         {
 
-            var node = await Started(Prepare: made => made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Echoing(), UseEcho)));
+            var node = await Started(Prepare: made => made.AddSSHSubsystem(new SSHSubsystem(Echo, "Echo", Echoing(), UseEcho)), CancellationToken: CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(() => node.AddSSHSubsystem(new SSHSubsystem("sftp",      "Files", Echoing())), Throws.ArgumentException, "'sftp' was taken from the node");

@@ -155,29 +155,29 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task TheTimeServer_SaysWhatTheCheckOfTheClockFound(CancellationToken CancellationToken)
         {
 
-            var (node, ntpPort) = await Started();
+            var (node, ntpPort) = await Started(CancellationToken: CancellationToken);
 
-            var unchecked_      = await AskPlainAsync(ntpPort);
+            var unchecked_      = await AskPlainAsync(ntpPort, CancellationToken);
             var uncheckedClock  = node.TimeServerOfSSHLoginsClock;
 
-            await Check(node);
+            await Check(node, CancellationToken);
 
-            var right           = await AskPlainAsync(ntpPort);
+            var right           = await AskPlainAsync(ntpPort, CancellationToken);
             var rightClock      = node.TimeServerOfSSHLoginsClock;
             var rightJSON       = node.SSHConfigurationJSON()["nts"]!["clock"]!;
 
             clock.By            = TimeSpan.FromSeconds(7);
 
-            await Check(node);
+            await Check(node, CancellationToken);
 
-            var off             = await AskPlainAsync(ntpPort);
+            var off             = await AskPlainAsync(ntpPort, CancellationToken);
             var offJSON         = node.SSHConfigurationJSON()["nts"]!["clock"]!;
 
             clock.By            = TimeSpan.Zero;
 
-            await Check(node);
+            await Check(node, CancellationToken);
 
-            var again           = await AskPlainAsync(ntpPort);
+            var again           = await AskPlainAsync(ntpPort, CancellationToken);
 
             Assert.Multiple(() => {
 
@@ -225,11 +225,11 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         {
 
             var nodeClock       = new Ticking();
-            var (node, ntpPort) = await Started(Clock: nodeClock);
+            var (node, ntpPort) = await Started(Clock: nodeClock, CancellationToken: CancellationToken);
 
-            await Check(node);
+            await Check(node, CancellationToken);
 
-            var right           = await AskPlainAsync(ntpPort);
+            var right           = await AskPlainAsync(ntpPort, CancellationToken);
 
             nodeClock.By        = node.LegalTimeMaxAge + TimeSpan.FromMinutes(1);
 
@@ -238,7 +238,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             foreach (var describer in describers)
                 describer.Callback(describer.State);
 
-            var stale           = await AskPlainAsync(ntpPort);
+            var stale           = await AskPlainAsync(ntpPort, CancellationToken);
             var staleJSON       = node.SSHConfigurationJSON()["nts"]!["clock"]!;
 
             Assert.Multiple(() => {
@@ -271,9 +271,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
         public async Task AClockNotChecked_IsAnUncalibratedLocalClock(CancellationToken CancellationToken)
         {
 
-            var (node, ntpPort) = await Started(LegalEnabled: false);
+            var (node, ntpPort) = await Started(LegalEnabled: false, CancellationToken: CancellationToken);
 
-            var answer = await AskPlainAsync(ntpPort);
+            var answer = await AskPlainAsync(ntpPort, CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(node.TimeServerOfSSHLoginsClock,  Is.Null);
@@ -290,8 +290,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #region (private) Started(LegalEnabled = true, Clock = null)
 
-        private async Task<(WWCPNode Node, IPPort NTPPort)> Started(Boolean        LegalEnabled  = true,
-                                                                   TimeProvider?  Clock         = null)
+        private async Task<(WWCPNode Node, IPPort NTPPort)> Started(Boolean            LegalEnabled        = true,
+                                                                   TimeProvider?      Clock               = null,
+                                                                   CancellationToken  CancellationToken   = default)
         {
 
             var ntpPort        = FindFreeUDPPort();
@@ -336,7 +337,7 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
                 return made;
 
-            });
+            }, CancellationToken);
 
             Assert.That(node.TimeServerOfSSHLogins,            Is.Not.Null, node.SSHNamesAndTimeProblem);
             Assert.That(node.TimeServerOfSSHLogins!.PlainNTP,  Is.True);
@@ -349,16 +350,16 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
 
         #region (private static) Check(Node) / AskPlainAsync(NTPPort) / LeapIndicatorOf / Seconds
 
-        private static async Task Check(WWCPNode Node)
+        private static async Task Check(WWCPNode Node, CancellationToken CancellationToken)
         {
-            var result = await Node.SyncTimeAsync();
+            var result = await Node.SyncTimeAsync(CancellationToken);
             Assert.That(result.Value<Boolean>("ok"), Is.True, result.ToString());
         }
 
         /// <summary>
         /// The time server's answer to a plain NTP request: its header is what it says about its clock.
         /// </summary>
-        private static async Task<Byte[]> AskPlainAsync(IPPort NTPPort)
+        private static async Task<Byte[]> AskPlainAsync(IPPort NTPPort, CancellationToken CancellationToken)
         {
 
             using var udpClient  = new UdpClient(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
@@ -367,9 +368,9 @@ namespace cloud.charging.open.protocols.WWCP.Node.Tests
             request[0]           = 0x23;
             Random.Shared.NextBytes(request.AsSpan(40, 8));
 
-            await udpClient.SendAsync(request, new IPEndPoint(System.Net.IPAddress.Loopback, NTPPort.ToUInt16()));
+            await udpClient.SendAsync(request, new IPEndPoint(System.Net.IPAddress.Loopback, NTPPort.ToUInt16()), CancellationToken);
 
-            var answer = (await udpClient.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5))).Buffer;
+            var answer = (await udpClient.ReceiveAsync(CancellationToken).AsTask().WaitAsync(TimeSpan.FromSeconds(5), CancellationToken)).Buffer;
 
             Assert.That(answer.Length, Is.GreaterThanOrEqualTo(48));
 
